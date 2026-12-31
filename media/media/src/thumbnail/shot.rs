@@ -20,7 +20,8 @@ use crate::scan::Scan;
 use crate::splice::lane::Lane;
 use crate::splice::{FromMatroska, Splice};
 use crate::{
-    Action, Caveat, Error, ErrorKind, Kind, Matroska, Mp4, Note, Refusal, Setup, Source, Stored,
+    Action, Caveat, Codec, Error, ErrorKind, Kind, Matroska, Mp4, Note, Refusal, Setup, Source,
+    Stored,
 };
 
 /// Which picture to take of a source, and how large to make it. See [`Source::thumbnail`].
@@ -82,8 +83,8 @@ struct Place<'a> {
 }
 
 impl Source {
-    /// Makes a picture of one that its video shows, or a smaller one of an image. So far the video has to be H.264 or
-    /// Motion JPEG, and an image JPEG or PNG. The new picture is a PNG or JPEG file.
+    /// Makes a picture of AV1, H.264 or Motion JPEG video, or a smaller copy of a JPEG or PNG image.
+    /// The new picture is a PNG or JPEG file.
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -196,8 +197,8 @@ impl Shot<'_> {
     /// If the file is there already, or its name ends in anything else. If the source has neither video nor an image, several
     /// tracks of video of which none was chosen, or the track that was chosen is none. If a time, keyframe or track was
     /// asked for and it is an image. If the time is after its end, or a
-    /// [`keyframe`](Self::keyframe) was asked for and it shows none. If the video is neither H.264 nor Motion JPEG, or it or the
-    /// image uses something that can't be decoded, or the picture can't be shown in sRGB, as with HDR. If there is no such
+    /// [`keyframe`](Self::keyframe) was asked for and it shows none. If the video or image uses something that can't be
+    /// decoded, or the picture can't be shown in sRGB, as with HDR. If there is no such
     /// [`quality`](Self::quality), or any was asked for and it is to be a PNG file. If all of it is damaged, or the source was
     /// changed since it was opened.
     pub fn plan(&self, to: impl AsRef<Path>) -> Result<Thumbnail, Error> {
@@ -444,7 +445,14 @@ impl Shot<'_> {
         let (choice, packet) = self.choose(&lane, splice.start, is_damaged)?;
         let view = View::of_mp4(stored, index, packet.setup as usize).map_err(refused)?;
         let entries = stored.tracks[index].entries.iter();
-        let setups = entries.map(|entry| entry.get(Code(*b"avcC")).map(Cow::Borrowed));
+        let setups = entries.map(|entry| {
+            let name = match Codec::of_entry(entry) {
+                Codec::Av1 => Code(*b"av1C"),
+                Codec::H264 => Code::AVCC,
+                _ => return None,
+            };
+            entry.get(name).map(Cow::Borrowed)
+        });
         let setups: Vec<_> = setups.collect();
         let decoded = self.decode(&Place {
             lane: &lane,
@@ -468,7 +476,11 @@ impl Shot<'_> {
         let track = source.tracks()[index].index;
         let refused = |reason| ErrorKind::no_picture(track, reason);
         let view = View::of_matroska(stored, index).map_err(refused)?;
-        let setup = stored.tracks[index].setup();
+        let stored_track = &stored.tracks[index];
+        let setup = stored_track.setup();
+        if setup.is_none() && stored_track.private.is_some() && stored_track.codec == "V_AV1" {
+            return Err(refused(Refusal::Packed));
+        }
         let input = Input::new(source.origin().open()?, source.size(), Scan::CHUNK);
         let laid_out = FromMatroska { source, stored }.lay_out(&[track], input);
         let mut laid_out = laid_out.map_err(|kind| match kind {

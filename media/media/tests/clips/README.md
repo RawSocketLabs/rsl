@@ -21,6 +21,15 @@ ffmpeg -f lavfi -i sine=440:r=44100 -t 1 -c:a libmp3lame -b:a 32k $exact tone.mp
 ffmpeg -f lavfi -i sine=440:r=48000 -t 0.01 -c:a pcm_s24le $exact tone.pcm.mp4
 ```
 
+The WebM clip has 10-bit AV1 video with film grain. The second and twelfth packets each include hidden frames,
+and the third and thirteenth show a stored frame.
+
+```sh
+ffmpeg -f lavfi -i testsrc2=s=112x64:r=10 -frames:v 20 -c:v libaom-av1 -threads 1 -cpu-used 6 -g 10 \
+  -crf 45 -pix_fmt yuv420p10le -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
+  -aom-params film-grain-test=2 -bitexact -fflags +bitexact av1.webm
+```
+
 `x264.mp4` is one second of the same picture at 24 frames a second from x264 (core 165, by way of PyAV 19.1), with
 `preset=medium` and `x264-params=keyint=12:qp=48:threads=1`. There is a stray bit after the end of its first picture, as
 that encoder often leaves one.

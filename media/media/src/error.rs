@@ -409,6 +409,10 @@ pub enum Refusal {
     #[error(transparent)]
     PngImage(#[from] media_png::Error),
 
+    /// Its AV1 can't be decoded.
+    #[error(transparent)]
+    Av1(#[from] media_av1::Error),
+
     /// Its H.264 can't be decoded.
     #[error(transparent)]
     H264(#[from] media_h264::Error),

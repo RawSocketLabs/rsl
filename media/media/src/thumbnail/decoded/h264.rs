@@ -129,7 +129,9 @@ impl Decoding {
         let shown = shown.ok_or_else(|| fault.map_or(Refusal::EmptyFrame, Refusal::from))?;
         Ok(Decoded {
             picture: shown.picture,
-            pixels: pixels.flatten(),
+            pixels: pixels
+                .flatten()
+                .map(|(across, down)| (across.into(), down.into())),
             is_damaged: shown.is_damaged || self.has_broken_set,
         })
     }

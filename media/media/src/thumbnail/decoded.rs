@@ -1,5 +1,6 @@
 //! A picture as it comes out of its decoder.
 
+mod av1;
 mod h264;
 mod jpeg;
 
@@ -15,7 +16,7 @@ pub(super) struct Decoded {
     pub(super) picture: Picture,
 
     /// How much wider its pixels are than high, if the video says so itself.
-    pub(super) pixels: Option<(u16, u16)>,
+    pub(super) pixels: Option<(u64, u64)>,
 
     /// Whether a part of it is missing or was damaged, or of one that it depends on.
     pub(super) is_damaged: bool,
@@ -23,6 +24,8 @@ pub(super) struct Decoded {
 
 /// Decodes frames up to the one that is wanted.
 pub(super) enum Decoding {
+    Av1(Box<av1::Decoding>),
+
     H264(Box<h264::Decoding>),
 
     /// Every picture stands on its own, so there is nothing to keep.
@@ -36,6 +39,7 @@ impl Decoding {
     /// If they can't be decoded at all.
     pub(super) fn of(setup: &Setup) -> Result<Self, Refusal> {
         match setup.codec {
+            Codec::Av1 => Ok(Self::Av1(Box::new(av1::Decoding::new()))),
             Codec::H264 => Ok(Self::H264(Box::new(h264::Decoding::new()))),
             // `mjpb` has other headers than JPEG images.
             Codec::Mjpeg if setup.stored_name != "mjpb" => Ok(Self::Jpeg),
@@ -45,7 +49,7 @@ impl Decoding {
 
     /// Whether pictures may depend on others at all.
     pub(super) const fn has_dependents(&self) -> bool {
-        matches!(self, Self::H264(_))
+        matches!(self, Self::Av1(_) | Self::H264(_))
     }
 
     /// Prepares for frames with the setup of this number. It is what the container has for the decoder to start with.
@@ -54,6 +58,7 @@ impl Decoding {
     /// If it is needed, and can't be read or isn't there.
     pub(super) fn set_up(&mut self, number: u32, setup: Option<&[u8]>) -> Result<(), Refusal> {
         match self {
+            Self::Av1(decoding) => decoding.set_up(number, setup),
             Self::H264(decoding) => decoding.set_up(number, setup),
             Self::Jpeg => Ok(()),
         }
@@ -62,6 +67,7 @@ impl Decoding {
     /// Whether the picture of `frame` depends on others, though the container may say that decoding can start there.
     pub(super) fn is_dependent(&self, frame: &[u8]) -> bool {
         match self {
+            Self::Av1(decoding) => decoding.is_dependent(frame),
             Self::H264(decoding) => decoding.is_dependent(frame),
             Self::Jpeg => false,
         }
@@ -73,6 +79,7 @@ impl Decoding {
     /// If it needs something that can't be decoded. What is only broken shows in the wanted picture.
     pub(super) fn pass(&mut self, frame: &[u8]) -> Result<(), Refusal> {
         match self {
+            Self::Av1(decoding) => decoding.pass(frame),
             Self::H264(decoding) => decoding.pass(frame),
             Self::Jpeg => Ok(()),
         }
@@ -81,6 +88,7 @@ impl Decoding {
     /// Decodes the wanted frame. `stored` is the size that the container says its picture has.
     pub(super) fn finish(self, frame: &[u8], stored: (u32, u32)) -> Result<Decoded, Refusal> {
         match self {
+            Self::Av1(decoding) => decoding.finish(frame),
             Self::H264(decoding) => decoding.finish(frame),
             Self::Jpeg => jpeg::decode(frame, stored),
         }

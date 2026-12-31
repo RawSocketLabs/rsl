@@ -142,10 +142,11 @@ and images.
   A `Thumbnail` is a picture of a video. A `Shot` says which, and planning it makes the whole PNG or JPEG file, so that what is
   printed is what will be written. `thumbnail/reel.rs` says, without I/O, which picture is on at a time, given the packets
   and edits of a `Splice`. FFmpeg moves the start of an edit to the next picture and everything else with it, but here
-  times are those of the edit. `Decoding` (`thumbnail/decoded.rs`) is the decoder of the video's codec. For H.264
-  it decodes from the last keyframe on until the picture that is wanted, without those that no other depends on. Motion
-  JPEG only needs that one. `thumbnail/view.rs` has what the container says of size, shape, turn and colors, for which
-  the stream is only asked where the container is silent.
+  times are those of the edit. `Decoding` (`thumbnail/decoded.rs`) decodes AV1 and H.264 from the last keyframe on
+  until the picture that is wanted. AV1 keeps hidden pictures and takes the best layer shown in the wanted packet.
+  H.264 skips earlier pictures that no other depends on. Motion JPEG only needs the wanted picture.
+  `thumbnail/view.rs` has what the container says of size, shape, turn and colors, for which the stream is only
+  asked where the container is silent.
   The file of an image has no tracks but a `Still` (`still.rs`), which is read whole when it is opened, and decoded only
   for a thumbnail (`thumbnail/still.rs`). `orientation.rs` finds in Exif which side is up. From there on, `Ready` in
   `thumbnail/shot.rs` is the same for a picture of a video and an image.

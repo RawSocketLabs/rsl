@@ -2304,6 +2304,7 @@ name = "media"
 version = "0.1.0"
 dependencies = [
  "crypto-legacy",
+ "media-av1",
  "media-flac",
  "media-h264",
  "media-isobmff",

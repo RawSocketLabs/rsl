@@ -103,7 +103,7 @@ impl View {
     pub(super) fn rendering(
         &self,
         size: (u32, u32),
-        pixels: Option<(u16, u16)>,
+        pixels: Option<(u64, u64)>,
         most: Bounds,
     ) -> Result<Rendering, Refusal> {
         let crop = self.video.crop;
@@ -119,16 +119,12 @@ impl View {
         let (across, down) = pixels
             .filter(|&(across, down)| across > 0 && down > 0)
             .unwrap_or((1, 1));
-        let of_pixel = |across: u32, down: u32| {
-            (
-                u64::from(width) * u64::from(across),
-                u64::from(height) * u64::from(down),
-            )
-        };
+        // In AV1 each factor is at most 65536 squared. Width and height fit in 32 bits.
+        let of_pixel = |across, down| (u64::from(width) * across, u64::from(height) * down);
         let shape = match self.shape {
-            Shape::Pixel(across, down) => of_pixel(across, down),
+            Shape::Pixel(across, down) => of_pixel(u64::from(across), u64::from(down)),
             Shape::Whole(width, height) => (width.into(), height.into()),
-            Shape::Unsaid => of_pixel(across.into(), down.into()),
+            Shape::Unsaid => of_pixel(across, down),
         };
 
         Ok(most.rendering((width, height), shape, hidden, self.orientation()?))

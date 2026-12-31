@@ -151,6 +151,7 @@ protocol-wire-builders = { path = "protocols/wire-builders", version = "0.1.0" }
 bnb-macros = { package = "bitsandbytes-macros", path = "codecs/bitsandbytes/bnb-macros", version = "=0.13.0" }
 xml = { path = "codecs/xml", version = "0.1.0", default-features = false }
 media = { path = "media/media", version = "0.1.0" }
+media-av1 = { path = "media/codecs/av1", version = "0.1.0" }
 media-flac = { path = "media/codecs/flac", version = "0.1.0" }
 media-h264 = { path = "media/codecs/h264", version = "0.1.0" }
 media-isobmff = { path = "media/containers/isobmff", version = "0.1.0" }

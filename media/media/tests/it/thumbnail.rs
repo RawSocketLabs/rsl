@@ -1,5 +1,7 @@
 //! Pictures that are made of a video. What they show is known from how [`Stills`] are put together.
 
+mod av1;
+
 use std::fs::{self, OpenOptions};
 use std::io::Cursor;
 use std::time::Duration;

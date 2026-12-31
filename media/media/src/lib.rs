@@ -134,8 +134,8 @@
 //!   frame rates are those the file declares, and tags after the frames are not seen.
 //! - A WAV file can only be converted, and only if its samples are whole numbers without compression. How long
 //!   compressed sound in one lasts is not known. Titles and marks in it are named in [`Source::notes`] and not read.
-//! - Pictures can only be made of H.264, if it is not HDR, and of Motion JPEG, if it has one image for each
-//!   picture.
+//! - Video thumbnails work with AV1 and H.264 in standard dynamic range, and with Motion JPEG if each picture
+//!   has one image. AV1 tile lists are unsupported.
 //! - Of images, only JPEG and PNG files can be opened: no HEIC, AVIF or WebP. They are read whole, so they can't have
 //!   more than 256 MiB. For a thumbnail, the picture may take 1 GiB if it is PNG, which is enough for 268 million pixels
 //!   with 8 bits and transparency, and a third of that if it is JPEG. Nor can a JPEG file be opened if `media-jpeg` can't decode its kind, such as one with four colors for print.
@@ -190,6 +190,7 @@ pub use conversion::Conversion;
 pub use error::{Action, Error, ErrorKind, Refusal};
 pub use flac::Flac;
 pub use matroska::Matroska;
+pub use media_av1;
 pub use media_flac;
 pub use media_h264;
 pub use media_isobmff;

@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 crypto-legacy = { workspace = true }
+media-av1 = { workspace = true }
 media-flac = { workspace = true }
 media-h264 = { workspace = true }
 media-isobmff = { workspace = true }

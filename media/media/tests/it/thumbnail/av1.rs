@@ -1,0 +1,189 @@
+//! AV1 pictures in MP4 and `WebM`, including those decoded before the packet that shows them.
+
+use media::{Caveat, Container, Refusal};
+use media_av1::Error;
+
+use super::{Film, Pixels, at, instead_of, refusal, take};
+use crate::clip::{Clip, atom, element, entry, matroska_with, words};
+use crate::cut::millis;
+use crate::movie::{Movie, Strip};
+
+// The 64x64 pictures of the media-av1 decoder tests, in limited-range BT.709. dav1d decodes Y of 126
+// for the keyframe and its prediction, 129 for the hidden keyframe from slot 1. Both have neutral color.
+const SETUP: &[u8] = &[0x81, 0, 0x0C, 0];
+const SEQUENCE: &[u8] = &[
+    10, 15, 0, 0, 0, 6, 88, 15, 192, 252, 2, 140, 16, 16, 16, 16, 64,
+];
+const KEY: &[u8] = &[50, 8, 24, 22, 64, 0, 0, 0, 3, 88];
+const HIDDEN: &[u8] = &[50, 9, 10, 32, 37, 144, 0, 0, 0, 0, 160];
+const INTER: &[u8] = &[50, 14, 52, 60, 0, 0, 0, 2, 217, 0, 0, 0, 0, 0, 4, 226];
+const AGAIN: &[u8] = &[26, 1, 152];
+
+/// Each packet shows one picture for 100 ms.
+fn strip(setup: &[u8], packets: &[&[u8]], extra: &[u8]) -> Strip {
+    let atoms = [atom(*b"av1C", setup), extra.to_vec()].concat();
+    let mut strip = Strip::video(1000, vec![100; packets.len()])
+        .with_size(64, 64)
+        .with_codec(*b"av01", &atoms);
+    for (sample, packet) in strip.samples.iter_mut().zip(packets) {
+        sample.body = packet.to_vec();
+    }
+    strip
+}
+
+/// Leave the shape to the stream unless a pixel aspect ratio is given in the entry.
+fn open(strip: Strip) -> Film {
+    let clip = Movie::new(1000, [strip]).clip();
+    let clip = clip.rewrite(&[b"moov", b"trak", b"tkhd"], |header| {
+        header.last_chunk_mut::<8>().unwrap().fill(0);
+    });
+    Film::of(&clip)
+}
+
+#[track_caller]
+fn check(film: &Film, time: u64, gray: u8) {
+    let picture = take(film.thumbnail().at(millis(time + 25))).unwrap();
+    assert_eq!(at(&picture), millis(time));
+    assert_eq!(picture.caveats(), &[]);
+    let pixels = Pixels::of(picture.bytes());
+    assert_eq!(pixels.size, (64, 64));
+    assert_eq!(pixels.at((0, 0)), [gray; 3]);
+    assert!(pixels.values.iter().all(|&pixel| pixel == [gray; 3]));
+}
+
+#[test]
+fn hidden_pictures_wait_for_their_own_packet_even_when_sync_flags_are_wrong() {
+    let second = [HIDDEN, INTER].concat();
+    for (setup, first) in [
+        ([SETUP, SEQUENCE].concat(), KEY.to_vec()),
+        (SETUP.to_vec(), [SEQUENCE, KEY].concat()),
+    ] {
+        let strip = strip(&setup, &[&first, &second, AGAIN], &[]);
+        for keys in [&[0][..], &[0, 1], &[0, 2]] {
+            let film = open(strip.clone().with_keys(keys));
+            check(&film, 0, 128);
+            check(&film, 100, 128);
+            check(&film, 200, 132);
+        }
+    }
+}
+
+#[test]
+fn a_later_keyframe_can_still_need_an_earlier_sequence() {
+    let first = [SEQUENCE, KEY].concat();
+    let film = open(strip(SETUP, &[&first, KEY], &[]).with_keys(&[0, 1]));
+    check(&film, 100, 128);
+
+    // An unusable AVC entry before the AV1 part of the track is irrelevant to it.
+    let before = Strip::video(1000, [100; 5]);
+    let after = strip(&[SETUP, SEQUENCE].concat(), &[KEY, INTER], &[]);
+    let film = open(before.followed_by(after));
+    check(&film, 600, 128);
+}
+
+#[test]
+fn only_layers_of_the_same_packet_compete() {
+    const LAYERS: &[u8] = &[
+        10, 15, 0, 3, 1, 6, 88, 15, 192, 252, 2, 140, 16, 16, 16, 16, 64,
+    ];
+    const LOW: &[u8] = &[54, 0, 8, 24, 22, 64, 0, 0, 0, 3, 88];
+    const HIGH: &[u8] = &[54, 8, 8, 24, 22, 64, 0, 0, 0, 0, 160];
+    let setup = [SETUP, LAYERS].concat();
+    let both = [LOW, HIGH].concat();
+    let film = open(strip(&setup, &[LOW, HIGH, &both, LOW], &[]));
+    check(&film, 0, 128);
+    check(&film, 100, 132);
+    check(&film, 200, 132);
+    check(&film, 300, 128);
+}
+
+#[test]
+fn the_display_size_fills_in_only_for_a_missing_pixel_shape() {
+    // Stretched to 80 by 60 for display, hence 64 by 48 without enlarging.
+    const WIDE: &[u8] = &[50, 12, 24, 32, 9, 224, 7, 118, 64, 0, 0, 0, 3, 88];
+    let size = |extra: &[u8]| {
+        let film = open(strip(&[SETUP, SEQUENCE].concat(), &[WIDE], extra));
+        let picture = take(film.thumbnail()).unwrap();
+        (picture.width(), picture.height())
+    };
+    assert_eq!(size(&[]), (64, 48));
+    assert_eq!(size(&atom(*b"pasp", &words(&[1, 2]))), (32, 64));
+}
+
+#[test]
+fn bad_setup_missing_references_and_partial_pictures_are_different() {
+    let setup = [SETUP, SEQUENCE].concat();
+    let reason =
+        |setup: &[u8], frame: &[u8]| refusal(open(strip(setup, &[frame], &[])).thumbnail());
+    assert_eq!(
+        reason(&[0x82, 0, 0, 0], KEY),
+        Refusal::Av1(Error::Version(2))
+    );
+    assert!(matches!(
+        reason(&[&setup[..], KEY].concat(), AGAIN),
+        Refusal::Setup(_)
+    ));
+    assert_eq!(reason(SETUP, KEY), Refusal::Av1(Error::NoSequence));
+    assert_eq!(reason(&setup, AGAIN), Refusal::Av1(Error::NoReference));
+    assert_eq!(reason(&setup, HIDDEN), Refusal::EmptyFrame);
+    assert_eq!(reason(&setup, &[66, 0]), Refusal::Av1(Error::TileList));
+    assert_eq!(reason(&setup, &[50, 10, 1]), Refusal::Av1(Error::Short));
+
+    // The header is complete, but its tile is absent.
+    let header = &[26, 6, 24, 22, 64, 0, 0, 8];
+    let film = open(strip(&setup, &[header], &[]));
+    let picture = take(film.thumbnail()).unwrap();
+    assert_eq!(
+        picture.caveats(),
+        [Caveat::DamagedPicture { track: Some(0) }]
+    );
+}
+
+#[test]
+fn webm_can_carry_the_sequence_in_the_first_block() {
+    let size = [element(&[0xB0], &[64]), element(&[0xBA], &[64])].concat();
+    let entry = [entry(1, "V_AV1"), element(&[0xE0], &size)].concat();
+    let first = [&[0x81, 0, 0, 0x80][..], SEQUENCE, KEY].concat();
+    let second = [&[0x81, 0, 100, 0][..], HIDDEN, INTER].concat();
+    let content = [
+        element(&[0xE7], &[0]),
+        element(&[0xA3], &first),
+        element(&[0xA3], &second),
+    ]
+    .concat();
+    let cluster = element(&[0x1F, 0x43, 0xB6, 0x75], &content);
+    let film = |track| Film::of(&matroska_with("webm", &[track], &cluster));
+    check(&film(entry.clone()), 0, 128);
+
+    // A private part compressed with zlib is different from an absent one.
+    let zlib = element(&[0x50, 0x34], &element(&[0x42, 0x54], &[0]));
+    let encoding = [element(&[0x50, 0x32], &[2]), zlib].concat();
+    let encodings = element(&[0x6D, 0x80], &element(&[0x62, 0x40], &encoding));
+    let track = [entry, element(&[0x63, 0xA2], SETUP), encodings].concat();
+    assert_eq!(refusal(film(track).thumbnail()), Refusal::Packed);
+}
+
+#[test]
+fn a_ten_bit_webm_and_its_mp4_copies_show_the_same_grain() {
+    let webm = Film::load("av1.webm");
+    let shot = webm.thumbnail().at(millis(1250)).width(70);
+    let exact = take(shot).unwrap();
+    assert_eq!((exact.width(), exact.height()), (70, 40));
+    assert_eq!(at(&exact), millis(1200));
+    assert_eq!(exact.caveats(), &[]);
+    let key = take(shot.keyframe()).unwrap();
+    assert_eq!(
+        (at(&key), instead_of(&key)),
+        (millis(1000), Some(millis(1250)))
+    );
+    assert_ne!(key.bytes(), exact.bytes());
+    for fragments in [None, Some(millis(0))] {
+        let plan = webm.source.plan_as(Container::Mp4 { fragments }).unwrap();
+        let mut bytes = Vec::new();
+        plan.write(&mut bytes).unwrap();
+        let mp4 = Film::of(&Clip(bytes));
+        let shot = mp4.thumbnail().at(millis(1250)).width(70);
+        assert_eq!(take(shot).unwrap().bytes(), exact.bytes());
+        assert_eq!(take(shot.keyframe()).unwrap().bytes(), key.bytes());
+    }
+}
