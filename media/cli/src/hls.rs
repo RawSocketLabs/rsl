@@ -6,7 +6,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use clap::Args;
-use media::{Caveat, ErrorKind, HlsPlan, Kind};
+use media::{Caveat, Codec, ErrorKind, HlsPlan, Kind, Source, Stored};
 
 use crate::cut::{Time, parse_time};
 use crate::files::{Files, Place};
@@ -107,7 +107,9 @@ impl Hls {
         if let Some(length) = self.segment_duration {
             hls = hls.segment_duration(length);
         }
-        let plan = hls.plan(directory).map_err(|error| self.advice(error))?;
+        let plan = hls
+            .plan(directory)
+            .map_err(|error| self.advice(&source, error))?;
         if !self.plan {
             if matches!(self.file, Place::Pipe) && plan.media().caveats().contains(&Caveat::Damaged)
             {
@@ -121,9 +123,23 @@ impl Hls {
         Ok(())
     }
 
-    fn advice(&self, error: media::Error) -> Box<dyn Error> {
+    /// Suggest a track number only when narrowing this selection can help.
+    fn ambiguous_avc(&self, source: &Source) -> bool {
+        if !self.tracks.track.is_empty() || !matches!(source.stored(), Stored::Mp4(_)) {
+            return false;
+        }
+        let mut selected = source
+            .tracks()
+            .iter()
+            .filter(|t| !self.tracks.video || t.kind == Kind::Video);
+        selected.clone().nth(1).is_some()
+            && selected
+                .any(|t| t.kind == Kind::Video && t.setups.iter().any(|s| s.codec == Codec::H264))
+    }
+
+    fn advice(&self, source: &Source, error: media::Error) -> Box<dyn Error> {
         match error.kind {
-            ErrorKind::TransportInput if self.tracks.track.is_empty() => format!(
+            ErrorKind::TransportInput if self.ambiguous_avc(source) => format!(
                 "{}. Use --track and the number of one H.264 video track",
                 with_causes(&error)
             ).into(),

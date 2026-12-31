@@ -2278,7 +2278,7 @@ fn hls_transport_uses_the_same_video_for_named_and_piped_sources() {
     if !media::HlsPlan::DIRECTORY_OUTPUT {
         return;
     }
-    let folder = folder(&["talk.mp4", "talk.frag.mp4", "x264.mp4"]);
+    let folder = folder(&["talk.mp4", "talk.frag.mp4", "x264.mp4", "talk.mkv"]);
     let read = |name| fs::read(folder.path().join(name)).unwrap();
     let mut args = vec![
         "hls",
@@ -2327,6 +2327,16 @@ fn hls_transport_uses_the_same_video_for_named_and_piped_sources() {
     assert_eq!(code, Some(1));
     assert!(error.contains("Use --track"), "{error}");
     assert!(!folder.path().join("both").exists());
+    let (_, error, code) = run_in(
+        &folder,
+        &["hls", "talk.mkv", "wrong", "--mpeg-ts", "--video"],
+    );
+    assert_eq!(code, Some(1));
+    assert!(
+        error.contains("MP4 or QuickTime") && !error.contains("Use --track"),
+        "{error}"
+    );
+    assert!(!folder.path().join("wrong").exists());
 }
 
 #[test]
