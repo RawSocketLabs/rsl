@@ -328,7 +328,12 @@ impl<'a> Splice<'a> {
             });
         }
         if !is_whole {
-            takes.iter_mut().for_each(Take::fix_end);
+            for take in &mut takes {
+                take.fix_end();
+                if fragments.is_none() && take.range.len() > 1 {
+                    take.fit_aac(header)?;
+                }
+            }
         }
 
         let refused = |track| move |reason| ErrorKind::refused(track, reason);

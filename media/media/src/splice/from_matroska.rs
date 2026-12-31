@@ -572,8 +572,12 @@ impl<'a> Strip<'a> {
                     cut_before: self.cut_before,
                     cut_after: self.cut_after.map_or(0, |(end, _)| end),
                 };
-                let timeline = Timeline::of_sound(&frames, rhythm, stored, zero);
-                return timeline.ok_or(ErrorKind::TimeRange);
+                let timeline = Timeline::of_sound(&frames, rhythm, stored, zero)
+                    .ok_or(ErrorKind::TimeRange)?;
+                if self.is_wanted {
+                    self.loses_sound |= !timeline.preserves_sound(&frames, stored.grain);
+                }
+                return Ok(timeline);
             }
         }
         if self.is_wanted && self.is_sound() {

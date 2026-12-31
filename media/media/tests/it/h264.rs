@@ -835,3 +835,70 @@ fn a_delayed_video_and_its_audio_share_one_cut_origin() {
         Duration::from_millis(210)
     );
 }
+
+#[test]
+fn an_audio_discontinuity_cannot_be_hidden_by_a_video_cut() {
+    // Move the second sound packet over the first or leave a hole.
+    for name in ["talk.mkv", "talk.webm"] {
+        let original = Clip::load(name);
+        let starts = crate::remux::events(&original.0)
+            .into_iter()
+            .filter_map(|event| {
+                let media_matroska::Event::Block(block) = event else {
+                    return None;
+                };
+                if block.track != 1 {
+                    return None;
+                }
+                let p = block.packets().next()?;
+                let at = usize::try_from(p.payload.ranges().next()?.start).unwrap();
+                assert_eq!(original.0[at - 4], 0x82);
+                Some(at - 3)
+            })
+            .take(2)
+            .collect::<Vec<_>>();
+        let first = u16::from_be_bytes(original.0[starts[0]..starts[0] + 2].try_into().unwrap());
+        for at in [first, first + 150] {
+            let mut data = original.0.clone();
+            data[starts[1]..starts[1] + 2].copy_from_slice(&at.to_be_bytes());
+            let source = media::spool(&data[..]).unwrap();
+            let cut = source.range(Duration::from_millis(60)..Duration::from_millis(90));
+            for h264 in [source.h264(), cut.h264()] {
+                assert!(
+                    matches!(
+                        h264.copy_audio().plan_as(MP4).unwrap_err().kind,
+                        ErrorKind::Refused {
+                            track: Some(1),
+                            reason: Refusal::AudioTiming,
+                            ..
+                        }
+                    ),
+                    "{name} {at}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn aac_preroll_is_measured_in_decoded_samples_even_with_a_padded_first_packet() {
+    let source = media::open(Clip::path("talk.frag.mp4")).unwrap();
+    // The first AAC frame decodes to 1024 samples, but the next one
+    // starts at 3204. Keep that gap out of the number of samples to skip.
+    for (from, wait, skip) in [(40, 1284, 1024), (107, 0, 2956)] {
+        let cut = source.range(Duration::from_millis(from)..Duration::from_millis(791));
+        let plan = cut.h264().copy_audio().plan_as(MP4).unwrap();
+        let Stored::Mp4(movie) = plan.result().stored() else {
+            panic!()
+        };
+        let audio = &movie.tracks[1].timing;
+        let first = movie.samples[1].packets().next().unwrap();
+        assert_eq!(first.duration, Some(1024));
+        assert_eq!(audio.edits.last().unwrap().start(), Some(skip));
+        let waited = match audio.edits.first() {
+            Some(media_types::Edit::Empty(length)) => length.ticks_of(audio.clock).unwrap(),
+            _ => 0,
+        };
+        assert_eq!(waited, wait);
+    }
+}

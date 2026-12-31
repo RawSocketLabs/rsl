@@ -163,6 +163,44 @@ impl Timeline {
         Self { timing, made }.starting(Exact::new(offset, clock)?, start, end)
     }
 
+    /// A best-effort remux can infer a missing frame length or recover
+    /// from bad timestamps. Encoding a synchronized track needs a known
+    /// sample count and a continuous clock before clipping the source.
+    pub(super) fn preserves_sound(&self, frames: &[Frame], grain: u32) -> bool {
+        let Some(start) = frames.first().and_then(|f| f.pts) else {
+            return false;
+        };
+        let clock = self.timing.clock;
+        let scale = |nanos| Clock::NANOSECONDS.convert(nanos, clock);
+        let slack = scale(i64::from(grain))
+            .unwrap_or(0)
+            .unsigned_abs()
+            .saturating_add(1)
+            * 2;
+        let mut expected = 0_i64;
+        if self.made.len() != frames.len() {
+            return false;
+        }
+        for (frame, made) in frames.iter().zip(&self.made) {
+            if made.pts != expected || frame.samples.map(u64::from) != Some(made.duration) {
+                return false;
+            }
+            if let Some(at) = frame.pts
+                && at
+                    .checked_sub(start)
+                    .and_then(scale)
+                    .is_none_or(|t| t.abs_diff(expected) > slack)
+            {
+                return false;
+            }
+            let Some(end) = expected.checked_add_unsigned(made.duration) else {
+                return false;
+            };
+            expected = end;
+        }
+        true
+    }
+
     /// Pictures, or anything else that is on until the next. The `delay` is taken off every time.
     /// Only the last can end sooner: a duration that leaves nothing on for a while has no place in MP4 without
     /// more edits, and players keep the picture on anyway.

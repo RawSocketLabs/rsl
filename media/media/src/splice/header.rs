@@ -4,6 +4,7 @@ use media_isobmff::{Code, NewTrack, Preface, TrackPreface, WriteError};
 use media_types::Edit;
 
 use crate::Mp4;
+use crate::coding::Aac;
 
 /// Where that comes from.
 pub(crate) enum Header<'a> {
@@ -26,6 +27,20 @@ impl Header<'_> {
             }
             Self::Made(_) => Ok(Preface::new(Code::ISOM, &Self::KINDS)),
         }
+    }
+
+    /// When the `AudioSpecificConfig` fixes the duration of one AAC frame
+    /// in whole input ticks, that is what a decoder can actually skip.
+    pub(super) fn aac_ticks(&self, index: u32, setup: u32) -> Option<u64> {
+        let Self::Copied { stored, .. } = self else {
+            return None;
+        };
+        let track = stored.tracks.get(index as usize)?;
+        let entry = track.entries.get(setup as usize)?;
+        let aac = Aac::read(entry.decoder_setup()?, entry.audio?.channels)?;
+        let rate = u64::from(aac.rate?);
+        let ticks = u64::from(aac.frame?) * u64::from(track.timing.clock.ticks_per_second());
+        (rate > 0 && ticks.is_multiple_of(rate)).then(|| ticks / rate)
     }
 
     /// What it says of the track with this index in the source, of which `edits` are to play.

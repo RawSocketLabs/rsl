@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use media_types::{Edit, Packet, Packing, Payload, Span};
 
+use super::Header;
 use super::lane::Lane;
 use crate::exact::Exact;
-use crate::{Codec, Hidden, Kind};
+use crate::{Codec, ErrorKind, Hidden, Kind};
 
 /// What is changed about packets so that a cut does not go through any. Many players get those wrong.
 #[derive(Clone, Copy)]
@@ -212,6 +213,73 @@ impl<'a> Take<'a> {
 
     pub(super) fn is_video(&self) -> bool {
         self.lane.described.kind == Kind::Video
+    }
+
+    /// Some fragmented MP4 files delay sound by stretching the first AAC
+    /// packet. If that packet becomes preroll, players that skip a count
+    /// of decoded samples would swallow the gap again as actual sound.
+    /// Keep all its bytes and move only the hidden packet up to the next.
+    pub(super) fn fit_aac(&mut self, header: &Header<'_>) -> Result<(), ErrorKind> {
+        if self.range.start != 0 || self.lane.described.kind != Kind::Audio {
+            return Ok(());
+        }
+        let Some(packet) = self.lane.packets().next() else {
+            return Ok(());
+        };
+        let Some(setup) = self.lane.described.setups.get(packet.setup as usize) else {
+            return Ok(());
+        };
+        if setup.codec != Codec::Aac || packet.pts != packet.dts {
+            return Ok(());
+        }
+        let Some(frame) = header.aac_ticks(self.lane.described.index, packet.setup) else {
+            return Ok(());
+        };
+        let (Some(at), Some(duration)) = (packet.pts, packet.duration.filter(|&d| d > frame))
+        else {
+            return Ok(());
+        };
+        let Some(Edit::Play { start, length }) = self.edits.last().copied() else {
+            return Ok(());
+        };
+        if !matches!(&self.edits[..], [_] | [Edit::Empty(_), _])
+            || start < at.checked_add_unsigned(frame).ok_or(ErrorKind::TimeRange)?
+        {
+            return Ok(());
+        }
+        let next = at
+            .checked_add_unsigned(duration)
+            .ok_or(ErrorKind::TimeRange)?;
+        if start < next {
+            // The cut is inside the silent gap. State the remaining wait
+            // separately, so that only one AAC frame is skipped.
+            let wait = Span::new(next.abs_diff(start), self.lane.clock());
+            let before = match self.edits[0] {
+                Edit::Empty(first) => first.plus(wait).ok_or(ErrorKind::TimeRange)?,
+                _ => wait,
+            };
+            let length = match length {
+                Some(len) => Some(
+                    len.minus(wait)
+                        .filter(|span| span.ticks > 0)
+                        .ok_or(ErrorKind::NoSound)?,
+                ),
+                None => None,
+            };
+            self.edits = vec![
+                Edit::Empty(before),
+                Edit::Play {
+                    start: next,
+                    length,
+                },
+            ];
+        }
+        self.fitting = Fitting::Later {
+            place: 0,
+            by: duration - frame,
+            decodes_later: true,
+        };
+        Ok(())
     }
 
     /// An edit without a length lasts as long as the packets. Gives it one if they don't end when those of the

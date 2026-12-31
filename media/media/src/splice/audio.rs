@@ -89,6 +89,7 @@ impl<'a> Splice<'a> {
         for take in &mut takes {
             if cut.is_some() {
                 take.fix_end();
+                take.fit_aac(header)?;
             }
             let track = take.lane.described.index;
             headers.push(
