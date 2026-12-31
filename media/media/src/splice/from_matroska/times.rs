@@ -34,8 +34,8 @@ pub(super) struct Frame {
     /// The block is for decoding only.
     pub(super) invisible: bool,
 
-    /// A leading HEVC picture that is skipped at random access.
-    pub(super) suppressed: bool,
+    /// Output and dependency information for a length-prefixed HEVC frame.
+    pub(super) hevc: crate::hevc::Facts,
 }
 
 /// How the frames of a sound follow one another.
@@ -180,12 +180,12 @@ impl Timeline {
         };
 
         // An open GOP cut may include skipped pictures with earlier timestamps.
-        let (index, shown) = if frames[place].suppressed {
+        let (index, shown) = if frames[place].hevc.suppressed {
             stored_pts
                 .iter()
                 .copied()
                 .enumerate()
-                .filter(|(i, _)| !frames[*i].suppressed)
+                .filter(|(i, _)| !frames[*i].hevc.suppressed)
                 .min_by_key(|&(_, t)| t)?
         } else {
             (place, first)
@@ -207,7 +207,12 @@ impl Timeline {
         };
 
         // The last one that is shown need not be the last to be decoded.
-        let (last, &latest) = pts.iter().enumerate().max_by_key(|&(_, pts)| pts)?;
+        let visible = || {
+            pts.iter()
+                .enumerate()
+                .filter(|(i, _)| !frames[*i].hevc.suppressed)
+        };
+        let (last, &latest) = visible().max_by_key(|&(_, pts)| pts)?;
         let ticks = |length: u64| {
             let ticks = Clock::NANOSECONDS.convert(i64::try_from(length).ok()?, clock)?;
             Some(ticks.unsigned_abs())
@@ -220,7 +225,10 @@ impl Timeline {
             let is_near = |whole: &u64| *whole > 0 && whole.abs_diff(said) <= grain;
             whole.filter(is_near).unwrap_or(said)
         });
-        let before = pts.iter().filter(|&&pts| pts < latest).max();
+        let before = visible()
+            .map(|(_, time)| time)
+            .filter(|&&time| time < latest)
+            .max();
         let before = before.map(|before| latest.abs_diff(*before));
         let usual = frame.or(stored.frame.and_then(ticks)).or(before);
         // A picture that lasts no time would never be shown.
@@ -239,7 +247,7 @@ impl Timeline {
             duration: next.map_or(length, |next| next.abs_diff(dts)),
             len: frame.len,
             key: frame.key,
-            invisible: frame.invisible || frame.suppressed,
+            invisible: frame.invisible || frame.hevc.suppressed,
         });
         let made = made.collect();
         let since = Exact::new(shown.checked_sub(zero)?, Clock::NANOSECONDS)?;

@@ -171,7 +171,7 @@ impl<'a> Remux<'a> {
                         let shown =
                             if let Some(headers) = hevc.get_mut(i).ok_or(ErrorKind::Changed)? {
                                 let packing = &stored.tracks[i].timing.packing;
-                                headers.shown(&mut scan.source, &block, packing)?
+                                headers.shown(&mut scan.source, &mut block, packing)?
                             } else {
                                 block.pts
                             };
@@ -339,8 +339,26 @@ impl<'a> Remux<'a> {
             // wants that to be right only if possible, and players go by the order instead.
             let since = times.start.checked_sub(cut.from);
             pts = since.ok_or(ErrorKind::TimeRange)?;
-            // One that is not stored can't be shortened, and goes on until the next.
-            if block.duration.is_some() {
+            // If a cut removes the next visible picture, a default duration
+            // may no longer cover the hold. Store it on the last picture.
+            let last = take.and_then(|take| take.last);
+            let lasts = times.end.abs_diff(times.start);
+            if last == Some((at, times.end)) && block.length() != Some(lasts) {
+                if block.element.id == Id::SIMPLE_BLOCK
+                    && !block.invisible
+                    && block.packets().nth(1).is_none()
+                {
+                    let mut packet = block.packets().next().ok_or(ErrorKind::Changed)?;
+                    packet.track = place;
+                    packet.pts = Some(pts);
+                    packet.duration = Some(lasts);
+                    self.ends = self.ends.max(pts.unsigned_abs().saturating_add(lasts));
+                    return self.index.add_packet(&packet).map_err(refused);
+                }
+                if block.element.id == Id::BLOCK_GROUP {
+                    block.duration = Some(lasts);
+                }
+            } else if block.duration.is_some() {
                 let is_known = times.end < i64::MAX;
                 block.duration = is_known.then(|| times.end.abs_diff(times.start));
             }

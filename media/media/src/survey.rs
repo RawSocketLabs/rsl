@@ -32,6 +32,9 @@ pub(crate) struct Lane {
 
     blocks: Vec<Shown>,
 
+    /// HEVC can store pictures without output, even after the final visible one.
+    hevc: bool,
+
     /// How much sound the decoder drops at the start. Each block is heard this much before its time.
     delay: i64,
 
@@ -99,6 +102,14 @@ pub(crate) struct Take {
 
     /// One that starts before the cut and is still on then, although it may not say so itself.
     held: Option<usize>,
+
+    /// Last required HEVC block in decoding order. Trailing suppressed
+    /// pictures may belong to an access point beyond the cut.
+    through: Option<usize>,
+
+    /// Last visible HEVC picture in presentation order and how late it
+    /// stays on. A skipped picture cannot replace it.
+    pub(crate) last: Option<(usize, i64)>,
 
     /// What starts before this is not wanted, or can't be decoded.
     from: i64,
@@ -170,6 +181,7 @@ impl Survey {
         let lanes = lanes.map(|(stored, track)| Lane {
             kind: track.kind,
             blocks: Vec::new(),
+            hevc: stored.codec == "V_MPEGH/ISO/HEVC",
             delay: i64::try_from(stored.timing.delay).unwrap_or(i64::MAX),
             tick,
             is_scaled: false,
@@ -354,6 +366,7 @@ impl Lane {
         Self {
             kind,
             blocks,
+            hevc: false,
             delay,
             tick,
             is_scaled: false,
@@ -378,7 +391,21 @@ impl Lane {
 
     /// When it ends, as far as that is known.
     fn end(&self) -> Option<i64> {
-        let end = self.visible().map(Shown::known_end).max()?;
+        let mut end = self.visible().map(Shown::known_end).max()?;
+        if self.hevc {
+            let last = self.visible().max_by_key(|shown| shown.from)?;
+            if last.to == i64::MAX {
+                // Match the duration inferred for an MP4 edit and a seek.
+                let earlier = self
+                    .visible()
+                    .map(|shown| shown.from)
+                    .filter(|&at| at < last.from);
+                let step = earlier
+                    .max()
+                    .map_or(self.tick.unsigned_abs(), |at| last.from.abs_diff(at));
+                end = end.max(last.from.saturating_add_unsigned(step));
+            }
+        }
         Some(end.min(self.window.end))
     }
 
@@ -451,6 +478,8 @@ impl Lane {
             kind: self.kind,
             first: 0,
             held: None,
+            through: None,
+            last: None,
             from,
             to: None,
         };
@@ -458,6 +487,9 @@ impl Lane {
             Kind::Video => {
                 let start = self.start_video(&mut take);
                 take.to = to.map(|to| self.last_picture(&take, to));
+                if self.hevc {
+                    self.finish_video(&mut take);
+                }
                 start
             }
             Kind::Subtitle => {
@@ -476,6 +508,27 @@ impl Lane {
             }
         };
         (take, start)
+    }
+
+    /// End the decode sequence and the presentation separately. For
+    /// example, cutting before a BLA also removes its earlier-dated RASL.
+    fn finish_video(&self, take: &mut Take) {
+        let Some(end) = self.end() else { return };
+        let until = take.to.unwrap_or(end).min(end);
+        let mut latest = None;
+        let mut through = None;
+        for (at, shown) in self.blocks.iter().enumerate() {
+            if !shown.suppressed && take.times(at, shown).is_some() {
+                if latest.is_none_or(|(_, pts)| pts <= shown.from) {
+                    latest = Some((at, shown.from));
+                }
+                through = Some(at);
+            }
+        }
+        take.through = through;
+        take.last = latest
+            .filter(|&(_, pts)| pts < until)
+            .map(|(at, _)| (at, until));
     }
 
     fn start_video(&self, take: &mut Take) -> Start {
@@ -549,7 +602,7 @@ impl Lane {
             }
         }
         // Those that are over by the end of the track are not needed, but the last one here is.
-        let end = end.or_else(|| self.visible().map(Shown::known_end).max());
+        let end = end.or_else(|| self.end());
         let end = end.unwrap_or(to).min(self.window.end);
         end.max(latest.saturating_add(self.tick))
     }
@@ -612,10 +665,16 @@ impl Take {
             _ => shown.from >= self.from,
         };
         let is_taken = is_on && at >= self.first && self.to.is_none_or(|to| shown.from < to);
-        if !is_taken {
+        if !is_taken || self.through.is_some_and(|last| at > last) {
             return None;
         }
         let from = shown.from.max(self.from);
+        if let Some((last, until)) = self.last
+            && at == last
+            && from < until
+        {
+            return Some(from..until);
+        }
         let to = match self.kind {
             // One that was over by then stays on until the next.
             Kind::Video | Kind::Subtitle if shown.from < from && shown.to <= from => i64::MAX,

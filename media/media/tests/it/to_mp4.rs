@@ -905,24 +905,66 @@ fn the_first_displayed_picture_anchors_an_open_gop() {
 fn cuts_in_both_containers_start_at_the_first_displayable_picture() {
     let setup = hevc(4, &[(0xA0, true), (0xA1, true), (0xA2, true)]);
     let duration = element(&[0x23, 0xE3, 0x83], &100_000_000_u32.to_be_bytes());
-    let entry = video_as(HEVC, &setup, &[], &[duration]);
+    for fields in [vec![duration], vec![]] {
+        let entry = video_as(HEVC, &setup, &[], &fields);
+        let frame = |time, number: u8| Put {
+            key: number == 21,
+            body: sized(4, &[number << 1, 1, 0x80]),
+            ..Put::new(1, time, 0)
+        };
+        let clip = film(
+            &[entry],
+            &[frame(0, 21), frame(-100, 8), frame(100, 1), frame(200, 1)],
+        );
+        for name in ["new.mkv", "new.mp4"] {
+            let cut = |from, to| {
+                Made::try_to(name, &clip, |source| source.range(millis(from)..millis(to)))
+            };
+            cut(210, 250).expect("the last picture is still on");
+            assert!(
+                matches!(cut(310, 350).err(), Some(ErrorKind::NothingPlays)),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cut_before_a_broken_link_omits_its_earlier_dated_leading_picture() {
+    let setup = hevc(4, &[(0xA0, true), (0xA1, true), (0xA2, true)]);
+    let duration = element(&[0x23, 0xE3, 0x83], &100_000_000_u32.to_be_bytes());
     let frame = |time, number: u8| Put {
-        key: number == 21,
+        key: number >= 16,
         body: sized(4, &[number << 1, 1, 0x80]),
         ..Put::new(1, time, 0)
     };
-    let clip = film(
-        &[entry],
-        &[frame(0, 21), frame(-100, 8), frame(100, 1), frame(200, 1)],
-    );
-    for name in ["new.mkv", "new.mp4"] {
-        let cut =
-            |from, to| Made::try_to(name, &clip, |source| source.range(millis(from)..millis(to)));
-        cut(210, 250).expect("the last picture is still on");
-        assert!(
-            matches!(cut(310, 350).err(), Some(ErrorKind::NothingPlays)),
-            "{name}"
-        );
+    for fields in [vec![duration], vec![]] {
+        for access in [16, 21] {
+            let mut last = frame(100, 1);
+            if access == 21 {
+                last.body.extend(sized(4, &[0x48, 1, 0x80]));
+            }
+            let entry = video_as(HEVC, &setup, &[], &fields);
+            let clip = film(
+                &[entry],
+                &[
+                    frame(0, 19),
+                    last,
+                    frame(300, access),
+                    frame(200, 9),
+                    frame(400, 1),
+                ],
+            );
+            let cut = Made::try_to("new.mkv", &clip, |source| source.range(..millis(300))).unwrap();
+            let back = convert(&Clip(cut.bytes));
+            let pts = back.pts(0);
+            assert_eq!(pts.len(), 2);
+            assert_plays(
+                &back.edits(0)[0],
+                pts[0],
+                Span::new(300, Clock::per_second(1000)),
+            );
+        }
     }
 }
 

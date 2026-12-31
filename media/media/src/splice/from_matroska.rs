@@ -25,7 +25,7 @@ use self::sets::{Avc, Search};
 use self::times::{Frame, Rhythm, Timeline};
 use super::packets::{Made, Packets};
 use super::{Header, Splice, Spliced, Strand};
-use crate::hevc::Headers;
+use crate::hevc::{Facts, Headers};
 use crate::input::Input;
 use crate::language;
 use crate::note::{Note, Notes};
@@ -138,6 +138,16 @@ impl<'a> FromMatroska<'a> {
             notes,
             ..
         } = &mut laid_out;
+
+        // A seek can replay earlier sets. A copied file must include
+        // the packets that carried them, even before the visible edit.
+        if range.is_some() {
+            for (timeline, strip) in timelines.iter_mut().zip(strips.iter()) {
+                for (made, frame) in timeline.made.iter_mut().zip(&strip.frames) {
+                    made.key &= !frame.hevc.needs_earlier;
+                }
+            }
+        }
         let mut caveats = Vec::new();
         let mut tracks = vec![None; timelines.len()];
         let has_frames = |&index: &u32| !timelines[index as usize].made.is_empty();
@@ -390,7 +400,7 @@ impl Found<'_> {
                 before: None,
                 key: packet.key,
                 invisible: block.invisible,
-                suppressed: false,
+                hevc: Facts::default(),
             };
             strip.look_into(&mut frame, source)?;
             strip.frames.push(frame);
@@ -445,7 +455,7 @@ impl<'a> Strip<'a> {
         let packing = &self.track.timing.packing;
         if let Some(hevc) = &mut self.hevc {
             let facts = hevc.inspect(source, frame.at..end, packing)?;
-            frame.suppressed = facts.suppressed;
+            frame.hevc = facts;
             self.seen.has_sets |= facts.sets;
         }
         if *packing != Packing::Whole || end > source.len {
@@ -481,7 +491,7 @@ impl<'a> Strip<'a> {
     fn earliest(&self) -> Option<i64> {
         self.frames
             .iter()
-            .filter(|frame| !frame.suppressed)
+            .filter(|frame| !frame.hevc.suppressed)
             .filter_map(|frame| frame.pts)
             .min()
     }

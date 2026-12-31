@@ -1,9 +1,10 @@
 //! What a copy or a seek needs from length-prefixed HEVC access units.
 
+use std::borrow::Cow;
 use std::io;
 use std::ops::Range;
 
-use media_h265::{Kind, Unit};
+use media_h265::{Kind, Sets, Setup, Unit};
 use media_matroska::{Block, Track};
 use media_types::Packing;
 
@@ -25,12 +26,16 @@ enum Access {
 }
 
 /// The information needed from a packet, without decoding its slices.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Facts {
     /// Parameter sets are present, or incomplete framing prevents ruling them out.
     pub(crate) sets: bool,
 
-    /// A RASL that has no output at this position in the original stream.
+    /// At least one earlier in-band set has not been replaced before the
+    /// picture. A copy starting here could select an older configuration.
+    pub(crate) needs_earlier: bool,
+
+    /// A skipped leading picture or one with `pic_output_flag` equal to zero.
     pub(crate) suppressed: bool,
 }
 
@@ -41,6 +46,12 @@ pub(crate) struct Headers {
 
     /// Access point in decoding order, independent of where a player seeks.
     access: Access,
+
+    /// Only picture parameter sets are needed to read `pic_output_flag`.
+    pictures: Sets,
+
+    /// IDs set in packets. Bits 0..16, 16..32 and 32..96 are VPS, SPS and PPS.
+    in_band: u128,
 }
 
 impl Access {
@@ -62,9 +73,21 @@ impl Headers {
             return None;
         };
         let width = usize::from(setup.get(21)? & 3) + 1;
+        let mut pictures = Sets::new();
+        if let Ok(config) = Setup::new(setup) {
+            for array in &config.arrays {
+                if array.kind == Kind::PictureSet {
+                    for unit in array.units().flatten() {
+                        let _ = pictures.add(&unit);
+                    }
+                }
+            }
+        }
         Some(Self {
             width,
             access: Access::Start,
+            pictures,
+            in_band: 0,
         })
     }
 
@@ -80,22 +103,67 @@ impl Headers {
     pub(crate) fn shown(
         &mut self,
         input: &mut Input<'_>,
-        block: &Block,
+        block: &mut Block,
         packing: &Packing,
     ) -> io::Result<Option<i64>> {
         let mut first = None;
-        for packet in block.packets() {
+        let mut key = block.key;
+        for (i, packet) in block.packets().enumerate() {
             let range = packet.payload.ranges().next().unwrap_or_default();
-            if !self.inspect(input, range, packing)?.suppressed {
+            let facts = self.inspect(input, range, packing)?;
+            if i == 0 && facts.needs_earlier {
+                key = false;
+            }
+            if !facts.suppressed {
                 first = first.or(packet.pts).or(block.pts);
             }
         }
+        block.key = key;
         Ok(first)
+    }
+
+    /// The range is known to fit the restored packet. Only one unit can
+    /// cross the boundary between stripped bytes and bytes in the file.
+    fn bytes<'a>(
+        input: &'a mut Input<'_>,
+        prefix: &'a [u8],
+        at: u64,
+        len: usize,
+    ) -> io::Result<Cow<'a, [u8]>> {
+        if len <= prefix.len() {
+            return Ok(Cow::Borrowed(&prefix[..len]));
+        }
+        let rest = input.get(at..at + (len - prefix.len()) as u64)?;
+        if prefix.is_empty() {
+            return Ok(Cow::Borrowed(rest));
+        }
+        Ok(Cow::Owned([prefix, rest].concat()))
+    }
+
+    /// Remember an in-band set and return its bit. An unreadable ID
+    /// cannot supersede a known one, or be relied on at any later cut.
+    fn parameter(&mut self, unit: &Unit<'_>) -> u128 {
+        let start = match unit.kind {
+            Kind::VideoSet => 0,
+            Kind::SequenceSet => 16,
+            Kind::PictureSet => {
+                let _ = self.pictures.add(unit);
+                32
+            }
+            _ => return 0,
+        };
+        let Some(id) = unit.parameter_set_id() else {
+            self.in_band |= 1 << 96;
+            return 0;
+        };
+        let bit = 1_u128 << (start + u32::from(id));
+        self.in_band |= bit;
+        bit
     }
 
     /// A frame in a Matroska block or an MP4 sample occupies one range.
     /// Matroska can store the beginning of every frame just once in the track.
-    /// Read only lengths, NAL headers and the first slice flag. The walk is
+    /// Read lengths, headers and picture parameter sets. The walk is
     /// linear in the number of units, including suffixes after the picture.
     pub(crate) fn inspect(
         &mut self,
@@ -114,41 +182,54 @@ impl Headers {
         let mut prefix = prefix;
         let mut at = frame.start;
         let mut found = Facts::default();
+        let mut needed = self.in_band;
         let mut picture = false;
         while !prefix.is_empty() || at < frame.end {
-            let mut head = [0u8; 7];
             let left = (frame.end - at).saturating_add(prefix.len() as u64);
-            let take = usize::try_from(left.min(self.width as u64 + 3)).expect("at most seven");
-            if take < self.width + 2 {
+            if left < self.width as u64 {
                 found.sets = true;
                 break;
             }
-            let before = take.min(prefix.len());
-            head[..before].copy_from_slice(&prefix[..before]);
-            if take > before {
-                head[before..take].copy_from_slice(input.get(at..at + (take - before) as u64)?);
-            }
-            let (length, header) = head.split_at(self.width);
+            let length = Self::bytes(input, prefix, at, self.width)?;
             let len = length
                 .iter()
                 .fold(0_u64, |n, &byte| n * 256 + u64::from(byte));
             let next = len + self.width as u64;
-            if len < 2 || next > left {
+            if next > left {
                 found.sets = true;
                 break;
             }
 
-            // A malformed header must not make a copier claim all
-            // parameter sets are in the sample description.
-            found.sets |= matches!((header[0] >> 1) & 63, 32..=34);
-            if let Ok(unit) = Unit::new(&header[..2])
+            // Even a broken header has a known end. A valid replacement
+            // or the first slice can still follow it in the same packet.
+            let peek = usize::try_from(next.min(self.width as u64 + 6)).expect("at most ten");
+            let head = Self::bytes(input, prefix, at, peek)?;
+            let header = &head[self.width..];
+            found.sets |= len < 2 || matches!((header[0] >> 1) & 63, 32..=34);
+            if let Ok(unit) = Unit::new(header)
                 && unit.layer == 0
             {
                 match unit.kind {
                     Kind::EndOfSequence | Kind::EndOfStream => self.access = Access::Start,
                     Kind::Slice(n) if !picture && len >= 3 && header[2] >= 128 => {
-                        found.suppressed = self.access.picture(n);
+                        found.needs_earlier = needed != 0;
+                        found.suppressed = self.access.picture(n)
+                            || self.pictures.first_slice_output(&unit) == Ok(Some(false));
                         picture = true;
+                    }
+                    Kind::VideoSet | Kind::SequenceSet | Kind::PictureSet => {
+                        // 102 unescaped bytes plus worst-case emulation prevention
+                        // cover every set ID. Parse a PPS up to the decoder limit.
+                        let limit = if unit.kind == Kind::PictureSet && len <= 32 << 20 {
+                            len
+                        } else {
+                            len.min(160)
+                        };
+                        let take = self.width + usize::try_from(limit).expect("at most 32 MiB");
+                        let data = Self::bytes(input, prefix, at, take)?;
+                        if let Ok(set) = Unit::new(&data[self.width..]) {
+                            needed &= !self.parameter(&set);
+                        }
                     }
                     _ => {}
                 }
@@ -156,6 +237,9 @@ impl Headers {
             let skipped = next.min(prefix.len() as u64);
             prefix = &prefix[usize::try_from(skipped).expect("within prefix")..];
             at += next - skipped;
+        }
+        if !picture {
+            found.needs_earlier = needed != 0;
         }
         Ok(found)
     }
