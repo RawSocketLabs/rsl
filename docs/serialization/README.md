@@ -57,6 +57,16 @@ runtime trait, or removing existing Serde integrations.
 
 ## Contract decisions
 
+### Shared nested types
+
+Only an explicit `#[contract]` gives a nested type its own version and compatibility
+history. With `#[derive(Schema)]` alone, each published parent records the nested
+definition as it stood at that release. Sharing a type does not require publishing it.
+
+For example, if `BatchEvent` v2 and `AlertEvent` v1 both contain `Source`, narrowing
+`Source.id` from `u64` to `u32` breaks both readers for an old ID of 4,294,967,296.
+CI checks both parents. If `Source` is also published, CI checks its own history too.
+
 ### Identity and history
 
 - An annotated alias defaults to its alias name. To rename the Rust alias while keeping
