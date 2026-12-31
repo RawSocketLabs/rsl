@@ -180,8 +180,9 @@ pub enum Caveat {
         kind: Kind,
     },
 
-    /// The source stores its samples in more bits than it says count, such as 24 in 32. The new file has all of them, in
-    /// case it is wrong about that, and says that all count.
+    /// The source stores more bits than it says count, such as 24 in 32. Conversion reads
+    /// all the stored bits. WAV and FLAC keep them and mark them all as valid. Opus is lossy
+    /// and has no integer bit depth.
     SampleSize {
         /// How many it says count.
         counted: u8,

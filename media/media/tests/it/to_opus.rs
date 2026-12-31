@@ -89,7 +89,26 @@ fn check(format: Format, count: usize, bitrate: Option<u32>, expected: &[(usize,
     let decoded = written(&converted(&new));
     assert_eq!(decoded.data.len(), count * usize::from(format.channels) * 2);
     if count >= 960 {
-        assert!(decoded.data.iter().any(|&byte| byte != 0));
+        // Only the first channel carries a full-scale square wave.
+        let average = |channel: usize| {
+            let values = decoded
+                .data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .skip(channel)
+                .step_by(usize::from(format.channels));
+            let sum: u64 = values
+                .map(|pair| u64::from(i16::from_le_bytes(*pair).unsigned_abs()))
+                .sum();
+            sum / count as u64
+        };
+        let left = average(0);
+        assert!(left > 16_000, "{format:?} left {left}");
+        if format.channels == 2 {
+            let right = average(1);
+            assert!(right < left / 10, "{format:?} left {left}, right {right}");
+        }
     }
 }
 
@@ -300,4 +319,24 @@ fn a_changed_source_leaves_no_file() {
     let error = plan.run().expect_err("source changed");
     assert!(matches!(error.kind, ErrorKind::Changed), "{error:?}");
     assert!(!to.exists());
+}
+
+#[test]
+fn precision_describes_the_input_only() {
+    use crate::wav::{PCM, chunk, extensible, file};
+    let format = extensible(1, 4, 24, 4, PCM);
+    let Clip(data) = file(&[format, chunk(*b"data", &[0; 256])]);
+    let plan = media::spool(&data[..])
+        .expect("WAV")
+        .convert_as(OPUS)
+        .expect("plan");
+    assert_eq!(
+        plan.caveats(),
+        [media::Caveat::SampleSize {
+            counted: 24,
+            stored: 32
+        }]
+    );
+    let sound = plan.track().setups[0].sound.as_ref().expect("audio");
+    assert_eq!(sound.bits, None);
 }
