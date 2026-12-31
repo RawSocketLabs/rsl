@@ -200,6 +200,8 @@ def check(output, use_gst, kinds, source, transport):
         missing = 0
         for kind, stream in packets.items():
             for left, right in zip(stream, got[3][kind], strict=True):
+                if transport:
+                    assert left[0] is not None and left[1] is not None, "missing transport PTS or DTS"
                 assert left[:3] == right[:3], "PTS, DTS or packet bytes differ"
                 if left[3] and right[3]:
                     assert left[3] == right[3], (left[3], right[3])
@@ -213,22 +215,30 @@ def check(output, use_gst, kinds, source, transport):
     return len(segments), len(pictures), samples, sum(map(len, packets.values())), missing
 
 
-def cases(native):
+def mp4_cases():
     both = {"video", "audio"}
     for name in ["talk.mp4", "talk.frag.mp4", "talk.mkv", "talk.webm"]:
         yield name, ["--segment-duration", "0"], both
     for name in ["av1.webm", "x264.mp4", "turn.mp4"]:
         yield name, ["--segment-duration", "0"], {"video"}
     yield "tone.mp3.mp4", ["--segment-duration", "0"], {"audio"}
-    for name in ["talk.mp4", "talk.frag.mp4", "x264.mp4", native]:
-        yield name, ["--mpeg-ts", "--video", "--segment-duration", "0"], {"video"}
-    yield "talk.mp4", ["--mpeg-ts", "--track", "0", "--segment-duration", "1.002"], {"video"}
     for sound in ["1", "2"]:
         yield "voices.mkv", ["--track", "0", "--track", sound], both
     for name in ["talk.mp4", "talk.mkv"]:
         yield name, ["--audio", "--segment-duration", "0.5"], {"audio"}
         yield name, ["--video", "--segment-duration", "0.7"], {"video"}
         yield name, ["--from", "0.7", "--to", "1.7", "--segment-duration", "0"], both
+
+
+def cases(native):
+    for name, args, kinds in mp4_cases():
+        yield CLIPS / name, args, kinds, None
+    for source, count in [
+        (CLIPS / "talk.mp4", 4), (CLIPS / "talk.frag.mp4", 4),
+        (CLIPS / "x264.mp4", 2), (native, 9),
+    ]:
+        yield source, ["--mpeg-ts", "--video", "--segment-duration", "0"], {"video"}, count
+    yield CLIPS / "talk.mp4", ["--mpeg-ts", "--track", "0", "--segment-duration", "1.002"], {"video"}, 2
 
 
 def main():
@@ -248,16 +258,17 @@ def main():
              "--video-only", "h264", "--key-interval", "7"],
             stdout=subprocess.DEVNULL, check=True, timeout=30,
         )
-        for count, (name, args, kinds) in enumerate(cases(native), 1):
+        for count, (source, args, kinds, expected) in enumerate(cases(native), 1):
             output = Path(folder) / str(count)
-            source = CLIPS / name
             command = [options.rmedia.resolve(), "hls", source, output, *args]
             subprocess.run(command, stdout=subprocess.DEVNULL, check=True, timeout=30)
-            use_gst = options.gstreamer and name != "turn.mp4"
+            use_gst = options.gstreamer and source.name != "turn.mp4"
             print(source.name, *args, flush=True)
             parts, frames, sound, encoded, gaps = check(
                 output, use_gst, kinds, source, "--mpeg-ts" in args
             )
+            if expected is not None:
+                assert parts == expected, (source.name, args, parts)
             packets += encoded
             missing += gaps
             segments += parts
