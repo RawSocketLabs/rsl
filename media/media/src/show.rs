@@ -368,12 +368,12 @@ impl<To> Plan<To> {
     /// One line on what is taken of which file.
     fn write_origin(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let tracks = self.tracks();
-        let mixed = self.encoded.is_some() && tracks.len() > 1;
+        let mixed = self.encodes_video() && tracks.len() > 1;
         let tracks = if mixed {
             write!(f, "encodes track {} and copies ", tracks[0])?;
             &tracks[1..]
         } else {
-            f.write_str(if self.encoded.is_some() {
+            f.write_str(if self.encodes_video() {
                 "encodes "
             } else {
                 "copies "
@@ -424,6 +424,11 @@ impl fmt::Display for Caveat {
     #[expect(clippy::too_many_lines, reason = "each kind has its own words")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::TransportStart { track, original, dts, pts } => write!(
+                f,
+                "track {track} starts decoding at {dts}/90000 s (was {}/{} s) and playing at {pts}/90000 s",
+                original.ticks, original.clock.ticks_per_second(),
+            ),
             Self::Damaged => f.write_str("damaged: what can't be read of the source is left out"),
             Self::Wider { before, after } => {
                 f.write_str("wider: ")?;

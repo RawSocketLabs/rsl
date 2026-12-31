@@ -18,6 +18,7 @@ use crate::{Caveat, ErrorKind, Hidden, Matroska, Source};
 
 mod from_mp4;
 mod losses;
+mod transport;
 
 pub(crate) use from_mp4::FromMp4;
 
@@ -31,6 +32,14 @@ const STATISTICS: &str = "statistics tags";
 
 /// This crate, as the new file names what made it.
 const PROGRAM: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));
+
+/// What a person called the track. Programs put their own names there if nobody did.
+fn track_name(handler: &str) -> Option<&str> {
+    let is_generic = handler.to_ascii_lowercase().contains("handler")
+        || handler.starts_with("Core Media")
+        || handler.starts_with("ISO Media file produced by");
+    (!handler.is_empty() && !is_generic).then_some(handler)
+}
 
 /// A new file, worked out.
 pub(crate) struct Remuxed {

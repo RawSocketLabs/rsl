@@ -21,6 +21,7 @@ use self::output::Index;
 use self::timeline::Timeline;
 use crate::input::Input;
 use crate::origin::Spool;
+use crate::plan::Prepared;
 use crate::remux::Remuxed;
 use crate::scan::Scan;
 use crate::splice::lane::Lane;
@@ -570,29 +571,7 @@ impl<'a> Video<'a> {
     ) -> Result<(View, Decoding), Refusal> {
         match source.stored() {
             Stored::Mp4(stored) => {
-                let view = View::of_mp4(stored, index, number)?;
-                let entry = &stored.tracks[index].entries[number];
-
-                // QuickTime field handling. Only one field per picture
-                // is progressive. Never discard ambiguous field declarations.
-                let fields = Code(*b"fiel");
-                if entry.atoms.iter().filter(|a| a.code == fields).count() > 1
-                    || entry
-                        .get(fields)
-                        .is_some_and(|bytes| !matches!(bytes, [1, _]))
-                {
-                    return Err(Refusal::VideoDisplay);
-                }
-
-                // Spherical Video V2. A monoscopic st3d is the only
-                // layout that needs no projection or stereo signalling.
-                let stereo = Code(*b"st3d");
-                if entry.atoms.iter().any(|a| a.code == Code(*b"sv3d"))
-                    || entry.atoms.iter().filter(|a| a.code == stereo).count() > 1
-                    || entry.get(stereo).is_some_and(|bytes| bytes != [0; 5])
-                {
-                    return Err(Refusal::VideoDisplay);
-                }
+                let (view, entry) = View::flat_mp4(stored, index, number)?;
                 let setup = match description.codec {
                     Codec::H264 => entry.get(Code::AVCC),
                     Codec::H265 => entry.get(Code::HVCC),
@@ -808,6 +787,6 @@ impl Encoded<'_> {
                 .chain(self.audio.into_iter().flat_map(|a| a.caveats))
                 .collect(),
         };
-        Plan::encoded(source, made, samples, self.to)
+        Plan::prepared(source, made, Prepared::Encoded(samples), self.to)
     }
 }

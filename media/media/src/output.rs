@@ -34,6 +34,11 @@ struct Piece {
 }
 
 impl Output {
+    /// The entire prepared file, already in output order.
+    pub(crate) fn contiguous(len: u64) -> Self {
+        Self::new(Vec::new(), std::iter::once((0, 0..len)))
+    }
+
     /// Joins pieces, each with how many of the `new` bytes are in it and what of the source is.
     fn new(new: Vec<u8>, parts: impl Iterator<Item = (usize, Range<u64>)>) -> Self {
         let (mut len, mut used) = (0, 0);

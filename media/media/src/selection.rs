@@ -115,8 +115,9 @@ impl Source {
         self.all().only(kind)
     }
 
-    /// Plans a copy of the whole file, with its index first and without fragments, so that it can play while
-    /// it is still arriving. [`plan_as`](Self::plan_as) can make one with fragments.
+    /// Plans a copy of the whole file. MP4 starts with its index and has no fragments unless
+    /// requested with [`plan_as`](Self::plan_as). For a transport stream select one complete
+    /// H.264 video track. See [`Container::MpegTs`] for timing and temporary space requirements.
     ///
     /// The new file is of the kind that its name says. What an MP4 file holds can go into a Matroska file, and
     /// into a `WebM` file if browsers can play it from there. What either of those holds can go into an MP4 file.
@@ -293,13 +294,15 @@ impl<'a> Selection<'a> {
         self
     }
 
-    /// Works out the new file, without writing anything yet. Its name has to fit what is in it.
+    /// Works out the new file without creating the destination. [`Container::MpegTs`]
+    /// prepares a temporary copy. The file name has to fit what is in it.
     ///
     /// # Errors
     /// If the file is there already, there is nothing to put in it, or it can't be stated what is to be in
     /// it. Or if the source was changed since it was opened. Or if the new file can't be of the kind that its
     /// name says: MP4, Matroska and `WebM` files can become one another, but a Matroska file can't become a `WebM`
-    /// one, and a `QuickTime` file only a Matroska one.
+    /// one. A `QuickTime` file can become Matroska. A single AVC track from MP4 or `QuickTime`
+    /// can become MPEG-TS.
     pub fn plan(&self, to: impl AsRef<Path>) -> Result<Plan, Error> {
         Plan::at(self, to.as_ref())
     }

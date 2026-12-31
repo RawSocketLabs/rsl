@@ -1,6 +1,7 @@
 //! Opening a transport stream stops after reading its first set of program maps.
 
 mod elementary;
+mod transport;
 
 use media::media_mpegts::{Error as PacketError, Packet, SectionError};
 use media::media_types::Packing;

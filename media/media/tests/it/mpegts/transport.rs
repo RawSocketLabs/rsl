@@ -1,0 +1,305 @@
+//! Check transport output against the stored MP4 samples and times.
+
+use std::fs;
+use std::time::Duration;
+
+use media::{Caveat, Codec, Container, ErrorKind, Format, Kind, Refusal, Source, Stored};
+use media_h264::{Kind as Nal, Setup, Units};
+use media_isobmff::Code;
+use media_mpegts::{AvcMuxer, Continuity, MuxError, Packet, Pes, PesEvent};
+
+use crate::clip::{Clip, atom};
+use crate::movie::{Movie, Strip};
+use crate::plan::Folder;
+
+const TS: Container = Container::MpegTs;
+
+/// Compare every picture separately, including SEI and injected parameter sets.
+fn check(input: &[u8], count: usize, first_pts: u64) -> Vec<u8> {
+    let source = media::spool(input).unwrap();
+    let plan = source.only(Kind::Video).plan_as(TS).unwrap();
+    assert_eq!(plan.result().format(), Format::MpegTs);
+    assert_eq!(plan.tracks(), [0]);
+    assert!(plan.to_string().contains("copies "));
+    assert!(!plan.to_string().contains("encodes"));
+    assert!(plan.caveats().iter().any(|c| matches!(c,
+        Caveat::TransportStart { track: 0, dts: 18_000, pts, .. } if *pts == first_pts
+    )));
+    let mut bytes = Vec::new();
+    plan.write(&mut bytes).unwrap();
+    let mut second = Vec::new();
+    plan.clone().write(&mut second).unwrap();
+    assert_eq!(bytes, second);
+    assert_eq!(bytes.len() as u64, plan.result().size());
+    assert_eq!(bytes.len() % Packet::SIZE, 0);
+    let Stored::Mp4(stored) = source.stored() else {
+        panic!()
+    };
+    let entry = &stored.tracks[0].entries[0];
+    let setup = Setup::new(entry.get(Code::AVCC).unwrap()).unwrap();
+    let rate = stored.tracks[0].timing.clock.ticks_per_second();
+    let adjusted = |ticks: i64| 18_000 + u64::try_from(ticks).unwrap() * 90_000 / u64::from(rate);
+    let mut original = stored
+        .samples
+        .iter()
+        .filter(|s| s.track == 0)
+        .flat_map(|s| s.packets());
+    let mut pes = Pes::new(AvcMuxer::VIDEO_PID).unwrap();
+    let mut continuity = Continuity::default();
+    let mut expected = Vec::new();
+    let mut actual = Vec::new();
+    let mut pictures = 0;
+    for chunk in bytes.as_chunks::<{ Packet::SIZE }>().0 {
+        let packet = Packet::read(chunk).unwrap();
+        for event in pes.push(&packet, continuity.check(&packet)) {
+            match event.unwrap() {
+                PesEvent::Header(header) => {
+                    let sample = original.next().unwrap();
+                    assert_eq!(header.pts(), sample.pts.map(adjusted));
+                    assert_eq!(header.dts().or(header.pts()), sample.dts.map(adjusted));
+                    let range = sample.payload.ranges().next().unwrap();
+                    let raw = &input[usize::try_from(range.start).unwrap()
+                        ..usize::try_from(range.end).unwrap()];
+                    let nals: Vec<_> = Units::sized(raw, setup.size_len)
+                        .map(Result::unwrap)
+                        .collect();
+                    let idr = nals.iter().any(|u| u.kind == Nal::IdrSlice);
+                    assert_eq!(packet.adaptation().unwrap().random_access(), idr);
+                    expected.extend_from_slice(&[0, 0, 0, 1, 9, 0xf0]);
+                    let sets = setup.sets.iter().filter(|_| idr);
+                    for unit in sets.chain(&nals) {
+                        expected.extend_from_slice(&[0, 0, 0, 1]);
+                        expected.extend_from_slice(unit.bytes);
+                    }
+                }
+                PesEvent::Data(part) => actual.extend_from_slice(part),
+                PesEvent::End(_) => {
+                    assert_eq!(actual, expected);
+                    pictures += 1;
+                }
+            }
+        }
+    }
+    assert!(pes.finish().unwrap().is_none());
+    assert_eq!(pictures, count);
+    assert!(original.next().is_none());
+    let result = media::spool(&bytes[..]).unwrap();
+    assert_eq!(result.tracks()[0].setups[0].codec, Codec::H264);
+    let mut recovered = Vec::new();
+    result.elementary(0).unwrap().write(&mut recovered).unwrap();
+    assert_eq!(recovered, expected);
+    bytes
+}
+
+#[test]
+fn tables_and_fragments_preserve_the_same_b_pictures_at_30000_over_1001() {
+    let flat = check(&Clip::load("talk.mp4").0, 60, 24_006);
+    let fragments = check(&Clip::load("talk.frag.mp4").0, 60, 24_006);
+    assert_eq!(flat, fragments);
+    let mov = Clip::load("talk.mp4").patch(b"ftypisom", b"ftypqt  ");
+    assert_eq!(flat, check(&mov.0, 60, 24_006));
+    check(&Clip::load("x264.mp4").0, 24, 25_500);
+}
+
+#[test]
+fn every_native_encoder_idr_starts_with_new_parameter_sets() {
+    let source = media::open(Clip::path("talk.mp4")).unwrap();
+    let plan = source
+        .h264()
+        .key_interval(7)
+        .plan_as(Container::Mp4 { fragments: None })
+        .unwrap();
+    let mut bytes = Vec::new();
+    plan.write(&mut bytes).unwrap();
+    check(&bytes, 60, 18_000);
+}
+
+#[test]
+fn no_implicit_track_loss_cut_or_conversion() {
+    let source = media::open(Clip::path("talk.mp4")).unwrap();
+    let cut = source.only(Kind::Video).range(..Duration::from_secs(1));
+    assert!(matches!(
+        cut.plan_as(TS).unwrap_err().kind,
+        ErrorKind::TransportRange
+    ));
+    for wrong in [
+        source.plan_as(TS),
+        source.only(Kind::Audio).plan_as(TS),
+        media::open(Clip::path("talk.mkv"))
+            .unwrap()
+            .only(Kind::Video)
+            .plan_as(TS),
+        media::open(Clip::path("turn.mp4"))
+            .unwrap()
+            .only(Kind::Video)
+            .plan_as(TS),
+    ] {
+        assert!(matches!(wrong.unwrap_err().kind, ErrorKind::TransportInput));
+    }
+
+    let encrypted = media::open(Clip::path("talk.enc.mp4")).unwrap();
+    assert!(matches!(
+        encrypted.only(Kind::Video).plan_as(TS).unwrap_err().kind,
+        ErrorKind::Refused {
+            reason: Refusal::Encrypted,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn the_planned_copy_still_checks_source_and_destination() {
+    assert_eq!(Container::of_name("a.TS"), Some(TS));
+    let folder = Folder::with_clip("talk.mp4");
+    let source = folder.open("talk.mp4");
+    let plan = source.keep([0]).plan(folder.path("program.ts")).unwrap();
+    assert!(plan.to_string().contains("copies track 0"));
+    assert!(plan.to_string().contains("©nam"));
+    assert_eq!(folder.names(), ["talk.mp4"]);
+    let bytes = plan.result().size();
+    let late = plan.clone();
+    let changed = source.keep([0]).plan_as(TS).unwrap();
+    plan.run().unwrap();
+    assert_eq!(folder.open("program.ts").size(), bytes);
+    assert!(matches!(late.run().unwrap_err().kind, ErrorKind::Exists));
+    fs::write(folder.path("talk.mp4"), b"changed").unwrap();
+    let mut output = Vec::new();
+    assert!(matches!(
+        changed.write(&mut output).unwrap_err().kind,
+        ErrorKind::Changed
+    ));
+    assert_eq!(output, []);
+}
+
+/// Two real access units whose timing and framing can be varied independently.
+fn video() -> Strip {
+    let clip = Clip::load("talk.mp4");
+    let source = clip.open().unwrap();
+    let Stored::Mp4(stored) = source.stored() else {
+        panic!()
+    };
+    let record = stored.tracks[0].entries[0].get(Code::AVCC).unwrap();
+    let mut track =
+        Strip::video(30_000, [1001, 1001]).with_codec(*b"avc1", &atom(*b"avcC", record));
+    for (sample, packet) in track.samples.iter_mut().zip(stored.samples[0].packets()) {
+        let range = packet.payload.ranges().next().unwrap();
+        sample.body = clip.0
+            [usize::try_from(range.start).unwrap()..usize::try_from(range.end).unwrap()]
+            .to_vec();
+    }
+    track
+}
+
+fn source(track: Strip) -> Source {
+    media::spool(&Movie::new(30_000, [track]).clip().0[..]).unwrap()
+}
+
+#[track_caller]
+fn refused(track: Strip) -> Refusal {
+    let error = source(track).plan_as(TS).unwrap_err();
+    let ErrorKind::Refused {
+        track: Some(0),
+        reason,
+    } = error.kind
+    else {
+        panic!("{error:?}")
+    };
+    reason
+}
+
+#[test]
+fn reject_rounding_overlap_trim_setup_changes_and_display_transforms() {
+    let track = video();
+    assert!(source(track.clone()).plan_as(TS).is_ok());
+    let mut fractional = track.clone();
+    fractional.clock = 24_000;
+    assert_eq!(refused(fractional), Refusal::TransportTiming);
+    for offsets in [[1001, 0], [0, 1], [-1, 0]] {
+        assert_eq!(
+            refused(track.clone().shifted(offsets)),
+            Refusal::TransportTiming
+        );
+    }
+    let shorter = track.clone().with_edits(&[[1001, 0, 1 << 16]]);
+    assert_eq!(refused(shorter), Refusal::Edits);
+    let later = track.clone().with_edits(&[[2002, 1, 1 << 16]]);
+    assert_eq!(refused(later), Refusal::Edits);
+    let rotated = track.clone().with_matrix([0, 65536, -65536, 0]);
+    assert_eq!(refused(rotated), Refusal::VideoDisplay);
+    let interlaced = track.clone().with_codec(*b"avc1", &atom(*b"fiel", &[2, 1]));
+    assert_eq!(refused(interlaced), Refusal::VideoDisplay);
+    let scaled = track.clone().with_matrix([131_072, 0, 0, 131_072]);
+    assert_eq!(refused(scaled), Refusal::TransportDisplay);
+    assert_eq!(
+        refused(track.clone().with_size(100, 100)),
+        Refusal::TransportDisplay
+    );
+    let changed = track.clone().followed_by(track);
+    assert_eq!(refused(changed), Refusal::VideoSetups);
+}
+
+#[test]
+fn delimiters_and_random_access_come_from_the_actual_pictures() {
+    let mut track = video().with_keys(&[1]);
+    let aud = [0, 0, 0, 2, 9, 0x10];
+    // Encoder SEI can precede a single delimiter in an MP4 sample.
+    let first = &mut track.samples[0].body;
+    let sei = Units::sized(first, media_h264::SizeLen::Four)
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(sei.kind, Nal::Information);
+    let after = 4 + sei.bytes.len();
+    let original = sei.bytes.to_vec();
+    first.splice(after..after, aud);
+    let mut bytes = Vec::new();
+    source(track.clone())
+        .plan_as(TS)
+        .unwrap()
+        .write(&mut bytes)
+        .unwrap();
+    let mut stream = Vec::new();
+    media::spool(&bytes[..])
+        .unwrap()
+        .elementary(0)
+        .unwrap()
+        .write(&mut stream)
+        .unwrap();
+    assert!(stream.starts_with(&[0, 0, 0, 1, 9, 0x10, 0, 0, 0, 1, 0x67]));
+
+    let units = Units::after_start_codes(&stream)
+        .unwrap()
+        .map(Result::unwrap);
+    let mut sei = units.filter(|unit| unit.kind == Nal::Information);
+    assert_eq!(sei.next().unwrap().bytes, original);
+    track.samples[0].body.splice(..0, aud);
+    assert_eq!(refused(track), Refusal::TransportPicture);
+    let mut mismatch = video();
+    mismatch.samples[1].body.splice(..0, aud);
+    assert_eq!(refused(mismatch), Refusal::TransportPicture);
+    let mut wrong = video();
+    wrong.samples.swap(0, 1);
+    wrong.samples[0].is_key = true;
+    assert_eq!(refused(wrong), Refusal::TransportMux(MuxError::Start));
+}
+
+#[test]
+fn reject_in_band_changes_embedded_start_codes_and_multiple_pictures() {
+    for prefix in [&[0, 0, 0, 2, 0x67, 1][..], &[0, 0, 0, 4, 6, 0, 0, 1]] {
+        let mut track = video();
+        track.samples[0].body.splice(..0, prefix.iter().copied());
+        assert_eq!(refused(track), Refusal::TransportPicture);
+    }
+    let mut track = video();
+    let first = &track.samples[0].body;
+    let idr = Units::sized(first, media_h264::SizeLen::Four)
+        .map(Result::unwrap)
+        .find(|unit| unit.kind == Nal::IdrSlice)
+        .unwrap();
+    let slice = first[first.len() - idr.bytes.len() - 4..].to_vec();
+    track.samples[0].body.extend(slice);
+    assert_eq!(refused(track), Refusal::SeveralImages);
+    let mut track = video();
+    track.samples[0].body.pop();
+    assert!(matches!(refused(track), Refusal::H264(_)));
+}

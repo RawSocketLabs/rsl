@@ -237,7 +237,7 @@ pub enum ErrorKind {
 
     /// The name does not say what kind of file it is to be.
     #[error(
-        "its name has to end in .mp4, .m4a, .m4b, .m4v, .mov, .mkv, .mka, .mks, .mk3d, .webm, .weba, .wav, .flac, .opus or .ogg"
+        "its name has to end in .mp4, .m4a, .m4b, .m4v, .mov, .mkv, .mka, .mks, .mk3d, .webm, .weba, .ts, .wav, .flac, .opus or .ogg"
     )]
     UnknownName,
 
@@ -256,7 +256,7 @@ pub enum ErrorKind {
     /// It can't be made from a file of this kind yet.
     #[error("{}", match .0 {
         Format::Mp4 { .. } => "from MP4, .mov can't be made yet",
-        Format::QuickTime { .. } => "from QuickTime, only .mov and .mkv can be made yet",
+        Format::QuickTime { .. } => "from QuickTime, only .mov, .mkv and .ts can be made yet",
         Format::Matroska => "from Matroska, .mov and .webm can't be made yet",
         Format::WebM => "from WebM, .mov can't be made yet",
         Format::Flac => "from FLAC, only audio conversion is supported",
@@ -266,6 +266,14 @@ pub enum ErrorKind {
         Format::Jpeg | Format::Png => "from an image, only .png and .jpg can be made, as a thumbnail",
     })]
     OtherFormat(Format),
+
+    /// The transport writer needs exactly one selected AVC video track.
+    #[error("for MPEG-TS select one H.264 (avc1) video track from MP4 or QuickTime")]
+    TransportInput,
+
+    /// Cutting could leave an undecodable start or require hiding extra pictures.
+    #[error("MPEG-TS output needs the complete video track without a range")]
+    TransportRange,
 
     /// WAV, FLAC and Ogg Opus output require conversion. See
     /// [`Source::convert`](crate::Source::convert).
@@ -346,7 +354,7 @@ pub enum Refusal {
     H264Encode(#[from] media_h264::EncodeError),
 
     /// Switching descriptions would require a fresh decoder and possibly a new output setup.
-    #[error("video conversion needs one sample description throughout the track")]
+    #[error("the video needs one sample description throughout the track")]
     VideoSetups,
 
     /// The source needs tone mapping for 8-bit output.
@@ -355,9 +363,25 @@ pub enum Refusal {
 
     /// The input needs a display transform before it can be encoded.
     #[error(
-        "video conversion needs upright, progressive, flat, monoscopic pictures with square pixels and no extra cropping or transparency"
+        "the output needs upright, progressive, flat, monoscopic pictures with square pixels and no extra cropping or transparency"
     )]
     VideoDisplay,
+
+    /// The program clock or the access unit layout is unsupported.
+    #[error(transparent)]
+    TransportMux(#[from] media_mpegts::MuxError),
+
+    /// A discontinuity or a rounding would change the stream's timing.
+    #[error("MPEG-TS needs continuous frames and timestamps that fit 90 kHz exactly")]
+    TransportTiming,
+
+    /// The original container would have to override the AVC picture description.
+    #[error("MPEG-TS cannot preserve this file's picture size, aspect ratio or color overrides")]
+    TransportDisplay,
+
+    /// The track does not store one supported picture per sample.
+    #[error("MPEG-TS needs one progressive H.264 picture per sample with fixed parameter sets")]
+    TransportPicture,
 
     /// Missing, overlapping or damaged packets cannot be copied in sync.
     #[error("the sound cannot be copied with its original timing")]

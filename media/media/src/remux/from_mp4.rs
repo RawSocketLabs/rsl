@@ -587,7 +587,7 @@ impl<'a> Strip<'a> {
         let mut new = NewTrack::new(u64::from(track.index) + 1, kind, self.coding.id);
         new.setup.clone_from(&self.coding.setup);
         new.default = track.enabled;
-        new.name = Self::name_of(&track.handler_name).map(Into::into);
+        new.name = super::track_name(&track.handler_name).map(Into::into);
         new.frame = self.frame;
         new.audio = self.coding.audio;
         let mut used = Vec::new();
@@ -628,14 +628,6 @@ impl<'a> Strip<'a> {
             losses.atom(atom, kind);
         }
         Ok(new)
-    }
-
-    /// What a person called the track. Programs put their own names there if nobody did.
-    fn name_of(handler: &str) -> Option<&str> {
-        let is_generic = handler.to_ascii_lowercase().contains("handler")
-            || handler.starts_with("Core Media")
-            || handler.starts_with("ISO Media file produced by");
-        (!handler.is_empty() && !is_generic).then_some(handler)
     }
 }
 

@@ -1,0 +1,159 @@
+//! Copy a complete AVC track into a single-program transport stream.
+//! The prepared bytes live on disk so the plan can be inspected and replayed.
+
+mod avc;
+mod timing;
+
+use std::io::{BufWriter, Seek, Write};
+
+use media_isobmff::{Code, Entry};
+use media_mpegts::AvcMuxer;
+use media_types::Packing;
+
+use self::avc::Avc;
+use self::timing::Timing;
+use super::Remuxed;
+use super::losses::Losses;
+use crate::input::Input;
+use crate::origin::Spool;
+use crate::output::Output;
+use crate::plan::Prepared;
+use crate::splice::Splice;
+use crate::splice::lane::Lane;
+use crate::survey::MOST;
+use crate::thumbnail::View;
+use crate::{
+    Caveat, Container, ErrorKind, Kind, Mp4, Note, Plan, Refusal, Selection, Source, Stored,
+};
+
+impl Plan<Container> {
+    pub(crate) fn transport(selection: &Selection<'_>) -> Result<Self, ErrorKind> {
+        let source = selection.source();
+        let indices = selection.indices()?;
+        let (Stored::Mp4(stored), &[track]) = (source.stored(), indices.as_slice()) else {
+            return Err(ErrorKind::TransportInput);
+        };
+        if selection.range.is_some() {
+            return Err(ErrorKind::TransportRange);
+        }
+        let index = track as usize;
+        let video = &stored.tracks[index];
+        if video.handler != Code::VIDE {
+            return Err(ErrorKind::TransportInput);
+        }
+        let refused = |why: Refusal| ErrorKind::refused(Some(track), why);
+        if video.entries.iter().any(|entry| entry.external) {
+            return Err(refused(Refusal::External));
+        }
+        let samples = stored.samples.iter().filter(|s| s.track == track);
+        let count = samples.fold(0_u64, |n, s| n.saturating_add(s.sample_count()));
+        if count > MOST as u64 {
+            return Err(refused(Refusal::TooManyFrames));
+        }
+        let splice = Splice::of_mp4(stored, source.tracks(), source.size());
+        let lane = splice.lane(index);
+        if source.is_damaged() || count != lane.available as u64 {
+            return Err(refused(Refusal::DamagedVideo));
+        }
+        let times = Timing::of(&lane).map_err(refused)?;
+        let (view, entry) = View::flat_mp4(stored, index, times.setup).map_err(refused)?;
+        match entry.packing {
+            Packing::Whole => {}
+            Packing::Encrypted => return Err(refused(Refusal::Encrypted)),
+            _ => return Err(refused(Refusal::Packed)),
+        }
+        if entry.codec != Code(*b"avc1") {
+            return Err(ErrorKind::TransportInput);
+        }
+        let config = entry.get(Code::AVCC).filter(|_| {
+            entry
+                .atoms
+                .iter()
+                .filter(|atom| atom.code == Code::AVCC)
+                .count()
+                == 1
+        });
+        let record = config.ok_or_else(|| refused(Refusal::Setup("H.264".into())))?;
+        let mut avc = Avc::new(record, &view).map_err(refused)?;
+        let (file, moov) = Self::moov(source, stored)?;
+        let mut input = Input::new(file, source.size(), 1 << 18);
+        let mut caveats = losses(source, stored, &moov, &lane, entry);
+        caveats.push(times.caveat(track));
+
+        let mut out = BufWriter::new(tempfile::tempfile_in(Spool::folder())?);
+        let prepared = write_program(&lane, &times, &mut avc, &mut input, &mut out);
+        source.origin().check(input.reading())?;
+        prepared?;
+        let bytes = out.stream_position()?;
+        let spool = Spool::from_file(
+            out.into_inner()
+                .map_err(std::io::IntoInnerError::into_error)?,
+        );
+        let made = Remuxed {
+            output: Output::contiguous(bytes),
+            tracks: indices,
+            range: None,
+            to_end: true,
+            hidden: Vec::new(),
+            caveats,
+        };
+        Self::prepared(source, made, Prepared::Copied(spool), Container::MpegTs)
+    }
+}
+
+/// Read and reframe one sample at a time. The muxer owns the counters and clock.
+fn write_program(
+    lane: &Lane<'_>,
+    times: &Timing,
+    avc: &mut Avc<'_>,
+    input: &mut Input<'_>,
+    out: &mut impl Write,
+) -> Result<(), ErrorKind> {
+    let refused = |why: Refusal| ErrorKind::refused(Some(lane.described.index), why);
+    let mut mux = AvcMuxer::new(avc.profile);
+    for packet in lane.packets() {
+        let (pts, dts) = times.stamps(&packet).map_err(refused)?;
+        let mut ranges = packet.payload.ranges();
+        let Some(range) = ranges.next().filter(|_| ranges.len() == 0) else {
+            return Err(refused(Refusal::DamagedVideo));
+        };
+        let bytes = range.end - range.start;
+        if bytes > Input::LARGEST_FRAME {
+            return Err(refused(Refusal::LargeFrame { bytes }));
+        }
+        let picture = avc.picture(input.get(range)?, pts, dts).map_err(refused)?;
+        for packet in mux.packets(picture).map_err(|err| refused(err.into()))? {
+            out.write_all(&packet)?;
+        }
+    }
+    out.write_all(&mux.finish().map_err(|err| refused(err.into()))?)?;
+    Ok(())
+}
+
+/// Include metadata from fragments as well as the main movie header.
+fn losses(
+    source: &Source,
+    stored: &Mp4,
+    moov: &[u8],
+    lane: &Lane<'_>,
+    entry: &Entry,
+) -> Vec<Caveat> {
+    let track = &stored.tracks[lane.described.index as usize];
+    let mut losses = Losses::new(stored, moov);
+    losses.movie(stored, false);
+    let unused = entry.atoms.iter().filter(|atom| atom.code != Code::AVCC);
+    for atom in track.other.iter().chain(lane.all.other()).chain(unused) {
+        losses.atom(atom, Kind::Video);
+    }
+    if super::track_name(&track.handler_name).is_some() {
+        losses.notes.not_read("track name".into(), track.atom.at);
+    }
+    if !track.enabled {
+        losses.notes.not_read("disabled flag".into(), track.atom.at);
+    }
+    if lane.described.language.is_some() {
+        losses.notes.not_read("language".into(), track.atom.at);
+    }
+    let omitted = losses.notes.finish().into_iter().filter_map(Note::lost);
+    Plan::outside(source, stored).chain(omitted).collect()
+}

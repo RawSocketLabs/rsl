@@ -32,6 +32,10 @@ and makes thumbnails of video and images.
   `AvcMuxer` emits a variable-rate single-program transport, one PES per complete Annex B access unit.
   Feed pictures in decode order on an unwrapped 90 kHz clock, drain each iterator, then append the
   final PCR packet from `finish`. The muxer owns the packet counters and table schedule, with no I/O.
+  `Container::MpegTs` copies one complete MP4 or QuickTime `avc1` track. `remux/transport/timing.rs`
+  checks exact 90 kHz timing in both orders and `avc.rs` checks picture boundaries and inserts
+  Annex B framing. The driver writes packets to a temporary file during planning. `Prepared` keeps
+  a remux distinct from a video encode even though both replay from a spool.
 - `containers/matroska/` (`media-matroska`) — reads Matroska and WebM, and copies blocks into new
   files. `Reader` takes bytes at known offsets and gives `Event`s; it asks for headers and never for
   frames. `Index` takes the blocks of a new file, all before the first byte of it, and gives a `Plan`: which

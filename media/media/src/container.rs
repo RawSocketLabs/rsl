@@ -37,6 +37,22 @@ pub enum Container {
     /// `WebM`, the part of Matroska that browsers play.
     WebM,
 
+    /// MPEG transport stream with one H.264 video track from MP4 or `QuickTime`.
+    ///
+    /// Select a complete `avc1` track. The first picture must be an IDR. Timestamps
+    /// must fit a 90 kHz clock exactly. Planning writes a temporary file, including
+    /// when only inspecting the plan. No picture is decoded or re-encoded.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # std::env::set_current_dir("tests/clips")?;
+    /// let movie = media::open("talk.mp4")?;
+    /// let plan = movie.only(media::Kind::Video).plan_as(media::Container::MpegTs)?;
+    /// assert_eq!(plan.result().format(), media::Format::MpegTs);
+    /// # Ok(()) }
+    /// ```
+    MpegTs,
+
     /// WAV, which stores sound as it is, sample after sample. Nothing is copied into one yet, only
     /// [converted](crate::Source::convert).
     Wav,
@@ -65,6 +81,7 @@ impl Container {
             "mov" => Self::QuickTime,
             "mkv" | "mka" | "mks" | "mk3d" => Self::Matroska,
             "webm" | "weba" => Self::WebM,
+            "ts" => Self::MpegTs,
             "wav" => Self::Wav,
             "flac" => Self::Flac,
             "opus" | "ogg" => Self::OggOpus { bitrate: None },

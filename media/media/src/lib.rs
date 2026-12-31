@@ -62,6 +62,34 @@
 //! also ask for fragments, for players in web pages. Such a plan can also be written to anything else than a file:
 //! see [`Plan::write`].
 //!
+//! To make an MPEG transport stream, select one complete H.264 `avc1` track from MP4,
+//! fragmented MP4 or `QuickTime`. A movie with sound needs an explicit selection.
+//!
+//! ```
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # std::env::set_current_dir("tests/clips")?;
+//! # let folder = tempfile::tempdir()?;
+//! # let path = folder.path().join("video.ts");
+//! let movie = media::open("talk.mp4")?;
+//! let plan = movie.only(media::Kind::Video).plan(&path)?;
+//! println!("{plan}");
+//! plan.run()?;
+//! # assert_eq!(media::open(&path)?.format(), media::Format::MpegTs);
+//! # Ok(()) }
+//! ```
+//!
+//! [`Container::MpegTs`] writes one program with a video PID of 256. Planning reads all
+//! selected pictures and stores the prepared transport in a temporary file. Allow disk
+//! space for the full output, including for a dry run. The destination remains untouched.
+//! The first decode time becomes 18000 ticks on a 90 kHz clock. The plan reports the
+//! [shift and first presentation time](Caveat::TransportStart). Relative PTS and DTS
+//! stay exact. The transport carries timestamps but no explicit final sample duration.
+//!
+//! Each sample must contain one progressive picture with square pixels. The first must be
+//! an IDR. The writer inserts access unit delimiters where missing and repeats the stream
+//! configuration before IDR pictures. It reads slice headers without decoding the image.
+//! It refuses setup changes, gaps, trims, timestamp rounding, and frame intervals over 700 ms.
+//!
 //! # Package for streaming
 //!
 //! [`Source::hls`] and [`Selection::hls`] copy to a single fragmented MP4

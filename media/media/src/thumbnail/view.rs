@@ -21,6 +21,10 @@ pub(crate) struct View {
     /// A clean aperture that cannot be expressed as a crop to whole pixels.
     unresolved_aperture: bool,
 
+    /// Container-only scaling or ambiguous display metadata that cannot
+    /// accompany the coded pictures into an elementary stream.
+    needs_container: bool,
+
     /// Chroma positions supplied by the selected entry, in stored coordinates.
     chroma: Option<(Position, Position)>,
 }
@@ -44,6 +48,39 @@ pub(super) struct Bounds {
 }
 
 impl View {
+    /// One flat, progressive picture per sample. Used when the output has
+    /// no way to carry the file's field, stereo or projection metadata.
+    pub(crate) fn flat_mp4(
+        stored: &Mp4,
+        index: usize,
+        number: usize,
+    ) -> Result<(Self, &media_isobmff::Entry), Refusal> {
+        let view = Self::of_mp4(stored, index, number)?;
+        let entry = &stored.tracks[index].entries[number];
+
+        // QuickTime field handling. Only one field per picture
+        // is progressive. Never discard ambiguous field declarations.
+        let fields = Code(*b"fiel");
+        if entry.atoms.iter().filter(|a| a.code == fields).count() > 1
+            || entry
+                .get(fields)
+                .is_some_and(|bytes| !matches!(bytes, [1, _]))
+        {
+            return Err(Refusal::VideoDisplay);
+        }
+
+        // Spherical Video V2. A monoscopic st3d is the only
+        // layout that needs no projection or stereo signalling.
+        let stereo = Code(*b"st3d");
+        if entry.atoms.iter().any(|a| a.code == Code(*b"sv3d"))
+            || entry.atoms.iter().filter(|a| a.code == stereo).count() > 1
+            || entry.get(stereo).is_some_and(|bytes| bytes != [0; 5])
+        {
+            return Err(Refusal::VideoDisplay);
+        }
+        Ok((view, entry))
+    }
+
     /// That of the track at `index` with this one of its setups.
     pub(crate) fn of_mp4(stored: &Mp4, index: usize, setup: usize) -> Result<Self, Refusal> {
         let track = &stored.tracks[index];
@@ -78,7 +115,12 @@ impl View {
             .atoms
             .iter()
             .any(|atom| atom.code == Code(*b"clap") && !look.used.contains(&atom.at));
+        let needs_container = look.is_scaled
+            || entry.atoms.iter().any(|atom| {
+                matches!(&atom.code.0, b"pasp" | b"colr") && !look.used.contains(&atom.at)
+            });
         Ok(Self {
+            needs_container,
             aperture,
             unresolved_aperture,
             video: look.video,
@@ -117,6 +159,7 @@ impl View {
             video.color.map(|color| (color.across, color.down))
         };
         Ok(Self {
+            needs_container: false,
             aperture: false,
             unresolved_aperture: false,
             video,
@@ -279,6 +322,22 @@ impl View {
             output.siting = siting;
         }
         Ok(output)
+    }
+
+    /// Remuxing cannot bake the container's overrides into the picture.
+    pub(crate) fn for_transport(
+        &self,
+        format: &Format,
+        pixels: Option<(u64, u64)>,
+    ) -> Result<(), Refusal> {
+        if self.needs_container
+            || self.stored() != (format.width, format.height)
+            || pixels.is_some_and(|(x, y)| x != y)
+            || self.for_encoding(format, pixels)? != *format
+        {
+            return Err(Refusal::TransportDisplay);
+        }
+        Ok(())
     }
 
     fn orientation(&self) -> Result<Orientation, Refusal> {

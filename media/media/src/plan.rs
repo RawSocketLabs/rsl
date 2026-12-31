@@ -36,8 +36,8 @@ pub struct Plan<To = PathBuf> {
 
     pub(crate) from: Origin,
 
-    /// Encoded samples and any interleaved sound, if the output pieces refer to a temporary file.
-    pub(crate) encoded: Option<Spool>,
+    /// Prepared bytes when the output pieces refer to a temporary file.
+    prepared: Option<Prepared>,
 
     output: Output,
     result: Source,
@@ -83,6 +83,21 @@ pub struct Hidden {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Caveat {
+    /// How the original decode and presentation timestamps move together on export.
+    TransportStart {
+        /// The source track.
+        track: u32,
+
+        /// Decode time of its first picture, before edits.
+        original: crate::Moment,
+
+        /// New decode time of that picture in 90 kHz ticks.
+        dts: u64,
+
+        /// Earliest presentation time of any picture in 90 kHz ticks.
+        pts: u64,
+    },
+
     /// The source is damaged. What can't be read of it is not in the new file. If that is before the first frame
     /// of a Matroska file, a track may be missing, so the new file is not named as the source is: see
     /// [`keep`](Source::keep).
@@ -405,6 +420,24 @@ pub enum Caveat {
     },
 }
 
+/// What was written to a temporary file during planning.
+#[derive(Clone, Debug)]
+pub(crate) enum Prepared {
+    /// Encoded pictures and any interleaved sound.
+    Encoded(Spool),
+
+    /// Complete container bytes assembled from the original coded pictures.
+    Copied(Spool),
+}
+
+impl Prepared {
+    fn read(&self) -> Reading {
+        match self {
+            Self::Encoded(samples) | Self::Copied(samples) => samples.read(),
+        }
+    }
+}
+
 /// Bytes to copy at once.
 const BUFFER: usize = 1 << 18;
 
@@ -418,6 +451,7 @@ impl Plan<Container> {
         let source = selection.source();
         let format = source.format();
         let plan = match (source.stored(), to) {
+            (_, Container::MpegTs) => Self::transport(selection),
             (_, Container::Mp4 { .. } | Container::QuickTime) => {
                 Self::movie(selection, to, |index| Ok((index.finish()?, ()))).map(|(plan, ())| plan)
             }
@@ -458,7 +492,7 @@ impl Plan<Container> {
         Ok(Plan {
             to,
             from: self.from,
-            encoded: self.encoded,
+            prepared: self.prepared,
             output: self.output,
             result,
             tracks: self.tracks,
@@ -669,14 +703,14 @@ impl Plan<Container> {
         Self::of_remuxed(source, made?, file, to)
     }
 
-    pub(crate) fn encoded(
+    pub(crate) fn prepared(
         source: &Source,
         made: Remuxed,
-        samples: Spool,
+        samples: Prepared,
         to: Container,
     ) -> Result<Self, ErrorKind> {
         let mut plan = Self::of_remuxed(source, made, samples.read(), to)?;
-        plan.encoded = Some(samples);
+        plan.prepared = Some(samples);
         Ok(plan)
     }
 
@@ -698,7 +732,7 @@ impl Plan<Container> {
         Ok(Self {
             to,
             from: source.origin().clone(),
-            encoded: None,
+            prepared: None,
             output,
             result,
             tracks,
@@ -739,6 +773,10 @@ impl Plan<Container> {
 }
 
 impl<To> Plan<To> {
+    pub(crate) const fn encodes_video(&self) -> bool {
+        matches!(self.prepared, Some(Prepared::Encoded(_)))
+    }
+
     /// The new file as [`open`](crate::open) will describe it once it is written.
     #[must_use]
     pub const fn result(&self) -> &Source {
@@ -781,7 +819,7 @@ impl<To> Plan<To> {
         let reading = |kind: ErrorKind| Error::new(Action::Copy, self.from.name(), kind);
         let source = self.from.open().map_err(reading)?;
         let mut out = BufWriter::with_capacity(BUFFER, out);
-        let (data, original) = match &self.encoded {
+        let (data, original) = match &self.prepared {
             Some(samples) => (samples.read(), Some(source)),
             None => (source, None),
         };
