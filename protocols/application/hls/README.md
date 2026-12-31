@@ -59,7 +59,9 @@ let text = playlist.to_string();
 ```
 
 The playlist uses version 4 and explicit offsets. There is no separate
-`EXT-X-MAP`. The writer checks the byte counts. The caller verifies
+`EXT-X-MAP`. The writer checks the byte counts. Because a resource may start
+with a prefix, the caller checks that each range begins on a packet boundary
+and verifies
 [table contents and continuity](https://www.rfc-editor.org/rfc/rfc8216#section-3.2).
 
 For MP4, the caller supplies the media and checks the [fragmented MP4 requirements](https://www.rfc-editor.org/rfc/rfc8216#section-3.3).

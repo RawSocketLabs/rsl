@@ -159,8 +159,9 @@ impl<'a> Vod<'a> {
     /// Format byte ranges in one MPEG transport stream without a separate map.
     ///
     /// Each range must include a PAT and a PMT for a single program, preferably
-    /// as its first two packets. The caller checks table contents and continuity
-    /// of counters and timestamps across ranges. Segments can include many GOPs.
+    /// as its first two packets. The caller checks that each range starts on a
+    /// packet boundary, that the tables are valid and that counters and timestamps
+    /// continue across ranges. A resource may have a prefix before its first packet.
     ///
     /// ```
     /// use core::time::Duration;
