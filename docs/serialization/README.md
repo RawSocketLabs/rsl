@@ -11,7 +11,10 @@ When revising a decision, keep the example that explains the change and record w
 ```rust,ignore
 #[derive(Schema)]
 struct Event<T> {
+    #[field(id = 1)]
     id: u64,
+
+    #[field(id = 2)]
     payload: T,
 }
 
@@ -21,6 +24,10 @@ pub type BatchEvent = Event<Batch>;
 #[contract(version = 1)]
 pub type AlertEvent = Event<Alert>;
 ```
+
+Declare field IDs once on the generic definition. Every use of `Event<T>` shares
+ID 2 for `payload`. Published aliases cannot override it, even when they have
+independent versions and compatibility histories.
 
 | Declaration | Promise |
 | --- | --- |
@@ -195,8 +202,8 @@ Default to adjacent tagging. `Ready` writes `{"type":"Ready"}`, `Count(7)` write
 
 ## Open design work
 
-1. **Shared definitions.** Decide where generic field IDs are declared and how
-   compatibility checks track recursive pairs across two schema graphs.
+1. **Recursive schemas.** Decide how compatibility checks track recursive pairs
+   across two schema graphs.
 2. **Macro cooperation.** Compare separate wire types with stacking attributes on
    one type. Both [bnb](../../codecs/bitsandbytes/bnb-macros/src/bitstream/bin/structs/named.rs)
    and [XML](../../codecs/xml/macros/src/lib.rs) generate builders and support
