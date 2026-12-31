@@ -4,6 +4,10 @@ Pure Rust Opus packets and stream headers, with `no_std` and `alloc`. The decode
 CELT and hybrid packets, including mapped multistream audio. The encoder makes one 20 ms
 full-band CELT frame per packet. It accepts one or two channels at 48 kHz.
 
+For a complete file, [rmedia convert](../../cli/README.md#make-a-small-ogg-opus-file)
+and `media::Source::convert` handle Ogg pages, delay, trimming and sample-rate conversion.
+Use the packet encoder directly when writing your own container or transport.
+
 ## Encode a stream
 
 Choose `Encoder::mono()` for 64 kbit/s or `Encoder::stereo()` for 128 kbit/s. To change the
@@ -36,6 +40,16 @@ The script checks the range of each packet and compares the Rust and libopus dec
 sample by sample. This checks how both decoders interpret the same raw bits, which
 leave the final range unchanged. The full sweep covers 2,372 streams, 21,348 packets and
 30,481,920 decoded samples including padding.
+
+To check the finished files with PyAV and FFmpeg built with libopus, run the following
+from the workspace root. This checks the original rate in OpusHead, every packet's
+size and time, both decoders' sample counts and the level and timing of distinct test
+tones in each channel. It includes very short recordings and exact Ogg page boundaries.
+
+```sh
+cargo build --release -p media-cli
+uv run media/scripts/opusfile.py target/release/rmedia
+```
 
 The quality run feeds each encoder the same half-second synthetic signals and decodes
 both outputs with libopus. It uses constant-size packets and 120 samples of lookahead in
