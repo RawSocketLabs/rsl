@@ -539,6 +539,43 @@ fn video_with_copied_audio_can_be_planned_selected_and_piped() {
 }
 
 #[test]
+fn encoder_limits_are_checked_before_the_destination() {
+    let folder = folder(&["talk.mp4"]);
+    for (option, value) in [("--quantizer", "52"), ("--key-interval", "1073741825")] {
+        let (_, error, code) = run_in(
+            &folder,
+            &[
+                "convert",
+                "-",
+                "talk.mp4",
+                "--video-only",
+                "h264",
+                option,
+                value,
+            ],
+        );
+        assert_eq!(code, Some(2), "{error}");
+        assert!(error.contains(option), "{error}");
+    }
+    let (_, error, code) = run_in(
+        &folder,
+        &[
+            "convert",
+            "talk.mp4",
+            "max.webm",
+            "--video-only",
+            "av1",
+            "--key-interval",
+            "4294967295",
+            "--to",
+            "0.1",
+            "--plan",
+        ],
+    );
+    assert_eq!(code, Some(0), "{error}");
+}
+
+#[test]
 fn av1_plans_pipes_and_named_outputs_agree() {
     let folder = folder(&["talk.mp4"]);
     let input = fs::read(folder.path().join("talk.mp4")).unwrap();

@@ -62,7 +62,7 @@ pub(crate) struct Convert {
     quantizer: Option<u8>,
 
     /// Maximum pictures between keyframes, by default 60. Use 1 for every picture
-    #[arg(long, requires = "encoder", value_name = "PICTURES", value_parser = clap::value_parser!(u32).range(1..=1_073_741_824))]
+    #[arg(long, requires = "encoder", value_name = "PICTURES", value_parser = clap::value_parser!(u32).range(1..))]
     key_interval: Option<u32>,
 
     /// With --video-only, start an MP4 fragment on the first keyframe after at least this much time
@@ -126,14 +126,19 @@ fn parse_bitrate(value: &str) -> Result<u32, &'static str> {
 impl Convert {
     /// Check the destination before waiting for a pipe.
     fn container(&self) -> Result<Container, Box<dyn Error>> {
+        if matches!(self.video_only.or(self.video), Some(Video::H264)) {
+            if self.quantizer.is_some_and(|qp| qp > 51) {
+                return Err(Files::wrong("H.264 needs --quantizer from 0 to 51"));
+            }
+            if self.key_interval.is_some_and(|n| n > 1_073_741_824) {
+                return Err(Files::wrong(
+                    "H.264 needs --key-interval from 1 to 1073741824",
+                ));
+            }
+        }
         let container = self.files.container(self.kind)?;
         if self.bitrate.is_some() && !matches!(container, None | Some(Container::OggOpus { .. })) {
             return Err(Files::wrong("--bitrate needs .opus, .ogg or --as opus"));
-        }
-        if matches!(self.video_only.or(self.video), Some(Video::H264))
-            && self.quantizer.is_some_and(|qp| qp > 51)
-        {
-            return Err(Files::wrong("H.264 needs --quantizer from 0 to 51"));
         }
         if let Some(video) = self.video {
             return match container {
