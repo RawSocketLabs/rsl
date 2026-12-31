@@ -490,13 +490,14 @@ impl<'a> Strip<'a> {
     fn shape(&self) -> Result<Shape, ErrorKind> {
         let tick = FromMp4::tick;
         let mut blocks = Vec::new();
-        for packet in self.packets() {
+        for (at, packet) in self.packets().enumerate() {
             let start = packet.pts.ok_or_else(Self::untimed)?;
             let end = start.checked_add_unsigned(packet.duration.unwrap_or(0));
             let end = self.stored(end.ok_or(ErrorKind::TimeRange)?)?;
             blocks.push(Shown::new(
                 tick(self.stored(start)?)?..tick(end)?,
                 packet.key,
+                self.lane.all.is_visible(at + self.skipped),
             ));
         }
         let from = tick(self.plays.from)?;
@@ -509,7 +510,11 @@ impl<'a> Strip<'a> {
             from..end
         } else {
             Shown::last_until_next(&mut blocks);
-            if let Some(last) = blocks.iter_mut().max_by_key(|shown| shown.from) {
+            if let Some(last) = blocks
+                .iter_mut()
+                .filter(|shown| !shown.suppressed)
+                .max_by_key(|shown| shown.from)
+            {
                 last.to = last.to.max(end);
             }
             let is_all = blocks.iter().all(|shown| shown.to <= end);
@@ -587,7 +592,10 @@ impl<'a> Frames<'a> {
     fn new(strip: &'a Strip<'a>, survey: &'a Survey, take: &'a Take) -> Result<Self, ErrorKind> {
         let track = strip.lane.described.index;
         let on = |(at, _): &(usize, Packet)| take.times(*at, survey.shown(track, *at)?);
-        let ends = strip.packets().enumerate();
+        let ends = strip
+            .packets()
+            .enumerate()
+            .filter(|(at, _)| !take.hidden(*at));
         let ends = ends.filter_map(|packet| Some(on(&packet)?.end));
         let end = ends.max().unwrap_or(0);
         let first = strip.packets().next();
@@ -650,7 +658,13 @@ impl<'a> Frames<'a> {
         let dts = packet.dts.ok_or_else(Strip::untimed)?;
         let order = Exact::new(dts, strip.lane.clock());
         let order = order.and_then(|dts| dts.plus(self.lead)?.ticks_of(Clock::NANOSECONDS));
-        let ends = if is_known { times.end } else { times.start };
+        let ends = if self.take.hidden(at) {
+            i64::MIN
+        } else if is_known {
+            times.end
+        } else {
+            times.start
+        };
         let delay = FromMp4::tick(strip.delay)?;
         Ok(Next {
             order: order.ok_or(ErrorKind::TimeRange)?,

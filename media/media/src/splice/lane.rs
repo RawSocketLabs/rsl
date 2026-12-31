@@ -290,6 +290,7 @@ impl<'a> Lane<'a> {
             earliest.ticks_of(clock)?.saturating_sub(1)..=latest.ticks_of(clock)?.saturating_add(1);
         let starts = self
             .times()
+            .filter(|&(at, ..)| self.all.is_visible(at))
             .map(|(_, pts, _)| pts)
             .filter(|pts| near.contains(pts));
         let starts = starts.filter_map(|pts| Exact::new(pts, clock)).chain([end]);
@@ -513,6 +514,9 @@ impl<'a> Lane<'a> {
     pub(crate) fn on_at(&self, time: i64) -> Option<(usize, i64)> {
         let mut on = None;
         for (place, pts, _) in self.times() {
+            if !self.all.is_visible(place) {
+                continue;
+            }
             let best = on.get_or_insert((place, pts));
             let is_better = if best.1 <= time {
                 (best.1..=time).contains(&pts)

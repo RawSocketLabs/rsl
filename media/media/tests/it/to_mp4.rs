@@ -929,6 +929,66 @@ fn cuts_in_both_containers_start_at_the_first_displayable_picture() {
     }
 }
 
+fn flagged_track() -> Vec<u8> {
+    let mut setup = hevc(4, &[(0xa1, true)]);
+    setup[22] = 2;
+    // PPS 0 with output_flag_present_flag.
+    setup.extend([0xa2, 0, 1, 0, 6, 0x44, 1, 0xd1, 0x71, 0xa1, 0x12]);
+    let duration = element(&[0x23, 0xe3, 0x83], &100_000_000_u32.to_be_bytes());
+    video_as(HEVC, &setup, &[], &[duration])
+}
+
+fn flagged(visible: bool) -> Vec<u8> {
+    let flag = if visible { 0xaf } else { 0xad };
+    sized(4, &[0x26, 1, flag, 0x84, 0xf0])
+}
+
+#[test]
+fn a_hidden_frame_at_the_start_of_a_lace_does_not_move_the_cut() {
+    let mut block = vec![0x81, 0, 0, 0x84, 1];
+    block.extend(flagged(false));
+    block.extend(flagged(true));
+    let cluster = [element(&[0xe7], &[0]), element(&[0xa3], &block)].concat();
+    let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &cluster);
+    let clip = matroska_with("matroska", &[flagged_track()], &cluster);
+    let made = Made::try_to("new.mkv", &clip, |source| source.range(..millis(50))).unwrap();
+    let back = convert(&Clip(made.bytes));
+    assert_eq!(back.pts(0).len(), 2);
+    assert_plays(
+        &back.edits(0)[0],
+        back.pts(0)[1],
+        Span::new(50, Clock::per_second(1000)),
+    );
+}
+
+#[test]
+fn cutting_in_a_hidden_interval_keeps_the_picture_on_screen() {
+    let puts = [true, false, true]
+        .into_iter()
+        .zip([0, 100, 200])
+        .map(|(shown, time)| Put {
+            key: true,
+            body: flagged(shown),
+            ..Put::new(1, time, 0)
+        })
+        .collect::<Vec<_>>();
+    let clip = film(&[flagged_track()], &puts);
+    for fragments in [None, Some(millis(100))] {
+        let cut = Made::try_plan("new.mp4", &clip, |source, to| {
+            source
+                .range(millis(100)..millis(200))
+                .plan_as(media::Container::Mp4 { fragments })?
+                .named(to)
+        })
+        .unwrap();
+        assert!(
+            cut.bytes
+                .windows(flagged(true).len())
+                .any(|data| data == flagged(true))
+        );
+    }
+}
+
 #[test]
 fn copying_from_an_idr_still_needs_earlier_in_band_sets() {
     let pps = [0x44, 1, 0xc1, 0x71, 0xa1, 0x12];

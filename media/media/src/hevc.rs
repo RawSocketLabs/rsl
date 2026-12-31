@@ -52,6 +52,9 @@ pub(crate) struct Headers {
 
     /// IDs set in packets. Bits 0..16, 16..32 and 32..96 are VPS, SPS and PPS.
     in_band: u128,
+
+    /// Remaining work on data stored once but repeated in many packets.
+    repeated: usize,
 }
 
 impl Access {
@@ -88,6 +91,7 @@ impl Headers {
             access: Access::Start,
             pictures,
             in_band: 0,
+            repeated: 32 << 20,
         })
     }
 
@@ -96,6 +100,21 @@ impl Headers {
             return None;
         }
         Self::new(track.setup()?.as_ref())
+    }
+
+    /// Charge restored bytes beyond the first length and header. A
+    /// stripped length prefix costs constant work per packet. A shared
+    /// sequence of whole units must not multiply the work by the number
+    /// of frames. Limit those extra bytes to 32 MiB per track walk.
+    fn charge(&mut self, prefix: usize) -> io::Result<()> {
+        let excess = prefix.saturating_sub(self.width + 2);
+        self.repeated = self.repeated.checked_sub(excess).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "repeated HEVC headers exceed 32 MiB",
+            )
+        })?;
+        Ok(())
     }
 
     /// The first displayable frame of a block. Walk all its laces, so a
@@ -179,6 +198,7 @@ impl Headers {
         if frame.end > input.len || frame.start > frame.end {
             return Ok(Facts::default());
         }
+        self.charge(prefix.len())?;
         let mut prefix = prefix;
         let mut at = frame.start;
         let mut found = Facts::default();
@@ -248,6 +268,22 @@ impl Headers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_shared_header_has_one_budget_across_the_track() {
+        let mut setup = [0; 23];
+        setup[0] = 1;
+        setup[21] = 3;
+        let mut headers = Headers::new(&setup).unwrap();
+        for _ in 0..32 {
+            headers.charge((1 << 20) + 6).unwrap();
+        }
+        headers.charge(6).unwrap();
+        assert_eq!(
+            headers.charge(7).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 
     #[test]
     fn leading_pictures_follow_the_latest_access_point() {

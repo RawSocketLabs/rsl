@@ -35,6 +35,9 @@ pub(crate) struct Lane {
     /// HEVC can store pictures without output, even after the final visible one.
     hevc: bool,
 
+    /// A lace whose first frame is hidden starts displaying later.
+    late: Vec<(usize, i64)>,
+
     /// How much sound the decoder drops at the start. Each block is heard this much before its time.
     delay: i64,
 
@@ -72,7 +75,7 @@ pub(crate) struct Shown {
     pub(crate) key: bool,
 
     /// No frame in this block can be displayed. Keep its index for copying.
-    suppressed: bool,
+    pub(crate) suppressed: bool,
 }
 
 /// What a cut takes of a file.
@@ -107,6 +110,13 @@ pub(crate) struct Take {
     /// pictures may belong to an access point beyond the cut.
     through: Option<usize>,
 
+    /// Decode-only frames between the first sync and the last required
+    /// block. Their original timestamps can fall outside the display edit.
+    hidden: Vec<usize>,
+
+    /// First visible timestamps of laces that start with hidden frames.
+    late: Vec<(usize, i64)>,
+
     /// Last visible HEVC picture in presentation order and how late it
     /// stays on. A skipped picture cannot replace it.
     pub(crate) last: Option<(usize, i64)>,
@@ -127,12 +137,12 @@ enum Start {
 }
 
 impl Shown {
-    pub(crate) const fn new(time: Range<i64>, key: bool) -> Self {
+    pub(crate) const fn new(time: Range<i64>, key: bool, visible: bool) -> Self {
         Self {
             from: time.start,
             to: time.end,
             key,
-            suppressed: false,
+            suppressed: !visible,
         }
     }
 
@@ -140,7 +150,9 @@ impl Shown {
     /// all of them were to end.
     pub(crate) fn last_until_next(pictures: &mut [Self]) {
         let end = pictures.iter().map(|shown| shown.to).max();
-        let mut order: Vec<_> = (0..pictures.len()).collect();
+        let mut order: Vec<_> = (0..pictures.len())
+            .filter(|&at| !pictures[at].suppressed)
+            .collect();
         order.sort_by_key(|&at| pictures[at].from);
         if let Some((&last, end)) = order.last().zip(end) {
             pictures[last].to = end;
@@ -182,6 +194,7 @@ impl Survey {
             kind: track.kind,
             blocks: Vec::new(),
             hevc: stored.codec == "V_MPEGH/ISO/HEVC",
+            late: Vec::new(),
             delay: i64::try_from(stored.timing.delay).unwrap_or(i64::MAX),
             tick,
             is_scaled: false,
@@ -222,6 +235,9 @@ impl Survey {
         }
         self.count += 1;
         if let Some(first) = first {
+            if first != shown.from {
+                lane.late.push((lane.blocks.len(), first));
+            }
             shown.from = first;
         } else {
             shown.suppressed = true;
@@ -233,7 +249,7 @@ impl Survey {
     /// Works out what to take of the tracks `kept`, given when to start and end. Both count from the first
     /// displayable block of the source.
     pub(crate) fn cut(
-        &self,
+        self,
         (from, to): (Duration, Option<Duration>),
         kept: &[u32],
     ) -> Result<Cut, ErrorKind> {
@@ -251,7 +267,13 @@ impl Survey {
             from: self.point(zero, from)?,
             to: to.map(|to| self.point(zero, to)).transpose()?,
         };
-        self.take(span, kept)
+        let mut cut = self.take(span, kept)?;
+        for (take, lane) in cut.takes.iter_mut().zip(self.lanes) {
+            if let Some(take) = take {
+                take.late = lane.late;
+            }
+        }
+        Ok(cut)
     }
 
     /// The same, given exactly where to start and end.
@@ -356,7 +378,7 @@ impl Survey {
 
 impl Lane {
     /// One whose blocks are all known, and which plays in `window`.
-    pub(crate) const fn new(
+    pub(crate) fn new(
         kind: Kind,
         blocks: Vec<Shown>,
         delay: i64,
@@ -365,8 +387,9 @@ impl Lane {
     ) -> Self {
         Self {
             kind,
+            hevc: blocks.iter().any(|shown| shown.suppressed),
+            late: Vec::new(),
             blocks,
-            hevc: false,
             delay,
             tick,
             is_scaled: false,
@@ -375,7 +398,7 @@ impl Lane {
     }
 
     /// One of a track that is not taken.
-    pub(crate) const fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self::new(Kind::Other, Vec::new(), 0, 1, i64::MIN..i64::MAX)
     }
 
@@ -479,6 +502,8 @@ impl Lane {
             first: 0,
             held: None,
             through: None,
+            hidden: Vec::new(),
+            late: Vec::new(),
             last: None,
             from,
             to: None,
@@ -526,6 +551,11 @@ impl Lane {
             }
         }
         take.through = through;
+        if let Some(last) = through {
+            take.hidden = (take.first..=last)
+                .filter(|&at| self.blocks[at].suppressed)
+                .collect();
+        }
         take.last = latest
             .filter(|&(_, pts)| pts < until)
             .map(|(at, _)| (at, until));
@@ -537,7 +567,7 @@ impl Lane {
         let on = self.picture_at(take.from).filter(|_| !is_first);
         let Some(at) = on else {
             // It starts then or later, or not at all.
-            let is_key = self.visible().next().is_none_or(|shown| shown.key);
+            let is_key = self.blocks.first().is_none_or(|shown| shown.key);
             return if is_key {
                 Start::Late(0)
             } else {
@@ -653,9 +683,31 @@ impl Cut {
 }
 
 impl Take {
+    /// Whether the cut keeps a block only for decoding.
+    pub(crate) fn hidden(&self, at: usize) -> bool {
+        self.hidden.binary_search(&at).is_ok()
+    }
+
+    /// A copied lace keeps the delay between the block timestamp
+    /// and its first visible frame. Choose by the latter, store the former.
+    pub(crate) fn block_times(&self, at: usize, mut block: Shown) -> Option<Range<i64>> {
+        let original = block.from;
+        if let Ok(i) = self.late.binary_search_by_key(&at, |&(index, _)| index) {
+            block.from = self.late[i].1;
+        }
+        let mut times = self.times(at, &block)?;
+        times.start = times
+            .start
+            .checked_sub_unsigned(block.from.abs_diff(original))?;
+        Some(times)
+    }
+
     /// When the block with this index in its track is on in the source, as far as the cut has it. `None` if it
     /// does not. The end is [`i64::MAX`] if it is not known.
     pub(crate) fn times(&self, at: usize, shown: &Shown) -> Option<Range<i64>> {
+        if self.hidden(at) {
+            return Some(shown.from..shown.to);
+        }
         let is_on = match self.kind {
             _ if self.held == Some(at) => true,
             // Text can be shown for a part of its time.

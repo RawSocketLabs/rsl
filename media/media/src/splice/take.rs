@@ -134,7 +134,7 @@ impl<'a> Take<'a> {
         let (_, on) = lane.on_at(shown.start)?;
         let times = lane
             .times()
-            .filter(|&(_, pts, _)| pts >= on && pts < shown.end);
+            .filter(|&(at, pts, _)| pts >= on && pts < shown.end && lane.all.is_visible(at));
         let (last, ..) = times.last()?;
         let wait = Lane::wait(&edits)?;
         let ahead = ahead.plus(wait)?.max(Exact::ZERO).ticks_of(lane.clock())?;
@@ -196,7 +196,9 @@ impl<'a> Take<'a> {
         let start = lane.shown(&edits)?.start;
         let first = lane.packets().nth(range.start)?;
         let by = start.checked_sub(first.pts?)?;
-        let by = u64::try_from(by).ok().filter(|&by| by > 0);
+        let by = u64::try_from(by)
+            .ok()
+            .filter(|&by| by > 0 && lane.all.is_visible(range.start));
         let fitting = by.map_or(Fitting::None, |by| Fitting::Later {
             place: range.start,
             by,
@@ -244,19 +246,26 @@ impl<'a> Take<'a> {
             } => Self::later(packet, place.checked_sub(at), by, decodes_later),
             Fitting::Trimmed { from, to, frame } => frame.trim(packet, from, to),
         });
-        Self::without_earlier(packets, self.earliest)
+        let all = self.earliest.map(|_| self.lane.all.clone());
+        let first = self.range.start;
+        Self::without_earlier(packets, self.earliest, move |n| {
+            all.as_ref().is_none_or(|all| all.is_visible(first + n))
+        })
     }
 
     /// Leaves out what is on before `earliest`, except for the first. The one before each lasts longer instead.
     fn without_earlier(
         packets: impl Iterator<Item = Packet>,
         earliest: Option<i64>,
+        visible: impl Fn(usize) -> bool,
     ) -> impl Iterator<Item = Packet> {
-        let mut packets = packets.peekable();
+        let mut packets = packets.enumerate().peekable();
         iter::from_fn(move || {
-            let mut packet = packets.next()?;
-            let is_earlier = |next: &Packet| next.pts.zip(earliest).is_some_and(|(a, b)| a < b);
-            while let Some(left_out) = packets.next_if(is_earlier) {
+            let (_, mut packet) = packets.next()?;
+            let is_earlier = |(at, next): &(usize, Packet)| {
+                next.pts.zip(earliest).is_some_and(|(a, b)| a < b) && visible(*at)
+            };
+            while let Some((_, left_out)) = packets.next_if(is_earlier) {
                 let both = packet.duration.zip(left_out.duration);
                 packet.duration = both.and_then(|(one, other)| one.checked_add(other));
             }

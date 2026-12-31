@@ -331,7 +331,7 @@ impl<'a> Remux<'a> {
             let take = cut.takes[track].as_ref();
             let times = take
                 .zip(shown)
-                .and_then(|(take, shown)| take.times(at, &shown));
+                .and_then(|(take, shown)| take.block_times(at, shown));
             let Some(times) = times else {
                 return Ok(());
             };
@@ -339,21 +339,17 @@ impl<'a> Remux<'a> {
             // wants that to be right only if possible, and players go by the order instead.
             let since = times.start.checked_sub(cut.from);
             pts = since.ok_or(ErrorKind::TimeRange)?;
+            if take.is_some_and(|take| take.hidden(at)) {
+                return self.index.add(place, pts, &block).map_err(refused);
+            }
+
             // If a cut removes the next visible picture, a default duration
             // may no longer cover the hold. Store it on the last picture.
             let last = take.and_then(|take| take.last);
             let lasts = times.end.abs_diff(times.start);
             if last == Some((at, times.end)) && block.length() != Some(lasts) {
-                if block.element.id == Id::SIMPLE_BLOCK
-                    && !block.invisible
-                    && block.packets().nth(1).is_none()
-                {
-                    let mut packet = block.packets().next().ok_or(ErrorKind::Changed)?;
-                    packet.track = place;
-                    packet.pts = Some(pts);
-                    packet.duration = Some(lasts);
-                    self.ends = self.ends.max(pts.unsigned_abs().saturating_add(lasts));
-                    return self.index.add_packet(&packet).map_err(refused);
+                if block.element.id == Id::SIMPLE_BLOCK && !block.invisible {
+                    return self.last_picture(&block, place, pts, lasts);
                 }
                 if block.element.id == Id::BLOCK_GROUP {
                     block.duration = Some(lasts);
@@ -362,12 +358,41 @@ impl<'a> Remux<'a> {
                 let is_known = times.end < i64::MAX;
                 block.duration = is_known.then(|| times.end.abs_diff(times.start));
             }
-            let end = pts
-                .unsigned_abs()
-                .saturating_add(block.length().unwrap_or(0));
-            self.ends = self.ends.max(end);
+            let end = pts.saturating_add_unsigned(block.length().unwrap_or(0));
+            self.ends = self.ends.max(end.max(0).unsigned_abs());
         }
         self.index.add(place, pts, &block).map_err(refused)
+    }
+
+    /// A `SimpleBlock` has no place for an explicit final duration.
+    /// Store its frames separately so the last display ends at the cut.
+    fn last_picture(
+        &mut self,
+        block: &Block,
+        place: u32,
+        pts: i64,
+        lasts: u64,
+    ) -> Result<(), ErrorKind> {
+        let start = block.pts.ok_or(ErrorKind::TimeRange)?;
+        let mut packets = block.packets().peekable();
+        while let Some(mut packet) = packets.next() {
+            let at = packet.pts.ok_or(ErrorKind::TimeRange)?.abs_diff(start);
+            if at >= lasts {
+                break;
+            }
+            let next = packets.peek().and_then(|next| next.pts);
+            let end = next.map_or(lasts, |next| next.abs_diff(start).min(lasts));
+            packet.track = place;
+            packet.key &= at == 0;
+            packet.pts = Some(pts.checked_add_unsigned(at).ok_or(ErrorKind::TimeRange)?);
+            packet.duration = Some(end.checked_sub(at).ok_or(ErrorKind::TimeRange)?);
+            self.index
+                .add_packet(&packet)
+                .map_err(|why| ErrorKind::refused(Some(block.track), why))?;
+        }
+        let end = pts.saturating_add_unsigned(lasts);
+        self.ends = self.ends.max(end.max(0).unsigned_abs());
+        Ok(())
     }
 
     /// Passes on an element that is not a block, or notes that it is not copied.

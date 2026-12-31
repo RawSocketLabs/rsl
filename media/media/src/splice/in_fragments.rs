@@ -120,15 +120,23 @@ impl<'a> Strip<'a> {
         let tick = |time: Exact| time.ticks_of(Clock::NANOSECONDS);
         let tick = |time| tick(time).ok_or(ErrorKind::TimeRange);
         let mut pictures = Vec::new();
-        for packet in self.lane.packets() {
+        for (at, packet) in self.lane.packets().enumerate() {
             let start = packet.pts.ok_or(self.refused(WriteError::Untimed))?;
             let end = start.checked_add_unsigned(packet.duration.unwrap_or(0));
             let end = self.on(end.ok_or(ErrorKind::TimeRange)?)?;
-            pictures.push(Shown::new(tick(self.on(start)?)?..tick(end)?, packet.key));
+            pictures.push(Shown::new(
+                tick(self.on(start)?)?..tick(end)?,
+                packet.key,
+                self.lane.all.is_visible(at),
+            ));
         }
         let end = tick(self.plays.to)?;
         Shown::last_until_next(&mut pictures);
-        if let Some(last) = pictures.iter_mut().max_by_key(|shown| shown.from) {
+        if let Some(last) = pictures
+            .iter_mut()
+            .filter(|shown| !shown.suppressed)
+            .max_by_key(|shown| shown.from)
+        {
             last.to = last.to.max(end);
         }
         // The last picture may be said to last no time, but not to start when the others are over.
@@ -161,13 +169,16 @@ impl<'a> Strip<'a> {
     fn pictures(&self, survey: &Survey, taken: &Taken, cut: Cut) -> Option<Pictures> {
         let track = self.lane.described.index;
         let shown = (0..self.lane.available).map_while(|at| Some((at, survey.shown(track, at)?)));
-        let taken = shown.filter_map(|(at, shown)| Some((at, taken.times(at, shown)?, shown.to)));
+        let taken = shown.filter_map(|(at, shown)| Some((at, taken.times(at, shown)?, shown)));
         let mut places: Option<Range<usize>> = None;
         let (mut first, mut last) = (i64::MAX, (i64::MIN, i64::MIN));
-        for (at, times, ends) in taken {
+        for (at, times, shown) in taken {
             places = Some(places.map_or(at, |places| places.start)..at + 1);
+            if shown.suppressed {
+                continue;
+            }
             first = first.min(times.start);
-            last = last.max((times.start, ends));
+            last = last.max((times.start, shown.to));
         }
 
         let exact = |time| {
