@@ -6,6 +6,9 @@ use super::motion::{Motion, NONE};
 use super::{Pixel, Tile};
 use crate::Inter;
 
+/// The first of the three backward references (`BWDREF_FRAME`).
+const BWDREF: u8 = 5;
+
 /// How many times each reference occurs in the blocks above and to the left.
 struct Counts([u8; 8]);
 
@@ -16,7 +19,7 @@ fn compare(a: u8, b: u8) -> usize {
 
 /// References 5 through 7 are the backward group, irrespective of actual display order.
 fn backward(reference: u8) -> bool {
-    (5..=7).contains(&reference)
+    (BWDREF..=7).contains(&reference)
 }
 
 fn same_direction(a: u8, b: u8) -> bool {
@@ -96,7 +99,12 @@ impl Near {
                         }
                     }
                     (true, true) => match (same(a), same(b)) {
-                        (true, true) => 3 + alike,
+                        // Skip mode can supply [ALTREF2, ALTREF]. Only BWDREF itself counts here.
+                        (true, true) => {
+                            3 + usize::from(
+                                (a.references[0] == BWDREF) == (b.references[0] == BWDREF),
+                            )
+                        }
                         (false, false) => 0,
                         _ => 2,
                     },
@@ -133,7 +141,7 @@ impl<S: Pixel> Tile<'_, S> {
         let oldest = compare(third, gold);
         if pair && !symbols.is(&mut cdfs.is_opposite[near.direction_context()]) {
             return if symbols.is(&mut cdfs.same[later][0]) {
-                [5, 7]
+                [BWDREF, 7]
             } else if !symbols.is(&mut cdfs.same[compare(second, third + gold)][1]) {
                 [1, 2]
             } else {
@@ -173,7 +181,7 @@ impl<S: Pixel> Tile<'_, S> {
         let second = if choose(compare(back + other, alt), 0) {
             7
         } else {
-            5 + u8::from(choose(compare(back, other), 1))
+            BWDREF + u8::from(choose(compare(back, other), 1))
         };
         if pair {
             [first, second]

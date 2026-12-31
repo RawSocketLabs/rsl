@@ -50,7 +50,12 @@ fn read_change(symbols: &mut Symbols<'_>, cdf: &mut Cdf<4>) -> i32 {
 /// Finds a segment by how far it is from the likely one (`neg_deinterleave`). `count` is how many there are.
 fn segment_near(likely: u8, distance: u8, count: u8) -> u8 {
     // They come from near to far on both sides, and then all others on the side where there are more.
-    let (below, above) = (likely, count.saturating_sub(likely + 1));
+    // A temporal prediction may come from a map with more active segments. Start at the last one
+    // still present. Invalid distances must remain out of range for the caller to reject.
+    if likely >= count {
+        return (count - 1).wrapping_sub(distance);
+    }
+    let (below, above) = (likely, count - 1 - likely);
     if distance > 2 * below.min(above) {
         if below < above {
             distance
@@ -499,5 +504,7 @@ mod tests {
         assert_eq!(all(5, 8), [5, 6, 4, 7, 3, 2, 1, 0]);
         assert_eq!(all(7, 8), [7, 6, 5, 4, 3, 2, 1, 0]);
         assert_eq!(all(1, 3), [1, 2, 0]);
+        assert_eq!(all(7, 2), [1, 0]);
+        assert!(segment_near(7, 2, 2) >= 2);
     }
 }
