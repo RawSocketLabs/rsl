@@ -34,7 +34,8 @@ and makes thumbnails of video and images.
 - `containers/ogg/` (`media-ogg`) — reads Ogg (RFC 3533). Its `Reader` gives pages with the packets that end on them,
   put together over as many pages as they take. Only the checksum tells whether a page is one, so it asks for all bytes
   of a file, and `Reader::ends` tells how long the streams are from the last part alone. It knows no codecs, so what a
-  page's position means is up to the caller.
+  page's position means is up to the caller. A `Writer` takes one page of complete packets at a time,
+  from one logical stream. The caller gives the position and chooses the last page with `finish`.
 - `codecs/flac/` (`media-flac`) — decodes and encodes FLAC (RFC 9639). A `Decoder` turns one frame into a `Block` of
   samples, either from a packet that has to be all of it or from the start of a stream. `Setup` reads what
   comes before the frames in a file, which Matroska's description of a track is too, and MP4's once `fLaC`

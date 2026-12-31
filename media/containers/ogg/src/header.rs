@@ -1,5 +1,7 @@
 //! What a page starts with (RFC 3533 section 6).
 
+pub(crate) mod writer;
+
 use core::ops::{BitAnd, BitXor, Range, Shl, Shr};
 
 /// The header of a page, with a table that says how long its packets are.

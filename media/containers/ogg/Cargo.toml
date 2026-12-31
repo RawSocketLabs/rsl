@@ -1,7 +1,7 @@
 [package]
 name = "media-ogg"
 version = "0.1.0"
-description = "Reads Ogg files: their pages, the streams these belong to and the packets in them"
+description = "Reads Ogg files and writes pages of complete packets"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

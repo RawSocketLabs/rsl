@@ -4,3 +4,4 @@ mod damaged;
 mod pages;
 mod random;
 mod sheet;
+mod writer;

@@ -1,4 +1,4 @@
-//! **media-ogg** — reads Ogg files (RFC 3533), doing no I/O itself.
+//! **media-ogg** — reads and writes Ogg pages (RFC 3533), doing no I/O itself.
 //!
 //! Ogg keeps the packets of one or more streams, one for each track. It knows nothing of what is in them: the first
 //! packet of a stream tells the codec, and only that tells how long a packet lasts. Opus, Vorbis, FLAC, Speex and
@@ -61,10 +61,14 @@
 //! Two Ogg files make a new one if one is put behind the other, and internet radio does so for each song. The reader
 //! says where the next one starts ([`Event::NextFile`]).
 //!
-//! # What it does not do
+//! # Writing pages
 //!
-//! It doesn't write files, or look for a time without reading all before it. It doesn't read what is in a packet,
-//! which includes that of Skeleton, a stream that describes the others.
+//! A [`Writer`] takes one page of complete packets at a time. Use one per stream, writing all
+//! identification pages before any other headers and all headers before any data. The caller
+//! chooses granule positions and page boundaries. The reader accepts continued packets, but
+//! the writer requires each packet to fit on one page.
+//!
+//! Neither interprets the contents of a packet, including Skeleton metadata.
 //!
 //! [`Payload`]: media_types::Payload
 
@@ -79,5 +83,6 @@ mod page;
 mod reader;
 
 pub use error::{Error, ErrorKind};
+pub use header::writer::{WriteError, Writer};
 pub use page::{End, Page, Reason, Skipped, Stream};
 pub use reader::{Event, Reader, Step};
