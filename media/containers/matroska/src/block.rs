@@ -114,12 +114,34 @@ impl Element {
         if self.body.end.checked_sub(self.body.start) != Some(body.len() as u64) {
             return Err(self.error(ErrorKind::BadValue(self.id)));
         }
+        self.addition(body)
+    }
+
+    /// Reads the start of a single codec-defined addition from a prefix of
+    /// [`body`](Self::body). For example, a cut can check a VP9 keyframe header
+    /// without reading the rest of the alpha picture.
+    ///
+    /// Returns the bytes available so far only if the headers and sizes rule out
+    /// any other addition or ID. If an unread element could still follow the
+    /// payload or the prefix is malformed, returns `None`. Pass the complete body
+    /// to [`Self::codec_addition`] for a definitive answer and error offsets.
+    #[must_use]
+    pub fn codec_addition_prefix<'a>(&self, prefix: &'a [u8]) -> Option<&'a [u8]> {
+        if self.id != Id::BLOCK_ADDITIONS
+            || prefix.len() as u64 > self.body.end.checked_sub(self.body.start)?
+        {
+            return None;
+        }
+        self.addition(prefix).ok().flatten()
+    }
+
+    fn addition<'a>(&self, body: &'a [u8]) -> Result<Option<&'a [u8]>, Error> {
         let additions = Field {
             element: self.clone(),
             bytes: body,
         };
         let mut more = None;
-        for child in additions.children() {
+        for child in additions.prefix_children(Id::BLOCK_MORE) {
             let child = child?;
             match child.id() {
                 Id::VOID | Id::CRC_32 => {}
@@ -129,7 +151,7 @@ impl Element {
         }
         let more = more.ok_or_else(|| self.error(ErrorKind::Missing(Id::BLOCK_MORE)))?;
         let (mut id, mut data) = (None, None);
-        for child in more.children() {
+        for child in more.prefix_children(Id::BLOCK_ADDITIONAL) {
             let child = child?;
             match child.id() {
                 Id::VOID | Id::CRC_32 => {}

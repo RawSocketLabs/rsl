@@ -410,7 +410,8 @@ impl Placed {
     }
 }
 
-/// An element whose contents are in memory.
+/// An element whose contents are in memory. Only [`Field::prefix_children`]
+/// can return a field with a partial body, for the final child of a known type.
 pub(crate) struct Field<'a> {
     pub(crate) element: Element,
     pub(crate) bytes: &'a [u8],
@@ -440,6 +441,26 @@ impl<'a> Field<'a> {
             bytes: self.bytes,
             at: self.element.body.start,
         }
+    }
+
+    /// Children in a prefix of this field. Only the contents of the very last
+    /// child may be incomplete, and only when that child has ID `last`.
+    pub(crate) fn prefix_children(
+        &self,
+        last: Id,
+    ) -> impl Iterator<Item = Result<Field<'a>, Error>> + use<'a> {
+        let mut children = self.children();
+        let end = self.element.body.end;
+        core::iter::from_fn(move || {
+            if children.at == end {
+                return None;
+            }
+            let child = children.advance(end, Some(last));
+            if child.is_err() {
+                children.at = end;
+            }
+            Some(child)
+        })
     }
 
     /// All bytes of `child`, one of the elements inside it.
@@ -588,12 +609,18 @@ pub(crate) struct Children<'a> {
 }
 
 impl<'a> Children<'a> {
-    fn advance(&mut self) -> Result<Field<'a>, Error> {
-        let end = self.at + self.bytes.len() as u64;
+    fn advance(&mut self, end: u64, last: Option<Id>) -> Result<Field<'a>, Error> {
         let head =
             Head::read(self.bytes).map_err(|_| Error::new(self.at, ErrorKind::BadElement))?;
         let element = head.place(self.at, Some(end))?.closed()?;
-        let length = usize::try_from(element.body.end - self.at).expect("it is inside `bytes`");
+        let length = element.body.end - self.at;
+        let length = if length <= self.bytes.len() as u64 {
+            usize::try_from(length).expect("it is inside `bytes`")
+        } else if last == Some(element.id) && element.body.end == end {
+            self.bytes.len()
+        } else {
+            return Err(element.error(ErrorKind::Overrun(element.id)));
+        };
         let (whole, rest) = self.bytes.split_at(length);
         self.bytes = rest;
         self.at = element.body.end;
@@ -611,7 +638,7 @@ impl<'a> Iterator for Children<'a> {
         if self.bytes.is_empty() {
             return None;
         }
-        let child = self.advance();
+        let child = self.advance(self.at + self.bytes.len() as u64, None);
         if child.is_err() {
             self.bytes = &[];
         }

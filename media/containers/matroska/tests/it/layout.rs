@@ -177,6 +177,52 @@ fn a_codec_addition_borrows_its_payload_at_the_original_offset() {
 }
 
 #[test]
+fn a_prefix_can_only_end_inside_a_final_payload() {
+    let element = |body: &[u8]| media_matroska::Element {
+        id: Id::BLOCK_ADDITIONS,
+        at: 100,
+        body: 104..104 + body.len() as u64,
+    };
+    let payload = el(Id::BLOCK_ADDITIONAL, "alpha");
+    let skipped = el(Id::VOID, "x");
+    let one = uint(Id::BLOCK_ADD_ID, 1);
+    for before in [
+        Vec::new(),
+        one.clone(),
+        bytes![skipped, one],
+        el(Id::BLOCK_ADD_ID, ""),
+    ] {
+        let body = bytes![skipped, el(Id::BLOCK_MORE, bytes![before, payload])];
+        let stored = element(&body);
+        let start = body.len() - 5;
+        for end in 0..=body.len() {
+            let expected = (end >= start).then(|| &body[start..end]);
+            assert_eq!(stored.codec_addition_prefix(&body[..end]), expected);
+        }
+        assert_eq!(stored.codec_addition_prefix(&bytes![body, [0]]), None);
+    }
+
+    let more = el(Id::BLOCK_MORE, &payload);
+    for body in [
+        bytes![more, more],
+        bytes![more, skipped],
+        el(Id::BLOCK_MORE, bytes![payload, one]),
+        el(Id::BLOCK_MORE, bytes![payload, payload]),
+        el(Id::BLOCK_MORE, bytes![uint(Id::BLOCK_ADD_ID, 2), payload]),
+        el(Id::BLOCK_MORE, bytes![one, one, payload]),
+    ] {
+        let stored = element(&body);
+        for end in 0..body.len() {
+            assert_eq!(stored.codec_addition_prefix(&body[..end]), None);
+        }
+        assert_eq!(
+            stored.codec_addition_prefix(&body),
+            stored.codec_addition(&body).ok().flatten()
+        );
+    }
+}
+
+#[test]
 fn only_one_unambiguous_codec_addition_can_be_taken() {
     let read = |inside: &[u8]| {
         let stored = media_matroska::Element {
