@@ -348,7 +348,8 @@ impl Frame {
             };
             for reference in &references {
                 let other = slots.get(reference.slot);
-                if other.is_some_and(|other| !size.can_use(&other.size)) {
+                if !slots.external_samples && other.is_some_and(|other| !size.can_use(&other.size))
+                {
                     return Err(Error::Value("frame size"));
                 }
             }

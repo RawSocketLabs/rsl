@@ -175,7 +175,6 @@ impl Frame {
         let sequence = &self.sequence;
         if sequence.is_still
             || sequence.has_superres
-            || sequence.order_hint_bits != 0
             || sequence.has_grain
             || sequence.timing.is_some()
             || sequence.model.is_some()

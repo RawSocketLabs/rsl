@@ -66,7 +66,13 @@ struct Open {
 
 /// The slots that frames are kept in while others can depend on them.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Slots([Slot; 8]);
+pub(crate) struct Slots {
+    /// Ordinary decoded headers, also used for a camera's primary state.
+    entries: [Slot; 8],
+
+    /// For camera tiles, prediction uses external samples with the camera's own dimensions.
+    pub(crate) external_samples: bool,
+}
 
 /// What is known of the frame in a slot.
 #[derive(Clone, Debug)]
@@ -121,7 +127,7 @@ impl Loss {
 impl Slots {
     /// The header of the frame in a slot, of which there are 8.
     pub(crate) fn get(&self, slot: u8) -> Option<&Arc<Frame>> {
-        match &self.0[usize::from(slot)] {
+        match &self.entries[usize::from(slot)] {
             Slot::Frame { frame, .. } => Some(frame),
             Slot::Lost { .. } => None,
         }
@@ -134,7 +140,10 @@ impl Slots {
 
     /// The place of the frame in a slot in the order of showing.
     pub(crate) fn order_hint(&self, slot: u8) -> Result<u8, Error> {
-        match &self.0[usize::from(slot)] {
+        if self.external_samples {
+            return Ok(0);
+        }
+        match &self.entries[usize::from(slot)] {
             Slot::Frame { frame, .. } => Ok(frame.order_hint),
             Slot::Lost { order_hint, .. } => order_hint.ok_or(Error::NoReference),
         }
@@ -146,10 +155,10 @@ impl Slots {
         bits: &mut Bits<'_>,
         sequence: &Sequence,
     ) -> Result<(), Error> {
-        for (number, slot) in (0..).zip(0..self.0.len()) {
+        for (number, slot) in (0..).zip(0..self.entries.len()) {
             let order_hint = bits.byte(sequence.order_hint_bits.into())?;
             if self.order_hint(number) != Ok(order_hint) {
-                self.0[slot] = Slot::Lost {
+                self.entries[slot] = Slot::Lost {
                     order_hint: Some(order_hint),
                     may_be_key: self.may_be_key(number),
                 };
@@ -160,7 +169,7 @@ impl Slots {
 
     /// Whether the frame that should be in a slot may be a keyframe. If another one is there, nothing is known of it.
     fn may_be_key(&self, slot: u8) -> bool {
-        match &self.0[usize::from(slot)] {
+        match &self.entries[usize::from(slot)] {
             Slot::Frame { .. } => true,
             Slot::Lost { may_be_key, .. } => *may_be_key,
         }
@@ -168,7 +177,7 @@ impl Slots {
 
     /// Forgets the frames that a header would have replaced.
     fn forget(&mut self, loss: Loss) {
-        for (number, slot) in self.0.iter_mut().enumerate() {
+        for (number, slot) in self.entries.iter_mut().enumerate() {
             if loss.slots.shr(number).bitand(1) == 1 {
                 *slot = Slot::Lost {
                     order_hint: None,
@@ -180,7 +189,7 @@ impl Slots {
 
     /// Forgets the places that are only known from what headers said of other frames.
     fn forget_hints(&mut self) {
-        for slot in &mut self.0 {
+        for slot in &mut self.entries {
             if let Slot::Lost { order_hint, .. } = slot {
                 *order_hint = None;
             }
@@ -189,7 +198,7 @@ impl Slots {
 
     /// Shows the frame in a slot. A keyframe goes to all slots then (section 7.21).
     fn show(&mut self, slot: u8) -> Result<Arc<Frame>, Error> {
-        let Slot::Frame { frame, was_shown } = &self.0[usize::from(slot)] else {
+        let Slot::Frame { frame, was_shown } = &self.entries[usize::from(slot)] else {
             return Err(Error::NoReference);
         };
         if !frame.is_showable || *was_shown {
@@ -197,7 +206,7 @@ impl Slots {
         }
         let frame = Arc::clone(frame);
         if frame.kind == FrameKind::Key {
-            self.0 = array::from_fn(|_| Slot::Frame {
+            self.entries = array::from_fn(|_| Slot::Frame {
                 frame: Arc::clone(&frame),
                 was_shown: true,
             });
@@ -207,7 +216,7 @@ impl Slots {
 
     /// Puts a frame into the slots that its header names.
     fn store(&mut self, frame: &Arc<Frame>) {
-        for (number, slot) in (0..).zip(&mut self.0) {
+        for (number, slot) in (0..).zip(&mut self.entries) {
             if frame.goes_to(number) {
                 *slot = Slot::Frame {
                     frame: Arc::clone(frame),
@@ -284,18 +293,15 @@ impl Headers {
         if self.is_open() || unit.kind != Kind::FrameHeader {
             return Err(Error::Value("camera frame header"));
         }
-        let mut input = self.clone();
-        if input
+        if self
             .sequence
             .as_ref()
-            .is_some_and(|s| s.order_hint_bits == 0)
+            .is_some_and(|s| s.order_hint_bits != 0)
         {
-            for slot in &mut input.slots.0 {
-                if let Slot::Lost { order_hint, .. } = slot {
-                    *order_hint = Some(0);
-                }
-            }
+            return Err(Error::Value("camera sequence"));
         }
+        let mut input = self.clone();
+        input.slots.external_samples = true;
         match input.read(unit)? {
             Some(Header::New(frame)) => Ok(frame),
             _ => Err(Error::Value("camera frame header")),

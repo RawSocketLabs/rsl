@@ -5,20 +5,20 @@ use std::sync::Arc;
 use media_av1::{Decoder, Error, Layer, Unit, Units};
 use media_picture::{Edges, Format, Frame, Layout, Picture};
 
-use crate::put::{FRAME_HEADER, Put, SEQUENCE, TILE_LIST};
+use crate::put::{FRAME, FRAME_HEADER, Put, SEQUENCE, TILE_LIST};
 
 fn unit(bytes: &[u8]) -> Unit<'_> {
     Units::new(bytes).next().unwrap().unwrap()
 }
 
-/// Four 64x64 tiles with order hints and post-processing disabled.
+/// Two rows of superblocks with order hints and post-processing disabled.
 fn decoder(most: u64, width: u32) -> Decoder {
     let sequence = Put::new()
         .bits("000 0 0  0 0 00000")
         .u(12, 0x101)
         .u(5, 0)
-        .bits("0111 0111")
-        .u(8, width - 1)
+        .bits("1010 0111")
+        .u(11, width - 1)
         .u(8, 127)
         .bits("0")
         .bits("0 0 0  0 0 0 0  0  0 0  0 0 0")
@@ -31,17 +31,59 @@ fn decoder(most: u64, width: u32) -> Decoder {
 
 /// An inter frame with no saved state, no adaptive probabilities and one tile per superblock.
 fn header(primary: u32, refreshes: u32) -> Vec<u8> {
+    with_tiles(primary, refreshes, "1 1 1 00 00")
+}
+
+fn with_tiles(primary: u32, refreshes: u32, tiles: &str) -> Vec<u8> {
     Put::new()
         .bits("0 01 1 0 1 0")
         .u(3, primary)
         .u(8, refreshes)
         .u(21, 0)
         .bits("0 0 1 0")
-        .bits("1 1 1 00 00")
+        .bits(tiles)
         .u(8, 100)
         .bits("0 0 0 0  0 0")
         .bits("000000 000000 000 0  0 0 0  0000000")
         .unit(FRAME_HEADER)
+}
+
+#[test]
+fn camera_uses_external_dimensions_even_when_last_supplies_the_tables() {
+    let mut decoder = decoder(1 << 24, 2048);
+    let independent = with_tiles(7, 0, "1 10 1 00 00");
+    let primary = with_tiles(0, 0, "1 10 1 00 00");
+    assert_eq!(
+        decoder
+            .camera(&unit(&independent))
+            .unwrap()
+            .tile_format()
+            .width,
+        1024
+    );
+
+    // A 64x64 keyframe in every slot. A 2048-wide normal frame cannot use it for prediction.
+    let key = Put::new()
+        .bits("0 00 1 1 1")
+        .u(11, 63)
+        .u(8, 63)
+        .bits("0 1")
+        .u(8, 100)
+        .bits("0 0 0 0  0 0")
+        .bits("000000 000000 000 0 0 0")
+        .unit_with(FRAME, &[3, 88]);
+    decoder.push(&unit(&key), None).unwrap();
+    let shown = decoder.next_picture().unwrap();
+    assert!(!shown.is_damaged);
+    assert_eq!(shown.picture.format().width, 64);
+    for bytes in [&independent, &primary] {
+        let camera = decoder.camera(&unit(bytes)).unwrap();
+        assert_eq!(camera.tile_format().width, 1024);
+    }
+    assert_eq!(
+        decoder.push(&unit(&independent), None),
+        Err(Error::Value("frame size"))
+    );
 }
 
 /// Every plane, anchor and source tile can be told apart.
