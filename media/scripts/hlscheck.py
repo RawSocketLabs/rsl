@@ -156,12 +156,17 @@ def gstreamer(url, pictures, audio):
             )
 
 
-def check(output, use_gst):
+def check(output, use_gst, kinds):
     playlist = (output / "index.m3u8").read_bytes()
     movie = (output / "media.mp4").read_bytes()
     init, *segments = pieces(playlist, movie)
     expected = decode(io.BytesIO(movie))
     pictures, audio, samples, packets = expected
+    assert packets.keys() == kinds, ("tracks", packets.keys(), kinds)
+    assert bool(pictures) == ("video" in kinds), "unexpected or missing video"
+    assert bool(audio) == ("audio" in kinds) and bool(samples) == bool(audio), (
+        "unexpected or missing audio"
+    )
     if pictures:
         # Fresh decoders at every boundary. This is specific to the
         # closed GOPs in these fixtures, not a general independence claim.
@@ -188,24 +193,29 @@ def check(output, use_gst):
         covered(requests, len(movie))
         if use_gst:
             requests.clear()
-            gstreamer(url, pictures, audio)
+            gstreamer(url, "video" in kinds, "audio" in kinds)
             covered(requests, len(movie))
     return len(segments), len(pictures), samples, sum(map(len, packets.values())), missing
 
 
 def cases():
-    for name in ["talk.mp4", "talk.frag.mp4", "talk.mkv", "talk.webm",
-                 "av1.webm", "x264.mp4", "turn.mp4", "tone.mp3.mp4"]:
-        yield name, ["--segment-duration", "0"]
+    both = {"video", "audio"}
+    for name in ["talk.mp4", "talk.frag.mp4", "talk.mkv", "talk.webm"]:
+        yield name, ["--segment-duration", "0"], both
+    for name in ["av1.webm", "x264.mp4", "turn.mp4"]:
+        yield name, ["--segment-duration", "0"], {"video"}
+    yield "tone.mp3.mp4", ["--segment-duration", "0"], {"audio"}
     for sound in ["1", "2"]:
-        yield "voices.mkv", ["--track", "0", "--track", sound]
+        yield "voices.mkv", ["--track", "0", "--track", sound], both
     for name in ["talk.mp4", "talk.mkv"]:
-        yield name, ["--audio", "--segment-duration", "0.5"]
-        yield name, ["--video", "--segment-duration", "0.7"]
-        yield name, ["--from", "0.7", "--to", "1.7", "--segment-duration", "0"]
+        yield name, ["--audio", "--segment-duration", "0.5"], {"audio"}
+        yield name, ["--video", "--segment-duration", "0.7"], {"video"}
+        yield name, ["--from", "0.7", "--to", "1.7", "--segment-duration", "0"], both
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("HLS checks require assertions. Run without -O or PYTHONOPTIMIZE.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rmedia", type=Path)
     parser.add_argument("--gstreamer", action="store_true",
@@ -214,13 +224,13 @@ def main():
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1"
     segments = pictures = samples = played = packets = missing = 0
     with tempfile.TemporaryDirectory() as folder:
-        for count, (name, args) in enumerate(cases(), 1):
+        for count, (name, args, kinds) in enumerate(cases(), 1):
             output = Path(folder) / str(count)
             command = [options.rmedia.resolve(), "hls", CLIPS / name, output, *args]
             subprocess.run(command, stdout=subprocess.DEVNULL, check=True, timeout=30)
             use_gst = options.gstreamer and name != "turn.mp4"
             print(name, *args, flush=True)
-            parts, frames, sound, encoded, gaps = check(output, use_gst)
+            parts, frames, sound, encoded, gaps = check(output, use_gst, kinds)
             packets += encoded
             missing += gaps
             segments += parts
