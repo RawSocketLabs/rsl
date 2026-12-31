@@ -99,6 +99,10 @@ pub enum MpegTsFault {
     #[error("PID {0} signals conditional access")]
     ConditionalAccess(u16),
 
+    /// Other tracks can have payload even if the selected one does not.
+    #[error("no elementary payload on PID {0}")]
+    NoPayload(u16),
+
     /// A change in stream identity, or a different kind than the program map indicates.
     #[error("unexpected PES stream ID {id:#04x} on PID {pid}")]
     StreamId {

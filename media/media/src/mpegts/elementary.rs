@@ -107,9 +107,6 @@ impl Source {
         let refused = |kind| Error::new(Action::Copy, self.origin().name(), kind);
         let selected = Selected::new(self, track).map_err(refused)?;
         let totals = selected.scan(io::sink(), self.origin().name())?;
-        if totals.size == 0 {
-            return Err(refused(ErrorKind::NoFrames));
-        }
         Ok(ElementaryPlan {
             to: (),
             selected,

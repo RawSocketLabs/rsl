@@ -1,9 +1,11 @@
 //! Follow one assignment through repeated and changing program tables.
 //! A transport packet contributes at most one contiguous payload fragment.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use media_mpegts::{Change, Packet, Pes, PesEnd, PesError, PesEvent, Programs, Reader, Sequence};
+use media_mpegts::{
+    Change, Descriptors, Packet, Pes, PesEnd, PesError, PesEvent, Programs, Reader, Sequence,
+};
 
 use super::{MpegTsFault as Fault, Selected, Totals};
 
@@ -58,7 +60,7 @@ impl<'a> Follow<'a> {
         sequence: Sequence,
     ) -> Result<&'p [u8], Fault> {
         let pid = packet.pid();
-        if !self.needs(pid) || sequence == Sequence::Duplicate {
+        if !self.needs(pid) {
             return Ok(&[]);
         }
         if let Some(fault) = Fault::of_sequence(pid, sequence) {
@@ -71,6 +73,9 @@ impl<'a> Follow<'a> {
             self.update(packet, sequence)?;
             return Ok(&[]);
         }
+        if sequence == Sequence::Duplicate {
+            return Ok(&[]);
+        }
         if !packet.payload().is_empty() {
             if self.assignment.owners.is_empty() {
                 return Err(Fault::Assignment(pid));
@@ -81,7 +86,7 @@ impl<'a> Follow<'a> {
                     reason: PesError::Incomplete,
                 });
             }
-            self.assignment.started = true;
+            self.assignment.payload(&self.programs);
         }
         let mut data: &[u8] = &[];
         for event in self.pes.push(packet, sequence) {
@@ -140,6 +145,9 @@ impl<'a> Follow<'a> {
             .pes
             .finish()
             .map_err(|reason| Fault::Pes { pid, reason })?;
+        if self.totals.size == 0 {
+            return Err(Fault::NoPayload(pid));
+        }
         self.totals.at_eof = end == Some(PesEnd::Input);
         Ok(self.totals)
     }
@@ -155,11 +163,30 @@ struct Assignment {
     /// Programs still carrying the selected stream from the opening directory.
     owners: BTreeSet<u16>,
 
+    /// A missing map must still arrive on its assigned PID if payload
+    /// was received before it could be checked for conflicts.
+    outstanding: BTreeMap<u16, u16>,
+
+    /// Record new obligations only on the first payload after each PAT change.
+    changed: bool,
+
     /// The first payload freezes the set of possible owners.
     started: bool,
 }
 
 impl Assignment {
+    fn payload(&mut self, programs: &Programs) {
+        self.started = true;
+        if self.changed && !programs.all_mapped() {
+            self.outstanding = programs
+                .entries()
+                .filter(|entry| programs.map(entry.number).is_none())
+                .map(|entry| (entry.number, entry.pid))
+                .collect();
+        }
+        self.changed = false;
+    }
+
     /// Inspect each version immediately. An empty version followed by a
     /// replacement in the same packet can still end an assignment.
     fn observe(
@@ -177,6 +204,15 @@ impl Assignment {
                 {
                     return Err(Fault::Assignment(pid));
                 }
+                let lost = self
+                    .outstanding
+                    .iter()
+                    .filter(|&(&number, &assigned)| programs.map_pid(number) != Some(assigned))
+                    .count();
+                if lost != 0 {
+                    return Err(Fault::MissingMaps(lost));
+                }
+                self.changed = true;
                 self.map_pids = programs.entries().map(|entry| entry.pid).collect();
                 if self.map_pids.contains(&pid) {
                     return Err(Fault::Assignment(pid));
@@ -186,18 +222,17 @@ impl Assignment {
             Change::Map(entry) => {
                 let number = entry.number;
                 let map = programs.map(number).ok_or(Fault::Assignment(pid))?;
+                self.outstanding.remove(&number);
                 let mut present = false;
-                for mut stream in map.streams().filter(|stream| stream.pid == pid) {
-                    if stream.stream_type != selected.stream_type {
+                for stream in map.streams() {
+                    let selected_stream = stream.pid == pid;
+                    if selected_stream && stream.stream_type != selected.stream_type {
                         return Err(Fault::Conflict(pid));
                     }
-                    if map.descriptors().any(|d| d.tag == 9)
-                        || stream.descriptors.any(|d| d.tag == 9)
-                    {
-                        return Err(Fault::ConditionalAccess(pid));
-                    }
-                    present = true;
+                    check_access(stream.descriptors, pid, selected_stream)?;
+                    present |= selected_stream;
                 }
+                check_access(map.descriptors(), pid, present)?;
                 if !present {
                     self.owners.remove(&number);
                 } else if !self.started && selected.programs.contains(&number) {
@@ -211,4 +246,19 @@ impl Assignment {
         }
         Ok(())
     }
+}
+
+/// A descriptor on another stream can still assign this PID to carry
+/// conditional access messages. A truncated descriptor cannot rule that out.
+//~ models itu-t-h222-0#2.6.17
+fn check_access(descriptors: Descriptors<'_>, pid: u16, applies: bool) -> Result<(), Fault> {
+    for ca in descriptors.filter(|descriptor| descriptor.tag == 9) {
+        let [_, _, hi, lo, ..] = ca.data else {
+            return Err(Fault::ConditionalAccess(pid));
+        };
+        if applies || u16::from_be_bytes([*hi, *lo]) & 0x1fff == pid {
+            return Err(Fault::ConditionalAccess(pid));
+        }
+    }
+    Ok(())
 }

@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use media::media_mpegts::{Error as PacketError, PesError, SectionError};
 use media::{Action, ElementaryPlan, ErrorKind, MpegTsFault, Refusal, Source};
 
-use super::{Bytes, Clip, Folder, directory, map, null, table, video};
+use super::{Bytes, Clip, Folder, directory, directory_version, map, null, table, video};
 
 /// Use adaptation stuffing so every payload byte is significant.
 fn packet(pid: u16, counter: u8, start: bool, data: &[u8]) -> Bytes {
@@ -118,11 +118,13 @@ fn reject_missing_or_wrong_tracks_and_empty_payloads() {
         source.elementary(1).unwrap_err().kind,
         ErrorKind::NoTrack(1)
     ));
-    let source = piped(&[directory(&[1]), video()]);
-    assert!(matches!(
-        source.elementary(0).unwrap_err().kind,
-        ErrorKind::NoFrames
-    ));
+    let with_sound = [
+        directory(&[1]),
+        map(1, &[(0, 0x1b, &[]), (1, 0x0f, &[])]),
+        packet(257, 0, true, &pes(0xc0, b"audio")),
+    ];
+    assert_eq!(refused(&with_sound), (564, MpegTsFault::NoPayload(256)));
+    assert_eq!(piped(&with_sound).elementary(1).unwrap().size(), 5);
     let other = Folder::with_clip("talk.mp4").open("talk.mp4");
     assert!(matches!(
         other.elementary(0).unwrap_err().kind,
@@ -364,4 +366,86 @@ fn all_assignments_must_be_known_and_the_network_is_not_a_track() {
         refused(&[network, video(), picture(0)]),
         (0, MpegTsFault::Assignment(256))
     );
+}
+
+#[test]
+fn outstanding_maps_cannot_disappear_after_overlapping_a_selected_payload() {
+    let both = directory(&[1, 2]);
+    let left = directory_version(4, 1, &[1]);
+    let mut moved = table(
+        0,
+        vec![0, 0, 0, 0, 42, 0xc9, 0, 0, 0, 1, 0xf0, 1, 0, 2, 0xf0, 3],
+    );
+    moved[3] |= 1;
+    for lost in [left, moved] {
+        let packets = [both, video(), picture(0), lost, picture(1)];
+        assert_eq!(refused(&packets), (564, MpegTsFault::MissingMaps(1)));
+    }
+
+    // A full PAT can change without losing an outstanding assignment.
+    let same = directory_version(4, 1, &[2, 1]);
+    let later = directory_version(5, 2, &[1]);
+    let late = [
+        both,
+        video(),
+        picture(0),
+        same,
+        map(2, &[(1, 0x0f, &[])]),
+        later,
+        picture(1),
+    ];
+    // By the time both maps are known the PAT lists the audio track first.
+    let source = piped(&late);
+    let plan = source.elementary(1).unwrap();
+    assert_eq!((plan.pid(), plan.size()), (256, 10));
+    assert_eq!(
+        refused(&[both, video(), picture(0), same, later]),
+        (752, MpegTsFault::MissingMaps(1))
+    );
+
+    // No requirement for a map withdrawn before any payload.
+    assert_eq!(
+        piped(&[both, video(), left, picture(0)])
+            .elementary(0)
+            .unwrap()
+            .size(),
+        5
+    );
+}
+
+#[test]
+fn conditional_access_can_reserve_a_pid_from_another_program_or_stream() {
+    let ca = b"\x09\x04\x01\x00\xe1\x00";
+    let same = map(1, &[(0, 0x1b, &[]), (1, 0x0f, ca)]);
+    assert_eq!(
+        refused(&[directory(&[1]), same, picture(0)]),
+        (188, MpegTsFault::ConditionalAccess(256))
+    );
+    let other = map(2, &[(1, 0x0f, ca)]);
+    let mut body = vec![2, 0, 0, 0, 2, 0xc1, 0, 0, 0xe1, 1, 0xf0, 6];
+    body.extend_from_slice(ca);
+    body.extend_from_slice(&[0x0f, 0xe1, 1, 0xf0, 0]);
+    let program = table(4098, body);
+    for conflicting in [other, program] {
+        let packets = [
+            directory(&[1, 2]),
+            video(),
+            picture(0),
+            conflicting,
+            picture(1),
+        ];
+        assert_eq!(
+            refused(&packets),
+            (564, MpegTsFault::ConditionalAccess(256))
+        );
+    }
+    let clear = map(2, &[(1, 0x0f, b"\x09\x04\x01\x00\xe1\x10")]);
+    let packets = [directory(&[1, 2]), video(), picture(0), clear, picture(1)];
+    assert_eq!(piped(&packets).elementary(0).unwrap().size(), 10);
+}
+
+#[test]
+fn a_returning_program_can_use_a_duplicate_on_a_shared_map_pid() {
+    let packets = super::restored_program(picture(0));
+    assert_eq!(piped(&packets).elementary(0).unwrap().size(), 5);
 }

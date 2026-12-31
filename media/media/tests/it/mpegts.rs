@@ -470,8 +470,7 @@ fn a_usable_map_precedes_its_withdrawal_even_in_the_same_packet() {
     }
 }
 
-#[test]
-fn a_repeated_map_can_restore_a_program_on_a_shared_pid() {
+fn restored_program(tail: Bytes) -> [Bytes; 7] {
     let shared = |version: u8, counter: u8| {
         let mut pat = table(
             0,
@@ -502,16 +501,20 @@ fn a_repeated_map_can_restore_a_program_on_a_shared_pid() {
     let mut second = map(2, &[(1, 0x0f, &[])]);
     second[2] = 1;
     second[3] |= 1;
-    let bytes = [
+    [
         shared(0, 0),
         video(),
         left,
         shared(2, 2),
         video(),
         second,
-        null(),
+        tail,
     ]
-    .concat();
+}
+
+#[test]
+fn a_repeated_map_can_restore_a_program_on_a_shared_pid() {
+    let bytes = restored_program(null()).concat();
     let source = media::spool(&bytes[..]).unwrap();
     assert_eq!(source.coverage(), &Coverage::UpTo { at: 1128 });
     assert_eq!(source.tracks().len(), 2);
