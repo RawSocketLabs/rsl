@@ -94,7 +94,7 @@ impl Coding {
         let coding = match codec {
             Codec::H264 => Self::of_h264(entry),
             Codec::H265 => Self::of_h265(entry),
-            Codec::Av1 => Self::copied("V_AV1", entry, Code(*b"av1C"), 4),
+            Codec::Av1 => Self::of_av1(entry),
             Codec::Vp8 => Some(Self::new("V_VP8")),
             Codec::Vp9 => Some(Self::of_vp9(entry)),
             Codec::Aac => Self::of_aac(entry, clock),
@@ -154,6 +154,21 @@ impl Coding {
         let coding = Self::copied("V_MPEGH/ISO/HEVC", entry, Code(*b"hvcC"), 23)?;
         let arrays = coding.setup.as_ref()?[22];
         (arrays > 0).then_some(coding)
+    }
+
+    fn of_av1(entry: &Entry) -> Option<Self> {
+        let code = Code(*b"av1C");
+        Some(Self {
+            setup: Some(Self::av1_setup(entry.get(code)?)?),
+            atom: Some(code),
+            ..Self::new("V_AV1")
+        })
+    }
+
+    /// Copies the record between MP4 and Matroska only if all its units fit.
+    pub(crate) fn av1_setup(bytes: &[u8]) -> Option<Vec<u8>> {
+        let mut setup = media_av1::Setup::new(bytes).ok()?;
+        setup.units.all(|unit| unit.is_ok()).then(|| bytes.to_vec())
     }
 
     /// Profile, level, bits and how color is stored, as far as Matroska has them for VP9: a number for which one it

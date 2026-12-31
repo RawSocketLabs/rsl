@@ -240,6 +240,14 @@ fn setups_that_are_missing_or_damaged() {
         video(*b"avc3", &atom(*b"avcC", &[1, 66, 0, 30, 0xFF, 0xE0, 0])),
         video(*b"hev1", &atom(*b"hvcC", &[0; 23])),
         video(*b"av01", &atom(*b"av1C", &[0x81])),
+        video(*b"av01", &atom(*b"av1C", &[0x82, 0, 0x0C, 0])),
+        // Missing extension, forbidden bit and truncated unit after a complete one.
+        video(*b"av01", &atom(*b"av1C", &[0x81, 0, 0x0C, 0, 0x0C])),
+        video(*b"av01", &atom(*b"av1C", &[0x81, 0, 0x0C, 0, 0xAA, 0])),
+        video(
+            *b"av01",
+            &atom(*b"av1C", &[0x81, 0, 0x0C, 0, 0x12, 0, 0x2A, 1]),
+        ),
         sound(*b"mp4a", &esds(0x40, &[]), raw),
         sound(*b"mp4a", &esds(0x40, &[0x12]), raw),
         // The frames do not start like those of any layer.

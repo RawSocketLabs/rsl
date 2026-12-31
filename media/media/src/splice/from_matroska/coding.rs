@@ -269,7 +269,7 @@ impl Coded {
             Codec::H265 => Hevc::of(setup)
                 .filter(|hevc| hevc.is_enough() || seen.has_sets)
                 .map(|hevc| hevc.to_vec(seen.has_sets)),
-            Codec::Av1 => Self::is_av1(setup).then(|| setup.to_vec()),
+            Codec::Av1 => Coding::av1_setup(setup),
             _ => Vp9::of(track, setup, seen).map(|vp9| {
                 is_full = vp9.is_full;
                 if vp9.is_elsewhere {
@@ -291,11 +291,6 @@ impl Coded {
             lost,
             preroll: 0,
         })
-    }
-
-    /// Whether this is what `av1C` has, up to the end of the last unit in it.
-    fn is_av1(setup: &[u8]) -> bool {
-        media_av1::Setup::new(setup).is_ok_and(|mut setup| setup.units.all(|unit| unit.is_ok()))
     }
 
     /// An atom that Matroska has the contents of: the setup of Dolby Vision, and that of the layer that improves
