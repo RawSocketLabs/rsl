@@ -105,6 +105,7 @@ members = [
     "protocols/session/tls",
     "protocols/application/dns",
     "protocols/application/rtltcp",
+    "protocols/application/hls",
     "protocols/application/http1",
     "protocols/application/soap",
     "protocols/application/cookie",
