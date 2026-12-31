@@ -124,15 +124,16 @@ This preserves the payload without generating a separate error enum for each
 decoded type.
 
 **Open.** Typed downcasting requires a `'static` cause. Decide how to handle
-borrowed errors and allocation-free builds. Inline storage for generated
+borrowed errors. Inline storage for generated
 validation failures remains a recommendation.
 
-#### Without an allocator
+#### Allocator support in v1
 
-**Scope.** Both [bnb](../../codecs/bitsandbytes/bnb/Cargo.toml) and
-[XML](../../codecs/xml/README.md) require `alloc` even without `std`.
-Neither establishes a requirement for a heapless decoder. A caller-provided
-buffer alone says nothing about allocation on failure.
+**Decision.** Target `no_std + alloc` for v1 codec runtimes, following
+[bnb](../../codecs/bitsandbytes/bnb/Cargo.toml) and [XML](../../codecs/xml/README.md).
+Defer heapless decoding. Caller-provided buffers still control where output
+or scratch data goes. They do not guarantee allocation-free execution.
+For example, a failed conversion can still box its original error.
 
 **Layout probe.** A standalone `no_std` library used a `usize` byte offset,
 an optional static field name and an enum with syntax, minimum (`u64`) and
@@ -150,12 +151,8 @@ These sizes apply to the sketches only. They do not measure stack usage,
 binary size or execution time. A fixed error shape bounds the effect of new
 causes. Small typed causes can also fit without increasing the size.
 
-**Recommendation for discussion.** If a heapless consumer emerges, retain
-the category, offset and innermost known field. Keep generated bounds
-structured. For handwritten errors, allow a static tag such as
-`user_id.reserved`. This loses the 42 in `Reserved(42)`. If callers need
-that value, compare an explicit typed error with handling the conversion
-directly. Leave allocation-enabled cause recovery unchanged.
+**Deferred.** If a heapless consumer emerges, check whether it needs the
+42 in `Reserved(42)` or only a static tag such as `user_id.reserved`.
 
 ### Inspecting shared and recursive types
 
