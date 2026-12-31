@@ -15,6 +15,7 @@ use super::reel::{Choice, Reel};
 use super::view::{Bounds, View};
 use super::{Image, Shown, Thumbnail};
 use crate::exact::Exact;
+use crate::hevc::Headers;
 use crate::input::Input;
 use crate::origin::Origin;
 use crate::scan::Scan;
@@ -80,6 +81,9 @@ struct Place<'a> {
     /// What the decoder starts with for each [setup](Packet::setup) of the track, if it is there.
     setups: &'a [Option<Cow<'a, [u8]>>],
 
+    /// Packet numbers that may carry earlier HEVC parameter set replacements.
+    sets_at: &'a [usize],
+
     /// All that was noted about the source.
     notes: &'a [Note],
 }
@@ -111,7 +115,8 @@ impl Source {
     /// is of full size unless [`width`](Shot::width) or [`height`](Shot::height) say less.
     ///
     /// For H.265 the packet is selected by presentation time even when later pictures
-    /// had to be decoded first. The display window and pixel shape from the stream
+    /// had to be decoded first. Seeking restores in-band parameter sets from the
+    /// active sample description. The display window and pixel shape from the stream
     /// apply where the container gives no crop or pixel shape of its own.
     ///
     /// For a VP9 packet with several spatial layers the thumbnail uses the last picture shown
@@ -368,11 +373,12 @@ impl Shot<'_> {
         lane: &Lane<'_>,
         start: Option<Exact>,
         is_damaged: bool,
+        suppressed: &[usize],
     ) -> Result<(Choice, Packet), ErrorKind> {
         if lane.available == 0 {
             return Err(ErrorKind::NoFrames);
         }
-        let reel = Reel::new(lane, start.ok_or(ErrorKind::TimeRange)?)?;
+        let reel = Reel::new(lane, start.ok_or(ErrorKind::TimeRange)?, suppressed)?;
         let choice = reel.choose(lane.described.index, self.at, self.is_keyframe);
         let choice = choice.map_err(|kind| match kind {
             ErrorKind::PastEnd { end, .. } => ErrorKind::PastEnd { end, is_damaged },
@@ -392,8 +398,7 @@ impl Shot<'_> {
         let start = Decoding::constructor(described).map_err(refused)?;
         let mut decoding = start();
 
-        // No picture depends on what comes before one of another codec.
-        let earliest = wanted.first_of_codec(&self.source.tracks()[wanted.track as usize].setups);
+        let earliest = wanted.earliest(&self.source.tracks()[wanted.track as usize].setups);
         let mut first = if decoding.has_dependents() {
             wanted.first().max(earliest)
         } else {
@@ -415,6 +420,26 @@ impl Shot<'_> {
                 Err(error) => return Err(error),
             }
             decoding = start();
+        }
+
+        // Recover in-band changes from the same HEVC sample description.
+        // Pictures before the sync sample need not be readable.
+        if first > earliest && !wanted.sets_at.is_empty() {
+            let mut packets = wanted.lane.packets();
+            let mut next = 0;
+            for &n in wanted.sets_at {
+                if n >= first {
+                    break;
+                }
+                if n >= earliest {
+                    let packet = packets.nth(n - next).ok_or(ErrorKind::NoFrames)?;
+                    next = n + 1;
+                    let frame = self.prepare(wanted, &packet, &mut input, &mut decoding)?;
+                    if let Decoding::H265(decoder) = &mut decoding {
+                        decoder.remember(&frame).map_err(refused)?;
+                    }
+                }
+            }
         }
 
         let mut from = None;
@@ -482,6 +507,53 @@ impl Shot<'_> {
         frame.ok_or_else(|| refused(Refusal::Packed))
     }
 
+    /// Inspect MP4 samples up to the proposed picture, after Reel's size
+    /// check. Only a suppressed selection requires searching beyond it,
+    /// since the nearest visible picture could be later in decoding order.
+    fn headers(
+        &self,
+        lane: &Lane<'_>,
+        setups: &[Option<Cow<'_, [u8]>>],
+        wanted: usize,
+    ) -> Result<(Vec<usize>, Vec<usize>), ErrorKind> {
+        let origin = self.source.origin();
+        let mut input = Input::new(origin.open()?, self.source.size(), Scan::CHUNK);
+        let mut sets_at = Vec::new();
+        let mut suppressed = Vec::new();
+        let mut current = None;
+        let mut headers = None;
+        for (place, packet) in lane.packets().enumerate() {
+            let i = packet.setup as usize;
+            let entry = &lane.described.setups[i];
+            if current != Some(i) {
+                current = Some(i);
+                headers = if entry.codec == Codec::H265 && !entry.external {
+                    setups
+                        .get(i)
+                        .and_then(Option::as_deref)
+                        .and_then(Headers::new)
+                } else {
+                    None
+                };
+            }
+            if let Some(headers) = &mut headers {
+                let range = packet.payload.ranges().next().unwrap_or_default();
+                let facts = headers.inspect(&mut input, range, &entry.packing)?;
+                if facts.sets {
+                    sets_at.push(place);
+                }
+                if facts.suppressed {
+                    suppressed.push(place);
+                }
+            }
+            if place == wanted && suppressed.last() != Some(&place) {
+                break;
+            }
+        }
+        origin.check(input.reading())?;
+        Ok((sets_at, suppressed))
+    }
+
     fn of_mp4(&self, stored: &Mp4, index: usize) -> Result<Taken, ErrorKind> {
         let source = self.source;
         let track = source.tracks()[index].index;
@@ -489,8 +561,7 @@ impl Shot<'_> {
         let splice = Splice::of_mp4(stored, source.tracks(), source.size());
         let is_damaged = source.is_damaged();
         let lane = splice.lane(index);
-        let (choice, packet) = self.choose(&lane, splice.start, is_damaged)?;
-        let view = View::of_mp4(stored, index, packet.setup as usize).map_err(refused)?;
+        let mut selected = self.choose(&lane, splice.start, is_damaged, &[])?;
         let entries = stored.tracks[index].entries.iter();
         let setups = entries.map(|entry| {
             let name = match Codec::of_entry(entry) {
@@ -502,6 +573,16 @@ impl Shot<'_> {
             entry.get(name).map(Cow::Borrowed)
         });
         let setups: Vec<_> = setups.collect();
+        let mut sets_at = Vec::new();
+        if lane.described.setups[selected.1.setup as usize].codec == Codec::H265 {
+            let (sets, suppressed) = self.headers(&lane, &setups, selected.0.place)?;
+            sets_at = sets;
+            if suppressed.contains(&selected.0.place) {
+                selected = self.choose(&lane, splice.start, is_damaged, &suppressed)?;
+            }
+        }
+        let (choice, packet) = selected;
+        let view = View::of_mp4(stored, index, packet.setup as usize).map_err(refused)?;
         let decoded = self.decode(&Place {
             lane: &lane,
             track,
@@ -509,6 +590,7 @@ impl Shot<'_> {
             number: choice.place,
             size: view.stored(),
             setups: &setups,
+            sets_at: &sets_at,
             notes: source.notes(),
         })?;
         Ok(Taken {
@@ -551,7 +633,7 @@ impl Shot<'_> {
         let is_damaged = source.is_damaged() || notes.iter().any(is_damage);
         let splice = laid_out.splice(source);
         let lane = splice.lane(index);
-        let (choice, packet) = self.choose(&lane, splice.start, is_damaged)?;
+        let (choice, packet) = self.choose(&lane, splice.start, is_damaged, &[])?;
         let mut decoded = self.decode(&Place {
             lane: &lane,
             track,
@@ -559,6 +641,7 @@ impl Shot<'_> {
             number: choice.place,
             size: view.stored(),
             setups: &[setup],
+            sets_at: laid_out.sets_at(index),
             notes: &notes,
         })?;
         let alpha = alpha.decode(source, choice.place, &notes, &mut decoded)?;
@@ -592,12 +675,18 @@ impl Place<'_> {
         first.map_or(0, |(first, _)| first.min(self.number))
     }
 
-    /// The first packet of the track from which on all have the codec of the wanted one, up to that. `setups` are those of
-    /// the track.
-    fn first_of_codec(&self, setups: &[Setup]) -> usize {
-        let codec = |packet: &Packet| &setups[packet.setup as usize].codec;
+    /// Dependencies stop at a change of codec. HEVC also starts fresh
+    /// when the active sample description changes.
+    fn earliest(&self, setups: &[Setup]) -> usize {
+        let codec = &setups[self.packet.setup as usize].codec;
         let before = self.lane.packets().take(self.number).enumerate();
-        let others = before.filter(|(_, packet)| codec(packet) != codec(&self.packet));
+        let others = before.filter(|(_, packet)| {
+            if *codec == Codec::H265 {
+                packet.setup != self.packet.setup
+            } else {
+                &setups[packet.setup as usize].codec != codec
+            }
+        });
         others.last().map_or(0, |(number, _)| number + 1)
     }
 

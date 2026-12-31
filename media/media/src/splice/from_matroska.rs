@@ -62,6 +62,9 @@ struct Strip<'a> {
     /// HEVC access points and in-band parameter sets, even on omitted tracks.
     hevc: Option<Headers>,
 
+    /// Packet numbers that may carry HEVC parameter set replacements.
+    sets_at: Vec<usize>,
+
     /// How much of the first frame is not to be heard, in nanoseconds.
     cut_before: u64,
 
@@ -96,6 +99,11 @@ pub(crate) struct LaidOut<'a> {
 }
 
 impl LaidOut<'_> {
+    /// Where to recover in-band HEVC parameter sets when seeking.
+    pub(crate) fn sets_at(&self, index: usize) -> &[usize] {
+        &self.strips[index].sets_at
+    }
+
     /// The same as the source of a new file. `source` is what it was made of.
     pub(crate) fn splice<'a>(&'a self, source: &'a Source) -> Splice<'a> {
         let strands = self.timelines.iter().zip(&self.strips);
@@ -432,6 +440,7 @@ impl<'a> Strip<'a> {
             seen: Seen::default(),
             search,
             hevc,
+            sets_at: Vec::new(),
             cut_before: 0,
             cut_after: None,
         }
@@ -464,6 +473,9 @@ impl<'a> Strip<'a> {
             frame.hevc = facts;
             frame.hevc.suppressed |= frame.invisible;
             self.seen.has_sets |= facts.sets;
+            if self.is_wanted && facts.sets {
+                self.sets_at.push(self.frames.len());
+            }
         }
         if *packing != Packing::Whole || end > source.len {
             return Ok(());

@@ -89,6 +89,64 @@ fn configuration_and_in_band_sets_with_each_length_width() {
 }
 
 #[test]
+fn a_seek_keeps_in_band_replacements_without_decoding_prior_pictures() {
+    let mut square = SPS.to_vec();
+    square[26..28].copy_from_slice(&[0xf0, 0x16]);
+    for width in 1..=4 {
+        for initial in [&[VPS, SPS, PPS][..], &[]] {
+            let config = setup(width, initial);
+            for prior in [IDR, &IDR[..3]] {
+                let first = packet(width, &[VPS, &square, PPS, prior]);
+                let second = packet(width, &[IDR]);
+                let film = open(strip(&config, &[first, second]).with_keys(&[0, 1]));
+                let image = take(film.thumbnail().at(millis(150))).unwrap();
+                assert_eq!(at(&image), millis(100));
+                assert_eq!((image.width(), image.height()), (16, 8));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_matroska_seek_checks_the_in_band_sets_of_the_same_track() {
+    let config = setup(4, &[VPS, SPS, PPS]);
+    let size = [element(&[0xb0], &[32]), element(&[0xba], &[32])].concat();
+    let mut square = SPS.to_vec();
+    square[26..28].copy_from_slice(&[0xf0, 0x16]);
+
+    // Store the three common length bytes in the track. Decoding the
+    // damaged first IDR would fail, but its parameter sets are intact.
+    let fields = [
+        element(&[0x42, 0x54], &[3]),
+        element(&[0x42, 0x55], &[0; 3]),
+    ]
+    .concat();
+    let compression = element(&[0x50, 0x34], &fields);
+    let track = [
+        entry(1, "V_MPEGH/ISO/HEVC"),
+        element(&[0x63, 0xa2], &config[8..]),
+        element(&[0xe0], &size),
+        element(&[0x23, 0xe3, 0x83], &100_000_000_u32.to_be_bytes()),
+        element(&[0x6d, 0x80], &element(&[0x62, 0x40], &compression)),
+    ]
+    .concat();
+    let mut cluster = element(&[0xe7], &[0]);
+    for (time, data) in [
+        (0, packet(4, &[&square, PPS, &IDR[..3]])),
+        (100, packet(4, &[IDR])),
+    ] {
+        let payload = data.strip_prefix(&[0; 3]).unwrap();
+        let block = [&[0x81, 0, time, 0x80][..], payload].concat();
+        cluster.extend(element(&[0xa3], &block));
+    }
+    let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &cluster);
+    let film = Film::of(&matroska_with("matroska", &[track], &cluster));
+    let image = take(film.thumbnail().at(millis(150))).unwrap();
+    assert_eq!(at(&image), millis(100));
+    assert_eq!((image.width(), image.height()), (16, 8));
+}
+
+#[test]
 fn a_new_setup_replaces_the_parameter_sets_and_unit_width() {
     let first = strip(&setup(1, &[VPS, SPS, PPS]), &[packet(1, &[IDR])]);
     let last = |sets: &[&[u8]]| strip(&setup(4, sets), &[packet(4, &[IDR])]).with_keys(&[]);
@@ -115,10 +173,15 @@ fn the_container_can_override_the_streams_pixel_shape_or_window() {
     let image = take(film.thumbnail()).unwrap();
     assert_eq!((image.width(), image.height()), (16, 8));
 
-    let crop = atom(*b"clap", &words(&[16, 1, 32, 1, 0, 1, 0, 1]));
-    let film = open(strip(&[atoms, crop].concat(), &[frame]));
-    let image = take(film.thumbnail()).unwrap();
-    assert_eq!((image.width(), image.height()), (16, 32));
+    for (width, expected) in [(16, (16, 32)), (32, (32, 32)), (33, (16, 8))] {
+        let crop = atom(*b"clap", &words(&[width, 1, 32, 1, 0, 1, 0, 1]));
+        let film = open(strip(
+            &[atoms.clone(), crop].concat(),
+            std::slice::from_ref(&frame),
+        ));
+        let image = take(film.thumbnail()).unwrap();
+        assert_eq!((image.width(), image.height()), expected);
+    }
 }
 
 #[test]
@@ -142,11 +205,13 @@ fn a_packet_must_show_one_picture_and_have_a_usable_configuration() {
         assert!(matches!(refusal(film.thumbnail()), Refusal::Undecoded(_)));
     }
     for tag in [*b"dvcC", *b"dvvC"] {
-        let dolby = atom(tag, &[1, 0, 10, 1, 0]);
-        assert_eq!(
-            reason(&[setup.clone(), dolby].concat(), picture()),
-            Refusal::Undecoded("Dolby Vision".into())
-        );
+        for data in [&[1, 0, 10, 1, 0][..], &[1, 0, 10, 1], &[1, 0, 20]] {
+            let dolby = atom(tag, data);
+            assert_eq!(
+                reason(&[setup.clone(), dolby].concat(), picture()),
+                Refusal::Undecoded("Dolby Vision".into())
+            );
+        }
     }
 }
 
@@ -157,10 +222,10 @@ fn matroska_cannot_present_a_dolby_only_track_as_ordinary_hevc() {
     let block = [&[0x81, 0, 0, 0x80][..], &packet(1, &[IDR])].concat();
     let content = [element(&[0xe7], &[0]), element(&[0xa3], &block)].concat();
     let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &content);
-    let movie = |profile: u8, compatible: u8| {
+    let movie = |data: &[u8]| {
         let fields = [
             element(&[0x41, 0xe7], b"dvcC"),
-            element(&[0x41, 0xed], &[1, 0, profile << 1, 0x35, compatible << 4]),
+            element(&[0x41, 0xed], data),
         ]
         .concat();
         let track = [
@@ -172,11 +237,13 @@ fn matroska_cannot_present_a_dolby_only_track_as_ordinary_hevc() {
         .concat();
         Film::of(&matroska_with("matroska", &[track], &cluster))
     };
-    assert_eq!(
-        refusal(movie(5, 0).thumbnail()),
-        Refusal::Undecoded("Dolby Vision".into())
-    );
-    assert!(take(movie(7, 6).thumbnail()).is_ok());
+    for data in [&[1, 0, 10, 0x35, 0][..], &[1, 0, 10, 1], &[1, 0, 20]] {
+        assert_eq!(
+            refusal(movie(data).thumbnail()),
+            Refusal::Undecoded("Dolby Vision".into())
+        );
+    }
+    assert!(take(movie(&[1, 0, 14, 0x35, 0x60]).thumbnail()).is_ok());
 }
 
 // RGB from the independent FFmpeg and zscale reference in thumbcheck.py,
@@ -270,10 +337,31 @@ fn open_gop_in_mp4_fragments_and_matroska() {
     }
 }
 
-/// Start the file on the second random access picture. In decoding order
-/// the next packet is a RASL at −100 ms that cannot be shown after the cut.
 #[test]
-fn a_cut_ignores_the_undecodable_leading_picture() {
+fn a_broken_link_in_the_middle_suppresses_its_leading_picture() {
+    let mut clip = Clip::load("turn.mp4");
+    assert_eq!(clip.0[4116], 0x2a);
+    clip.0[4116] = 0x20; // BLA_W_LP in place of the second CRA
+    let original = Film::of(&clip);
+    let mut bytes = Vec::new();
+    original
+        .source
+        .plan_as(Container::Matroska)
+        .unwrap()
+        .write(&mut bytes)
+        .unwrap();
+    for film in [original, Film::of(&Clip(bytes))] {
+        let prior = check(&film, 800, 8);
+        let held = take(film.thumbnail().at(millis(950))).unwrap();
+        assert_eq!(at(&held), millis(800));
+        assert_eq!(held.bytes(), prior);
+        check(&film, 1000, 10);
+    }
+}
+
+/// Either start on the second random access picture or end the preceding
+/// sequence immediately before it. Include many prefix units before the CRA.
+fn cut(stripped: bool, after_eos: bool) -> Film {
     let clip = Clip::load("turn.mp4");
     let film = Film::of(&clip);
     let Stored::Mp4(stored) = film.source.stored() else {
@@ -281,28 +369,66 @@ fn a_cut_ignores_the_undecodable_leading_picture() {
     };
     let config = stored.tracks[0].entries[0].get(Code::HVCC).unwrap();
     let size = [element(&[0xb0], &[112]), element(&[0xba], &[64])].concat();
-    let track = [
+    let mut track = [
         entry(1, "V_MPEGH/ISO/HEVC"),
         element(&[0x63, 0xa2], config),
         element(&[0xe0], &size),
         element(&[0x23, 0xe3, 0x83], &100_000_000_u32.to_be_bytes()),
     ]
     .concat();
+    if stripped {
+        let fields = [element(&[0x42, 0x54], &[3]), element(&[0x42, 0x55], &[0])].concat();
+        let compression = element(&[0x50, 0x34], &fields);
+        track.extend(element(
+            &[0x6d, 0x80],
+            &element(&[0x62, 0x40], &compression),
+        ));
+    }
     let mut cluster = element(&[0xe7], &[0]);
-    let packets = stored.samples.iter().flat_map(|s| s.packets()).skip(9);
-    let times = [0_i16, -100, 400, 200, 100, 300, 800, 600, 500, 700, 900];
-    for (packet, time) in packets.zip(times) {
-        let range = packet.payload.ranges().next().unwrap();
+    let samples = stored.samples.iter().flat_map(|s| s.packets());
+    let times = [
+        0_i16, 4, 2, 1, 3, 8, 6, 5, 7, 10, 9, 14, 12, 11, 13, 18, 16, 15, 17, 19,
+    ];
+    for (sample, time) in samples.zip(times) {
+        if !after_eos && time < 9 {
+            continue;
+        }
+        let range = sample.payload.ranges().next().unwrap();
         let place = |n| usize::try_from(n).unwrap();
-        let data = &clip.0[place(range.start)..place(range.end)];
-        let [hi, lo] = time.to_be_bytes();
-        let flags = if time == 0 { 0x80 } else { 0 };
+        let mut data = Vec::new();
+        if time == 10 {
+            data.extend(packet(4, &[&[78, 1, 128]]).repeat(65));
+        }
+        data.extend_from_slice(&clip.0[place(range.start)..place(range.end)]);
+        if time == 7 {
+            data.extend(packet(4, &[&[72, 1, 128]]));
+        }
+        let data = if stripped {
+            data.strip_prefix(&[0]).unwrap()
+        } else {
+            &data
+        };
+        let [hi, lo] = ((time - if after_eos { 0 } else { 10 }) * 100).to_be_bytes();
+        let flags = if sample.key { 0x80 } else { 0 };
         let block = [&[0x81, hi, lo, flags][..], data].concat();
         cluster.extend(element(&[0xa3], &block));
     }
     let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &cluster);
-    let cut = Film::of(&matroska_with("matroska", &[track], &cluster));
-    check(&cut, 0, 10);
-    check(&cut, 100, 11);
-    check(&cut, 900, 19);
+    Film::of(&matroska_with("matroska", &[track], &cluster))
+}
+
+#[test]
+fn a_cut_ignores_the_undecodable_leading_picture() {
+    for stripped in [false, true] {
+        let film = cut(stripped, false);
+        check(&film, 0, 10);
+        check(&film, 100, 11);
+        check(&film, 900, 19);
+        let film = cut(stripped, true);
+        let prior = check(&film, 800, 8);
+        let held = take(film.thumbnail().at(millis(950))).unwrap();
+        assert_eq!(at(&held), millis(800));
+        assert_eq!(held.bytes(), prior);
+        check(&film, 1000, 10);
+    }
 }

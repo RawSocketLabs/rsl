@@ -15,6 +15,9 @@ pub(super) struct View {
 
     shape: Shape,
 
+    /// An explicit clean aperture, even if it covers the entire frame.
+    aperture: bool,
+
     /// VP9 chroma positions supplied by the selected entry, in stored coordinates.
     chroma: Option<(Position, Position)>,
 }
@@ -62,7 +65,12 @@ impl View {
             .color
             .filter(|_| Codec::of_entry(entry) == Codec::Vp9)
             .map(|color| (color.across, color.down));
+        let aperture = entry
+            .atoms
+            .iter()
+            .any(|atom| atom.code == Code(*b"clap") && look.used.contains(&atom.at));
         Ok(Self {
+            aperture,
             video: look.video,
             shape,
             chroma,
@@ -99,6 +107,7 @@ impl View {
             None
         };
         Ok(Self {
+            aperture: false,
             video,
             shape,
             chroma,
@@ -151,7 +160,8 @@ impl View {
     /// The decoder has already applied the conformance window. A further
     /// display window is relative to that picture and yields to a track crop.
     pub(super) fn default_window(&mut self, size: (u32, u32), window: Option<Edges>) {
-        if self.video.crop == Crop::default()
+        if !self.aperture
+            && self.video.crop == Crop::default()
             && let Some(edges) = window
         {
             (self.video.width, self.video.height) = size;
@@ -167,7 +177,7 @@ impl View {
     /// Width and height of what is left of a picture of `size` without the edges that are not to be shown. `None` if they
     /// can't be told, as the container has pictures of another size, or nothing would be left.
     pub(super) fn cropped(&self, size: (u32, u32)) -> Option<(u32, u32)> {
-        if self.video.crop == Crop::default() {
+        if !self.aperture && self.video.crop == Crop::default() {
             return Some(size);
         }
         let is_known = size == self.stored();

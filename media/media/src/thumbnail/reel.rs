@@ -84,15 +84,20 @@ impl Reel {
     const MOST: usize = 1 << 24;
 
     /// The pictures of `lane` in a source that starts at `start`.
-    pub(super) fn new(lane: &Lane<'_>, start: Exact) -> Result<Self, ErrorKind> {
+    pub(super) fn new(
+        lane: &Lane<'_>,
+        start: Exact,
+        suppressed: &[usize],
+    ) -> Result<Self, ErrorKind> {
         let track = lane.described.index;
         if lane.available > Self::MOST {
             return Err(ErrorKind::no_picture(track, Refusal::TooManyFrames));
         }
         let still = |pts, place| Still { pts, place };
         let visible = || {
-            lane.times()
-                .filter(|&(place, ..)| lane.all.is_visible(place))
+            lane.times().filter(|&(place, ..)| {
+                lane.all.is_visible(place) && suppressed.binary_search(&place).is_err()
+            })
         };
         let there = visible().map(|(place, pts, _)| still(pts, Some(place)));
         let missing = lane.missing_times().map(|pts| still(pts, None));

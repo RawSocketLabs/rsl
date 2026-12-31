@@ -165,20 +165,22 @@ impl Coding {
 
     /// Profiles with no ordinary base picture have different color semantics.
     pub(crate) fn needs_dolby(setup: &[u8]) -> bool {
-        let [_, _, profile, _, compatibility, ..] = setup else {
-            return false;
-        };
-        matches!(
-            (profile.shr(1_u32), compatibility.shr(4_u32)),
-            (5, _) | (10, 0)
-        )
+        // A truncated configuration can still identify the profile.
+        // With profile 10, require explicit base-layer compatibility.
+        match setup.get(2).map(|profile| profile.shr(1_u32)) {
+            Some(5) => true,
+            Some(10) => setup.get(4).is_none_or(|flags| flags.shr(4_u32) == 0),
+            _ => false,
+        }
     }
 
     /// Whether the Matroska addition requires a Dolby Vision decoder.
     pub(crate) fn is_only_dolby(addition: &Addition) -> bool {
-        Self::extension(addition)
-            .filter(|(name, _)| matches!(&name.0, b"dvcC" | b"dvvC"))
-            .is_some_and(|(_, setup)| Self::needs_dolby(setup))
+        let Ok(kind) = u32::try_from(addition.kind) else {
+            return false;
+        };
+        matches!(&kind.to_be_bytes(), b"dvcC" | b"dvvC")
+            && addition.data.as_deref().is_some_and(Self::needs_dolby)
     }
 
     fn of_h265(entry: &Entry) -> Option<Self> {

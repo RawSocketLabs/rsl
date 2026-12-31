@@ -188,8 +188,11 @@ and images.
   For VP9 with `AlphaMode` 1, `thumbnail/alpha.rs` keeps the offsets of block additions in decoding order.
   It finds the mask's own restart, deducts the retained color picture from the decoder budget and reuses
   the decoded luma plane as full-range opacity. A missing or ambiguous mask cannot become an opaque picture.
-  H.264 skips earlier pictures that no other depends on. H.265 marks the wanted packet and drains delayed
-  pictures in presentation order. Each carries the display window and pixel shape in force when decoded.
+  H.264 skips earlier pictures that no other depends on. For H.265, `hevc.rs` reads unit headers to find
+  in-band parameter sets and leading pictures suppressed at a broken link or the start of a sequence.
+  A seek restores earlier parameter sets from the current sample description before decoding the keyframe.
+  H.265 marks the wanted packet and drains delayed pictures in presentation order. Each carries the display
+  window and pixel shape in force when decoded.
   Motion JPEG only needs the wanted picture.
   `thumbnail/view.rs` has what the container says of size, shape, turn and colors, for which the stream is only
   asked where the container is silent.
@@ -308,7 +311,8 @@ have one column of their own, so that it also knows which of them were decoded. 
 The AV1 and VP9 tests use packets with hidden and repeated pictures, false sync flags and several layers. They compare
 thumbnails of WebM clips with those of the same packets in ordinary and fragmented MP4. The H.265 tests
 check every thumbnail of an open GOP against independently decoded pixels and exercise a cut at its second
-random access picture, where the following leading picture has to be skipped.
+random access picture, where the following leading picture has to be skipped. They also cover a broken link,
+a new sequence after EOS, Matroska header stripping and in-band replacements before the chosen keyframe.
 `images.rs` makes JPEG and PNG files with Exif, color profiles and transparency of its own, whose corners tell which side is up.
 
 Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-jpeg -p media-h264 -p media-h265 -p media-av1 -p media-vp9 -p media -p media-cli`. To add a clip, or to check the dumps, the

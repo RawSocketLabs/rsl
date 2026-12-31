@@ -7,11 +7,8 @@ use crate::{Codec, Refusal};
 
 /// A new sample description supplies its own parameter sets and unit lengths.
 pub(in crate::thumbnail) struct Decoding {
-    /// Parameter sets for probing a sync packet, moved into the decoder on first use.
-    sets: Sets,
-
-    /// Prediction state and delayed pictures once decoding starts.
-    decoder: Option<Decoder>,
+    /// Active parameter sets, prediction state and delayed pictures.
+    decoder: Decoder,
 
     /// The current sample description, if any.
     setup: Option<u32>,
@@ -23,8 +20,7 @@ pub(in crate::thumbnail) struct Decoding {
 impl Decoding {
     pub(super) fn new() -> Self {
         Self {
-            sets: Sets::new(),
-            decoder: None,
+            decoder: Decoder::new(Sets::new(), super::MOST),
             setup: None,
             size_len: SizeLen::Four,
         }
@@ -36,38 +32,44 @@ impl Decoding {
         }
         let bytes = bytes.ok_or_else(|| Refusal::Setup(Codec::H265.to_string()))?;
         let setup = Setup::new(bytes)?;
-        self.sets = Sets::from_setup(&setup)?;
-        self.decoder = None;
+        self.decoder = Decoder::new(Sets::from_setup(&setup)?, super::MOST);
         self.setup = Some(number);
         self.size_len = setup.size_len;
         Ok(())
     }
 
-    /// Probe the proposed start on a disposable decoder. Even a random
-    /// access picture can need a parameter set sent in an earlier packet.
-    pub(super) fn is_dependent(&mut self, packet: &[u8]) -> bool {
+    /// Only a first slice of a random access picture can start prediction.
+    /// Parameter set resolution is deferred until earlier replacements have
+    /// been replayed, even when the sample description appeared complete.
+    pub(super) fn is_dependent(&self, packet: &[u8]) -> bool {
         for unit in Units::sized(packet, self.size_len).map_while(Result::ok) {
             if let Kind::Slice(number) = unit.kind {
                 return !(16..=21).contains(&number)
-                    || !self.sets.slice(&unit).is_ok_and(|segment| segment.first);
-            }
-            if self.sets.add(&unit).is_err() {
-                break;
+                    || unit.bytes.get(2).is_none_or(|&byte| byte < 128);
             }
         }
         true
     }
 
-    fn decoder(&mut self) -> &mut Decoder {
-        self.decoder
-            .get_or_insert_with(|| Decoder::new(std::mem::take(&mut self.sets), super::MOST))
+    /// A seek needs parameter sets in decoding order, even from a sample
+    /// whose picture cannot be decoded. Stop at a broken unit boundary.
+    pub(in crate::thumbnail) fn remember(&mut self, packet: &[u8]) -> Result<(), Refusal> {
+        for unit in Units::sized(packet, self.size_len).map_while(Result::ok) {
+            if matches!(
+                unit.kind,
+                Kind::VideoSet | Kind::SequenceSet | Kind::PictureSet
+            ) {
+                self.decoder.push(&unit, None)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn pass(&mut self, packet: &[u8]) -> Result<(), Refusal> {
         // Keep predictions across a CRA. Its following leading pictures
         // can still need earlier references when we decode through it.
         let units = Units::sized(packet, self.size_len);
-        let decoder = self.decoder();
+        let decoder = &mut self.decoder;
         for unit in units {
             decoder.push(&unit?, None)?;
             while decoder.next_picture().is_some() {}
@@ -80,7 +82,7 @@ impl Decoding {
     pub(super) fn finish(mut self, packet: &[u8]) -> Result<Decoded, Refusal> {
         let mut selected = None;
         let units = Units::sized(packet, self.size_len);
-        let decoder = self.decoder();
+        let decoder = &mut self.decoder;
         for unit in units {
             decoder.push(&unit?, Some(0))?;
             Self::collect(decoder, &mut selected)?;
