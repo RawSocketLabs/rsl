@@ -449,6 +449,50 @@ Nanoserde used only json and std. Packages count distinct name/version pairs in
 `cargo tree --edges normal,build` excluding the probe. Counts measure dependency
 scope alone. No build speed, throughput, allocation or size ranking follows.
 
+## Crate boundaries
+
+**Exploration.** Take a JSON-only app, a domain crate inspecting `Event<T>`
+without a codec, and a publisher of `BatchEvent = Event<Batch>`. These are
+three useful dependency boundaries even if authors install one package.
+Names below are illustrative.
+
+| Consumer | Needs | Should be able to omit |
+| --- | --- | --- |
+| `json::decode::<Event>(input)` | Selected codec runtime and its generated mapping | Schema inspection and contract history |
+| `Event::schema()` | Logical descriptors and any declared mappings | Format parsers for a type with no codecs, publication tools |
+| `BatchEventContract` | Schema for the concrete type and publication metadata | Undeclared codecs, filesystem access and CI tooling |
+| `contract check` | Exported descriptors, supported snapshots and compatibility rules | Linking the checker into application binaries |
+
+**Working recommendation.** Explore directly usable `codec`, `schema` and
+`contract` packages first. Contract depends on schema. Neither codec nor
+schema needs to depend unconditionally on the other. When both are requested,
+generate the mapping at the type definition. Keep history and comparison on
+the host. Start with shared macro analysis for new declarations, re-export
+macros through their owning packages and measure host build costs separately.
+Leave bnb and XML independent. No package names or crate count are settled.
+
+**Alternatives.** A single feature-gated package simplifies imports and
+generated paths but shares release cadence and enabled features across users
+of that package in a build. A thin facade over independent packages offers
+both entry points at the cost of testing more import paths. A facade does
+not itself solve macro cooperation or alias publication.
+
+**Repository checks.** On `60ede716`, offline Cargo trees without defaults
+showed bnb still depends on its macro crate. XML had no direct normal or build
+dependencies and enabled its macros and base64 with defaults. The existing
+`rsl::codec` path already names bnb. In a scratch consumer with Rust 1.100.0,
+`#[rsl::codec::bin(big)]` on a one-field struct failed with E0433 using only
+`rsl` with feature `codec`. Its macro fell back to `::bnb`. Adding a direct
+`bnb` dependency with defaults disabled passed `cargo check --offline`.
+Test direct, renamed and facade-only imports before promising one dependency.
+
+**Open.** A contract attribute on a type definition can request schema
+generation there. An attribute on an alias sees the target path but cannot
+inspect another crate's fields. For an external `Event<Batch>`, require the
+defining crate to expose schema metadata or provide a separate descriptor.
+The alias owns its publication history. Decide how to diagnose missing
+metadata without forcing schema generation on every plain codec.
+
 ## Open design work
 
 1. **Recursive schemas.** Decide how compatibility checks track recursive pairs
@@ -459,7 +503,7 @@ scope alone. No build speed, throughput, allocation or size ranking follows.
    `no_builder`. Decide who generates builders and how each macro exports mapping
    metadata before stripping attributes. Handle custom codecs whose mappings
    cannot be inferred.
-3. **Packaging and tooling.** Compare independent crates with a feature-gated facade.
+3. **Packaging and tooling.** Test the selected import paths and alias metadata boundary.
    Decide how to retain supported snapshots and permanent reservations, distinguish
    semantic changes from Rust refactors, and handle concurrent ID allocation.
 4. **Research and measurement.** Compare custom structures under shared and specialized
