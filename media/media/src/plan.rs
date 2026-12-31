@@ -225,6 +225,13 @@ pub enum Caveat {
         bits: (u8, u8),
     },
 
+    /// An AV1 file needs a transfer function when chroma siting is
+    /// unspecified. The source gave neither, so the file signals BT.709.
+    VideoTransferAssumed {
+        /// The track.
+        track: u32,
+    },
+
     /// The source says that some edges of its pictures are not to be shown, but the picture has another size than it says.
     /// The new file has them all.
     Uncropped {

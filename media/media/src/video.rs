@@ -12,7 +12,7 @@ use std::path::Path;
 
 use media_isobmff::Code;
 use media_matroska::{Block, Id, Shape, Track as MatroskaTrack};
-use media_picture::{Edges, Format, Frame, Layout, Picture};
+use media_picture::{Color, Edges, Format, Frame, Layout, Picture, Siting};
 use media_types::{Packing, Payload};
 
 use self::decode::{Decoding, Ready, Shown};
@@ -203,6 +203,9 @@ impl<'a> Av1<'a> {
     /// with square pixels. The dimensions may be odd. See
     /// [`media_av1::Encoder::new`] for the size and color limits.
     /// Deeper inputs are rounded to 8 bits and reported in [`Plan::caveats`].
+    /// If both the chroma position and the transfer function are unspecified,
+    /// the plan reports a BT.709 transfer assumption. This sets the color
+    /// metadata without applying a transfer curve to the samples.
     /// A cut may decode earlier samples as references and starts with a
     /// new keyframe, even when the first picture is already on screen.
     ///
@@ -262,6 +265,9 @@ struct Encoded<'a> {
 
     /// Sample precision before any reduction to 8 bits.
     depth: Option<(u8, u8)>,
+
+    /// Had to supply a transfer function for unknown AV1 chroma siting.
+    assumed_transfer: bool,
 
     /// Chosen by the first displayed picture.
     coding: Option<(Encoder, Index)>,
@@ -430,6 +436,7 @@ impl<'a> Video<'a> {
             count: 0,
             coding: None,
             depth: None,
+            assumed_transfer: false,
             sample: Vec::new(),
         };
         let mut ready = Ready::default();
@@ -623,12 +630,22 @@ impl Encoded<'_> {
         else {
             return Ok(());
         };
-        let format = self
+        let mut format = self
             .view
             .for_encoding(shown.picture.format(), shown.pixels)
             .map_err(refused)?;
         if matches!(format.color.transfer, 16 | 18) {
             return Err(refused(Refusal::VideoHdr));
+        }
+
+        // AV1 section 6.4.2 requires the container to supply the transfer
+        // function for CSP_UNKNOWN. Keep the sequence header in agreement.
+        if options.target == Target::Av1
+            && format.siting == Siting::Unspecified
+            && format.color.transfer == Color::UNSPECIFIED
+        {
+            format.color.transfer = 1;
+            self.assumed_transfer = true;
         }
         let bits = (format.luma_bits, format.chroma_bits);
         if self.depth.get_or_insert(bits) != &bits {
@@ -782,6 +799,12 @@ impl Encoded<'_> {
                     bits,
                 })
                 .into_iter()
+                .chain(
+                    self.assumed_transfer
+                        .then_some(crate::Caveat::VideoTransferAssumed {
+                            track: self.track.index,
+                        }),
+                )
                 .chain(self.audio.into_iter().flat_map(|a| a.caveats))
                 .collect(),
         };

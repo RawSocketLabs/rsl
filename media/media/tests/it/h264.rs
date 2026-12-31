@@ -618,6 +618,25 @@ fn preserve_the_wait_before_the_first_picture_even_when_cut() {
     }
 }
 
+/// Movies can use different timescales for the same exact edits.
+pub(super) fn compare_edits(kept: &media_isobmff::Track, track: &media_isobmff::Track) {
+    assert_eq!(kept.timing.edits.len(), track.timing.edits.len());
+    for (a, b) in kept.timing.edits.iter().zip(&track.timing.edits) {
+        assert_eq!(std::mem::discriminant(a), std::mem::discriminant(b));
+        assert_eq!(a.start(), b.start());
+        match (a.length(), b.length()) {
+            (Some(a), Some(b)) => assert_eq!(
+                u128::from(a.ticks) * u128::from(b.clock.ticks_per_second()),
+                u128::from(b.ticks) * u128::from(a.clock.ticks_per_second()),
+                "track {}",
+                track.id
+            ),
+            (None, None) => {}
+            _ => panic!("different lengths {a:?} {b:?}"),
+        }
+    }
+}
+
 /// Read every byte, then remove file offsets and track order from the comparison.
 pub(super) fn audio_packets(
     movie: &media::Mp4,
@@ -695,21 +714,7 @@ fn copied_audio_matches_a_separate_remux_including_preroll_and_edits() {
                 assert_eq!(kept.id, track.id);
                 assert_eq!(kept.enabled, track.enabled);
                 assert_eq!(kept.timing.clock, track.timing.clock);
-                // Movies can use different timescales for the same exact edits.
-                assert_eq!(kept.timing.edits.len(), track.timing.edits.len());
-                for (a, b) in kept.timing.edits.iter().zip(&track.timing.edits) {
-                    assert_eq!(std::mem::discriminant(a), std::mem::discriminant(b));
-                    assert_eq!(a.start(), b.start());
-                    match (a.length(), b.length()) {
-                        (Some(a), Some(b)) => assert_eq!(
-                            u128::from(a.ticks) * u128::from(b.clock.ticks_per_second()),
-                            u128::from(b.ticks) * u128::from(a.clock.ticks_per_second()),
-                            "{name} track {i}, cut {cut}"
-                        ),
-                        (None, None) => {}
-                        _ => panic!("different lengths {a:?} {b:?}"),
-                    }
-                }
+                compare_edits(kept, track);
                 assert_eq!(
                     audio_packets(made, i + 1, &bytes),
                     audio_packets(sound, i, &expected)

@@ -8,20 +8,24 @@ use media_isobmff::Code;
 use media_picture::{Color, Edges, Frame, Layout, Picture, Range, Siting};
 
 use crate::clip::{Clip, atom};
-use crate::h264::audio_packets;
+use crate::h264::{audio_packets, compare_edits};
 use crate::movie::{Movie, Strip};
 
 const MP4: Container = Container::Mp4 { fragments: None };
 
 fn odd() -> Clip {
+    odd_with(Siting::TopLeft, 1)
+}
+
+fn odd_with(siting: Siting, transfer: u8) -> Clip {
     let mut format = media_picture::Format::new(35, 19, Layout::Yuv420, 8);
     format.color = Color {
         primaries: 1,
-        transfer: 1,
+        transfer,
         matrix: 1,
         range: Range::Full,
     };
-    format.siting = Siting::TopLeft;
+    format.siting = siting;
     let mut encoder = Encoder::lossless(format).unwrap();
     let mut track = Strip::video(1000, [40, 20, 60, 40])
         .with_size(35, 19)
@@ -147,7 +151,7 @@ fn webm_and_matroska_preserve_the_initial_wait_and_round_boundaries_once() {
         assert_eq!(frames.len(), 60);
         for (i, (_, pts, duration, key, bytes)) in (0_u64..).zip(frames) {
             let time = |n| (((n + 2) * 1001 + 15) / 30) * 1_000_000;
-            assert_eq!(pts.unwrap().unsigned_abs(), time(i));
+            assert_eq!(pts, Some(i64::try_from(time(i)).unwrap()));
             assert_eq!(duration, Some(time(i + 1) - time(i)));
             assert_eq!(key, i % 7 == 0);
             assert_eq!(bytes.starts_with(&setup[4..]), key);
@@ -198,6 +202,7 @@ fn copying_aac_and_opus_matches_an_audio_only_cut() {
             made.tracks[1].timing.clock,
             reference.tracks[0].timing.clock
         );
+        compare_edits(&made.tracks[1], &reference.tracks[0]);
         assert_eq!(
             audio_packets(made, 1, &bytes),
             audio_packets(reference, 0, &expected)
@@ -256,5 +261,61 @@ fn matroska_and_webm_keep_the_color_range_and_chroma_siting() {
         assert_eq!(color.range, media_matroska::ColorRange::Full);
         assert_eq!(color.across, media_matroska::Siting::First);
         assert_eq!(color.down, media_matroska::Siting::First);
+    }
+}
+
+#[test]
+fn unspecified_chroma_position_requires_a_transfer_function_in_the_file() {
+    let source = media::open(Clip::path("av1.webm")).unwrap();
+    let job = source
+        .range(..Duration::from_millis(120))
+        .av1()
+        .quantizer(0);
+    for to in [MP4, Container::WebM, Container::Matroska] {
+        let plan = job.plan_as(to).unwrap();
+        assert!(
+            plan.caveats()
+                .contains(&media::Caveat::VideoTransferAssumed { track: 0 })
+        );
+        assert!(
+            plan.to_string()
+                .contains("assuming BT.709 transfer for AV1")
+        );
+        let mut bytes = Vec::new();
+        plan.write(&mut bytes).unwrap();
+        let read = media::spool(&bytes[..]).unwrap();
+        match read.stored() {
+            Stored::Mp4(movie) => {
+                let entry = &movie.tracks[0].entries[0];
+                assert_eq!(&entry.get(Code(*b"colr")).unwrap()[6..8], &[0, 1]);
+            }
+            Stored::Matroska(movie) => {
+                let video = movie.tracks[0].video.as_ref().unwrap();
+                assert_eq!(video.color.as_ref().unwrap().transfer, 1);
+            }
+            _ => panic!(),
+        }
+    }
+}
+
+#[test]
+fn known_transfer_or_chroma_position_needs_no_assumption() {
+    for (siting, transfer) in [
+        (Siting::Unspecified, 13),
+        (Siting::TopLeft, Color::UNSPECIFIED),
+    ] {
+        let clip = odd_with(siting, transfer);
+        let source = media::spool(&clip.0[..]).unwrap();
+        let plan = source.av1().plan_as(MP4).unwrap();
+        assert!(
+            !plan
+                .caveats()
+                .contains(&media::Caveat::VideoTransferAssumed { track: 0 })
+        );
+        let Stored::Mp4(movie) = plan.result().stored() else {
+            panic!()
+        };
+        let entry = &movie.tracks[0].entries[0];
+        assert_eq!(entry.get(Code(*b"colr")).unwrap()[7], transfer);
     }
 }

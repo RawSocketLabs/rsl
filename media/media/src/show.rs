@@ -444,6 +444,10 @@ impl fmt::Display for Caveat {
                 f,
                 "track {track} was rounded from {y}-bit luma and {c}-bit chroma to 8 bits"
             ),
+            Self::VideoTransferAssumed { track } => write!(
+                f,
+                "track {track} has no transfer function or chroma position, assuming BT.709 transfer for AV1"
+            ),
             Self::Uncropped { track } => write!(
                 f,
                 "not cropped: track {track} has edges that are not to be shown, but not for a picture of this size"
