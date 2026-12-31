@@ -105,7 +105,7 @@ fn lossless_keyframes_keep_each_visible_sample() {
         (63, 130),
         (130, 63),
         (320, 181),
-        (4033, 5),
+        (4033, 65),
     ] {
         check(
             Format::new(width, height, Layout::Yuv420, 8),
@@ -212,5 +212,79 @@ fn width_limit_starts_a_second_independent_tile() {
             }
         }
         assert_eq!(frames, 1);
+    }
+}
+
+#[test]
+fn key_interval_and_requests_count_only_successful_pictures() {
+    let format = Format::new(97, 71, Layout::Yuv420, 8);
+    let hidden = Edges {
+        left: 2,
+        top: 2,
+        right: 5,
+        bottom: 1,
+    };
+    let input = picture(format, hidden, 4);
+    let wrong = picture(Format::new(97, 70, Layout::Yuv420, 8), hidden, 1);
+    for quantizer in [0, 66, 172] {
+        let mut encoder = Encoder::new(format, quantizer)
+            .expect("encoder")
+            .key_interval(3);
+        let mut sample = Vec::new();
+        let mut start = Vec::new();
+        let mut decoder = Decoder::new(64 << 20);
+        let kinds = [
+            FrameKind::Key,
+            FrameKind::Inter,
+            FrameKind::Inter,
+            FrameKind::Key,
+            FrameKind::Inter,
+            FrameKind::Key,
+            FrameKind::Inter,
+        ];
+        for (n, expected) in (0_i64..).zip(kinds) {
+            if n == 5 {
+                encoder.request_keyframe();
+            }
+            let previous = sample.clone();
+            assert_eq!(
+                encoder.encode(&wrong, &mut sample),
+                Err(EncodeError::Changed)
+            );
+            assert_eq!(sample, previous);
+            let kind = encoder.encode(&input, &mut sample).expect("encode");
+            assert_eq!(kind, expected);
+            if kind == FrameKind::Key {
+                decoder = Decoder::new(64 << 20);
+                if start.is_empty() {
+                    start.clone_from(&sample);
+                }
+                assert_eq!(sample, start);
+                assert!(sample.starts_with(&encoder.setup()[4..]));
+            } else {
+                assert_eq!(Units::new(&sample).count(), 1);
+                assert!(sample.len() < start.len());
+            }
+            for unit in Units::new(&sample) {
+                decoder.push(&unit.expect("unit"), Some(n)).expect("decode");
+            }
+            let shown = decoder.next_picture().expect("picture");
+            assert!(!shown.is_damaged);
+            assert_eq!(shown.time, Some(n));
+            assert!(decoder.next_picture().is_none());
+            if quantizer == 0 {
+                let (Picture::Eight(a), Picture::Eight(b)) = (&input, &shown.picture) else {
+                    unreachable!()
+                };
+                for p in 0..3 {
+                    assert!(a.plane(p).rows().eq(b.plane(p).rows()));
+                }
+            }
+        }
+        encoder = encoder.key_interval(0);
+        for _ in 0..2 {
+            assert_eq!(encoder.encode(&input, &mut sample), Ok(FrameKind::Key));
+            assert_eq!(sample, start);
+        }
     }
 }

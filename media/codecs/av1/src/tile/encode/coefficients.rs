@@ -17,8 +17,8 @@ impl Writer<'_> {
         plane: usize,
         size: TransformSize,
         values: &[i32],
-        above: Trace,
-        left: Trace,
+        (above, left): (Trace, Trace),
+        inter: bool,
     ) -> Result<Trace, TryReserveError> {
         let color = usize::from(plane != 0);
         let group = usize::from(size.shortest());
@@ -39,8 +39,12 @@ impl Writer<'_> {
         };
 
         if plane == 0 && group != 0 {
-            // The second entry of the reduced intra set is the two-dimensional DCT.
-            self.put(&mut cdfs.modes.transform_5[group][0], 1)?;
+            // Both reduced sets have the two-dimensional DCT in second place.
+            if inter {
+                self.put(&mut cdfs.modes.transform_2[group], 1)?;
+            } else {
+                self.put(&mut cdfs.modes.transform_5[group][0], 1)?;
+            }
         }
         let cdfs = &mut cdfs.coefficients;
 

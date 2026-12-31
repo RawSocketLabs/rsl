@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use media_picture::{Format, Range, Siting};
 
-use super::EncodeError;
+use super::{EncodeError, FrameKind};
 
 /// Maximum parameters (Annex A.3). An arbitrary lossless frame need not fit a
 /// particular delivery bitrate. No decoder buffer model is signalled.
@@ -98,13 +98,25 @@ pub(super) fn setup(format: Format) -> Result<Vec<u8>, EncodeError> {
 pub(super) fn frame(
     format: Format,
     quantizer: u8,
+    kind: FrameKind,
     setup: &[u8],
     tiles: &[Vec<u8>; 2],
     sample: &mut Vec<u8>,
 ) -> Result<(), EncodeError> {
     let mut out = Bits::default();
-    out.put(4, 1); // New, shown keyframe.
-    out.put(3, 0); // Adaptive CDFs, sequence dimensions, no render resize.
+    let inter = kind == FrameKind::Inter;
+    if inter {
+        out.put(4, 3); // New, shown inter frame.
+        out.put(3, 0); // No error resilience, adaptive CDFs, sequence dimensions.
+        out.put(3, 7); // Start with the default probabilities (PRIMARY_REF_NONE).
+        out.put(8, 1); // Replace slot zero.
+        out.put(21, 0); // All seven references name slot zero.
+        out.put(1, 0); // No render resize.
+        out.put(5, 0); // Quarter-pixel precision, regular filter, simple motion.
+    } else {
+        out.put(4, 1); // New, shown keyframe.
+        out.put(3, 0); // Adaptive CDFs, sequence dimensions, no render resize.
+    }
     out.put(1, 1); // Discard probabilities at frame end.
     out.put(1, 1); // Uniform tiling.
     let split = !tiles[1].is_empty();
@@ -130,13 +142,19 @@ pub(super) fn frame(
         out.put(4, 0); // No sharpness or loop filter deltas.
         out.put(1, 0); // Largest transform that fits the block.
     }
+    if inter {
+        out.put(1, 0); // One reference per block.
+    }
     out.put(1, 1); // Reduced transform set.
+    if inter {
+        out.put(7, 0); // Identity motion for every reference.
+    }
 
     // Each tile contains its own trailing bit. The uncompressed frame
     // header only has zero padding up to the next byte.
     let header = out.bytes();
     let mut len = header.len() + tiles[0].len() + tiles[1].len() + if split { 5 } else { 0 };
-    let sequence = &setup[4..];
+    let sequence = if inter { &[] } else { &setup[4..] };
     let size_bytes = len.bit_width().div_ceil(7) as usize;
     let total = sequence.len() + 1 + size_bytes + len;
     sample.try_reserve(total.saturating_sub(sample.len()))?;

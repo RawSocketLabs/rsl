@@ -19,10 +19,23 @@ use range::Writer;
 /// A 64×64 superblock has eight 8×8 blocks along each edge.
 const SIDE: usize = 8;
 
+/// What the next block needs from one of its neighbors.
+#[derive(Clone, Copy, Default)]
+struct Edge {
+    /// Whether the entire residual was skipped.
+    empty: bool,
+
+    /// Two luma traces, then one for each chroma plane.
+    traces: [Trace; 4],
+}
+
 /// State in raster order between superblocks and partition order within each one.
 struct Tile<'a> {
     /// One plane of luma and two subsampled chroma planes.
     planes: [Plane<'a, u8>; 3],
+
+    /// The previous decoded picture for inter prediction.
+    reference: Option<&'a Frame<u8>>,
 
     /// Prediction edges as the decoder sees them after quantization.
     reconstructed: Option<&'a mut Frame<u8>>,
@@ -37,10 +50,10 @@ struct Tile<'a> {
     rows: usize,
 
     /// Traces along the top edge, two luma and two chroma per block column.
-    above: Vec<Trace>,
+    above: Vec<Edge>,
 
     /// Traces to the left within this superblock row.
-    left: [Trace; 4 * SIDE],
+    left: [Edge; SIDE],
 
     /// Probabilities adapt within this tile only.
     cdfs: Cdfs,
@@ -50,30 +63,32 @@ struct Tile<'a> {
 }
 
 /// Every superblock splits to 8×8. The lossless path reads neighbors directly from the source.
-pub(crate) fn keyframe(
+pub(crate) fn picture(
     frame: &Frame<u8>,
     quantizer: u8,
+    reference: Option<&Frame<u8>>,
     reconstructed: Option<&mut Frame<u8>>,
     columns: Range<usize>,
     bytes: &mut Vec<u8>,
 ) -> Result<(), TryReserveError> {
     let rows = (frame.format().height as usize).div_ceil(8);
     let mut above = Vec::new();
-    above.try_reserve_exact(4 * columns.end)?;
-    above.resize(4 * columns.end, Trace::default());
+    above.try_reserve_exact(columns.end)?;
+    above.resize(columns.end, Edge::default());
     let mut tile = Tile {
         planes: array::from_fn(|index| frame.plane(index)),
         columns: columns.clone(),
         rows,
         above,
-        left: [Trace::default(); 4 * SIDE],
+        left: [Edge::default(); SIDE],
+        reference,
         cdfs: Cdfs::new(quantizer),
         reconstructed,
         quantizer,
         writer: Writer::new(bytes),
     };
     for y in (0..rows).step_by(SIDE) {
-        tile.left.fill(Trace::default());
+        tile.left.fill(Edge::default());
         for x in columns.clone().step_by(SIDE) {
             tile.square(x, y, SIDE)?;
         }
@@ -116,61 +131,87 @@ impl Tile<'_> {
         Ok(())
     }
 
-    /// DC prediction, followed by one transform per plane, or four for lossless luma.
+    /// Prepare all three planes before writing the skip bit. An inter
+    /// block with no residual needs neither transforms nor their traces.
     fn block(&mut self, x: usize, y: usize) -> Result<(), TryReserveError> {
-        let modes = &mut self.cdfs.modes;
-        self.writer.put(&mut modes.is_empty[0], 0)?;
-        self.writer.put(&mut modes.key_mode[0][0], 0)?;
-        self.writer.put(&mut modes.chroma_mode_or_luma[0], 0)?;
+        let inter = self.reference.is_some();
+        let mut values = [[0; 64]; 3];
         for (plane, &source) in self.planes.iter().enumerate() {
-            let offset = [0, 2, 3][plane];
+            let reference = self.reference.map(|frame| frame.plane(plane));
             if let Some(reconstructed) = self.reconstructed.as_deref_mut() {
                 let output = reconstructed.stored_mut(plane);
-                let (size, values) = cosine::encode(
+                values[plane] = cosine::encode(
                     source,
                     output,
+                    reference,
                     plane,
-                    x,
-                    y,
+                    (x, y),
                     x != self.columns.start,
                     self.quantizer,
                 );
-                let above = &mut self.above[4 * x + offset];
-                let left = &mut self.left[4 * (y % SIDE) + offset];
-                let count = if plane == 0 { 64 } else { 16 };
-                let trace = self.writer.coefficients(
-                    &mut self.cdfs,
-                    plane,
-                    size,
-                    &values[..count],
-                    *above,
-                    *left,
-                )?;
-                *above = trace;
-                *left = trace;
-                continue;
+            } else {
+                let count = if plane == 0 { 2 } else { 1 };
+                for row in 0..count {
+                    for column in 0..count {
+                        let left = 4 * (x * count + column);
+                        let top = 4 * (y * count + row);
+                        let at = 16 * (row * count + column);
+                        values[plane][at..at + 16].copy_from_slice(&transform(
+                            source,
+                            reference,
+                            left,
+                            top,
+                            x != self.columns.start || column != 0,
+                        ));
+                    }
+                }
             }
-            let count = if plane == 0 { 2 } else { 1 };
+        }
+        let empty = inter && values.iter().flatten().all(|&value| value == 0);
+        let above = &mut self.above[x];
+        let left = &mut self.left[y % SIDE];
+        let context = usize::from(above.empty) + usize::from(left.empty);
+        self.writer
+            .put(&mut self.cdfs.modes.is_empty[context], usize::from(empty))?;
+        if inter {
+            self.writer
+                .previous(&mut self.cdfs, x - self.columns.start, y)?;
+        } else {
+            self.writer.put(&mut self.cdfs.modes.key_mode[0][0], 0)?;
+            self.writer
+                .put(&mut self.cdfs.modes.chroma_mode_or_luma[0], 0)?;
+        }
+        above.empty = empty;
+        left.empty = empty;
+        if empty {
+            above.traces.fill(Trace::default());
+            left.traces.fill(Trace::default());
+            return Ok(());
+        }
+        for (plane, values) in values.iter().enumerate() {
+            let offset = [0, 2, 3][plane];
+            let split = plane == 0 && self.quantizer == 0;
+            let count = if split { 2 } else { 1 };
+            let (size, area) = if plane == 0 && !split {
+                (TransformSize::T8x8, 64)
+            } else {
+                (TransformSize::T4x4, 16)
+            };
             for row in 0..count {
                 for column in 0..count {
-                    let values = transform(
-                        source,
-                        4 * (x * count + column),
-                        4 * (y * count + row),
-                        x != self.columns.start || column != 0,
-                    );
-                    let above = &mut self.above[4 * x + offset + column];
-                    let left = &mut self.left[4 * (y % SIDE) + offset + row];
+                    let at = area * (row * count + column);
+                    let top = &mut above.traces[offset + column];
+                    let west = &mut left.traces[offset + row];
                     let trace = self.writer.coefficients(
                         &mut self.cdfs,
                         plane,
-                        TransformSize::T4x4,
-                        &values,
-                        *above,
-                        *left,
+                        size,
+                        &values[at..at + area],
+                        (*top, *west),
+                        inter,
                     )?;
-                    *above = trace;
-                    *left = trace;
+                    *top = trace;
+                    *west = trace;
                 }
             }
         }
@@ -178,28 +219,67 @@ impl Tile<'_> {
     }
 }
 
+impl Writer<'_> {
+    /// All neighboring blocks also use a single LAST reference with
+    /// identity global motion. At most two sides supply close matches.
+    fn previous(&mut self, cdfs: &mut Cdfs, x: usize, y: usize) -> Result<(), TryReserveError> {
+        let modes = &mut cdfs.inter;
+        self.put(&mut modes.is_inter[0], 1)?;
+        let neighbors = usize::from(x > 0) + usize::from(y > 0);
+        let context = if neighbors == 0 { 1 } else { 2 };
+        for step in [0, 2, 3] {
+            self.put(&mut modes.single[context][step], 0)?;
+        }
+        self.put(&mut modes.not_new[[0, 3, 5][neighbors]], 1)?;
+        self.put(&mut modes.not_global[0], 0)
+    }
+}
+
 /// Lossless neighbors are exactly the input samples. Extend the last
 /// visible row and column through the padded part of the frame.
-fn transform(source: Plane<'_, u8>, x: usize, y: usize, has_left: bool) -> [i32; 16] {
+fn transform(
+    source: Plane<'_, u8>,
+    reference: Option<Plane<'_, u8>>,
+    x: usize,
+    y: usize,
+    has_left: bool,
+) -> [i32; 16] {
     let sample = |x: usize, y: usize| padded(source, x, y);
-    let (mut sum, mut count) = (0, 0);
+    let prediction = if reference.is_none() {
+        dc(x, y, has_left, 4, sample)
+    } else {
+        0
+    };
+    let residual = |i, j| {
+        let expected = reference.map_or(prediction, |plane| padded(plane, x + i, y + j));
+        sample(x + i, y + j) - expected
+    };
+    let columns: [[i32; 4]; 4] = array::from_fn(|i| forward(array::from_fn(|j| residual(i, j))));
+    let rows: [[i32; 4]; 4] = array::from_fn(|j| forward(columns.map(|column| column[j])));
+    array::from_fn(|i| rows[i / 4][i % 4])
+}
+
+/// Intra DC prediction from all available samples on the two edges.
+fn dc(x: usize, y: usize, has_left: bool, width: u8, sample: impl Fn(usize, usize) -> i32) -> i32 {
+    let mut sum = 0;
+    let mut count = 0;
     if y > 0 {
-        sum += (0..4).map(|i| sample(x + i, y - 1)).sum::<i32>();
-        count += 4;
+        sum += (0..usize::from(width))
+            .map(|i| sample(x + i, y - 1))
+            .sum::<i32>();
+        count += i32::from(width);
     }
     if has_left {
-        sum += (0..4).map(|i| sample(x - 1, y + i)).sum::<i32>();
-        count += 4;
+        sum += (0..usize::from(width))
+            .map(|i| sample(x - 1, y + i))
+            .sum::<i32>();
+        count += i32::from(width);
     }
-    let prediction = if count == 0 {
+    if count == 0 {
         128
     } else {
         (sum + count / 2) / count
-    };
-    let columns: [[i32; 4]; 4] =
-        array::from_fn(|i| forward(array::from_fn(|j| sample(x + i, y + j) - prediction)));
-    let rows: [[i32; 4]; 4] = array::from_fn(|j| forward(columns.map(|column| column[j])));
-    array::from_fn(|i| rows[i / 4][i % 4])
+    }
 }
 
 fn padded(source: Plane<'_, u8>, x: usize, y: usize) -> i32 {

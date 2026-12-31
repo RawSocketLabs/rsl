@@ -51,6 +51,7 @@ impl From<TryReserveError> for EncodeError {
 }
 
 /// Encodes one progressive picture per sample. The container supplies the timestamps.
+/// Pictures are independent unless [`Self::key_interval`] enables prediction from the last picture.
 ///
 /// ```
 /// use media_av1::{Encoder, FrameKind, Setup};
@@ -79,6 +80,15 @@ pub struct Encoder {
 
     /// Only quantized pictures need an independent copy of the prediction edges.
     reconstructed: Option<Frame<u8>>,
+
+    /// Distance in pictures between random access points.
+    interval: u32,
+
+    /// Offset of the next picture in the group. Zero starts a new group.
+    number: u32,
+
+    /// Last picture as seen by the decoder, when predicting between pictures.
+    reference: Option<Frame<u8>>,
 
     /// One or two compressed tiles, reused between pictures.
     tiles: [Vec<u8>; 2],
@@ -143,20 +153,37 @@ impl Encoder {
         let reconstructed = if quantizer == 0 {
             None
         } else {
-            let hidden = Edges {
-                right: format.width.next_multiple_of(8) - format.width,
-                bottom: format.height.next_multiple_of(8) - format.height,
-                ..Edges::default()
-            };
-            Some(Frame::new(format, hidden, u64::MAX).map_err(|_| EncodeError::Memory)?)
+            Some(buffer(format)?)
         };
         Ok(Self {
             format,
             setup,
             quantizer,
             reconstructed,
+            interval: 1,
+            number: 0,
+            reference: None,
             tiles: [Vec::new(), Vec::new()],
         })
+    }
+
+    /// Start a new group every `pictures` pictures, beginning with the
+    /// next successful encode. Zero and one give independent keyframes.
+    /// Higher values enable prediction from the previous picture and
+    /// require storage for one additional frame.
+    #[must_use]
+    pub fn key_interval(mut self, pictures: u32) -> Self {
+        self.interval = pictures.max(1);
+        self.request_keyframe();
+        if self.interval == 1 {
+            self.reference = None;
+        }
+        self
+    }
+
+    /// Start a new group with the next successfully encoded picture.
+    pub fn request_keyframe(&mut self) {
+        self.number = 0;
     }
 
     /// AV1 configuration for an MP4 `av1C` box or Matroska `CodecPrivate`.
@@ -165,13 +192,17 @@ impl Encoder {
         &self.setup
     }
 
-    /// Replace `sample` with the low-overhead sequence and frame OBUs,
-    /// without a temporal delimiter. Only the visible samples of a
+    /// Replace `sample` with a frame OBU, preceded by the sequence header
+    /// for [`FrameKind::Key`]. A [`FrameKind::Inter`] picture refers only to
+    /// its predecessor. No sample contains a temporal delimiter.
+    ///
+    /// Only the visible samples of a
     /// [`Picture::Eight`] are read. A 16-bit buffer is rejected even when
     /// its format declares just eight significant bits.
     ///
     /// # Errors
-    /// A format change or an allocation failure leaves `sample` untouched.
+    /// A format change or an allocation failure leaves `sample`, the last
+    /// reference and the pending picture's position in the group unchanged.
     pub fn encode(
         &mut self,
         picture: &Picture,
@@ -183,12 +214,26 @@ impl Encoder {
         if frame.format() != &self.format {
             return Err(EncodeError::Changed);
         }
+        if self.interval > 1 && self.reference.is_none() {
+            self.reference = Some(buffer(self.format)?);
+        }
+        let previous = if self.number == 0 {
+            None
+        } else {
+            self.reference.as_ref()
+        };
+        let kind = if previous.is_some() {
+            FrameKind::Inter
+        } else {
+            FrameKind::Key
+        };
         let columns = self.format.width.div_ceil(8) as usize;
         let step = tile_width(self.format);
         for (start, bytes) in (0..columns).step_by(step).zip(&mut self.tiles) {
-            tile::encode::keyframe(
+            tile::encode::picture(
                 frame,
                 self.quantizer,
+                previous,
                 self.reconstructed.as_mut(),
                 start..(start + step).min(columns),
                 bytes,
@@ -197,12 +242,42 @@ impl Encoder {
         header::frame(
             self.format,
             self.quantizer,
+            kind,
             &self.setup,
             &self.tiles,
             sample,
         )?;
-        Ok(FrameKind::Key)
+
+        // Only advance after the sample has been written. The decoder
+        // extends the visible reference border when reading outside it.
+        if let Some(reference) = &mut self.reference {
+            if let Some(reconstructed) = &mut self.reconstructed {
+                core::mem::swap(reference, reconstructed);
+            } else {
+                for p in 0..3 {
+                    let mut output = reference.stored_mut(p);
+                    for (to, from) in output.rows_mut().zip(frame.plane(p).rows()) {
+                        to[..from.len()].copy_from_slice(from);
+                    }
+                }
+            }
+        }
+        self.number += 1;
+        if self.number == self.interval {
+            self.number = 0;
+        }
+        Ok(kind)
     }
+}
+
+/// Room for a whole number of 8×8 blocks after the format checks above.
+fn buffer(format: Format) -> Result<Frame<u8>, EncodeError> {
+    let hidden = Edges {
+        right: format.width.next_multiple_of(8) - format.width,
+        bottom: format.height.next_multiple_of(8) - format.height,
+        ..Edges::default()
+    };
+    Frame::new(format, hidden, u64::MAX).map_err(|_| EncodeError::Memory)
 }
 
 #[cfg(test)]
@@ -284,6 +359,49 @@ mod tests {
                     .expect("blank frame");
                 encoder.encode(&input, &mut next).expect("second frame");
                 assert_eq!(sample, next);
+            }
+        }
+    }
+
+    #[test]
+    fn inter_references_match_every_decoded_sample() {
+        for (width, height) in [(1, 13), (13, 1), (65, 67), (97, 80), (4033, 3)] {
+            let mut frame = source(width, height);
+            let mut sample = Vec::new();
+            for q in [0, 1, 85, 255] {
+                let mut encoder = Encoder::new(*frame.format(), q)
+                    .expect("encoder")
+                    .key_interval(u32::MAX);
+                let mut decoder = Decoder::new(64 << 20);
+                for n in 0_u8..6 {
+                    for p in 0..3 {
+                        for row in frame.stored_mut(p).rows_mut().skip(3) {
+                            for value in row.iter_mut().skip(5).step_by(3) {
+                                *value = value.wrapping_add(n * 11);
+                            }
+                        }
+                    }
+                    let input = Picture::from(frame.clone());
+                    encoder.encode(&input, &mut sample).expect("encode");
+                    for unit in Units::new(&sample) {
+                        decoder.push(&unit.expect("unit"), None).expect("decode");
+                    }
+                    let shown = decoder.next_picture().expect("picture");
+                    assert!(!shown.is_damaged);
+                    let Picture::Eight(pixels) = shown.picture else {
+                        panic!("eight bits")
+                    };
+                    let reference = encoder.reference.as_ref().expect("reference");
+                    for p in 0..3 {
+                        assert!(
+                            pixels.plane(p).rows().eq(reference.plane(p).rows()),
+                            "{width}×{height}, q={q}, picture {n}, plane {p}"
+                        );
+                        if q == 0 {
+                            assert!(pixels.plane(p).rows().eq(frame.plane(p).rows()));
+                        }
+                    }
+                }
             }
         }
     }

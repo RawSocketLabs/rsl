@@ -4,7 +4,7 @@ use core::array;
 
 use media_picture::{Plane, PlaneMut};
 
-use super::padded;
+use super::{dc, padded};
 use crate::tile::canvas::Area;
 use crate::tile::inverse::{COSINES, Inverse};
 use crate::tile::size::TransformSize;
@@ -15,12 +15,12 @@ use crate::tile::transform::TransformKind;
 pub(super) fn encode(
     source: Plane<'_, u8>,
     output: PlaneMut<'_, u8>,
+    reference: Option<Plane<'_, u8>>,
     plane: usize,
-    x: usize,
-    y: usize,
+    (x, y): (usize, usize),
     has_left: bool,
     quantizer: u8,
-) -> (TransformSize, [i32; 64]) {
+) -> [i32; 64] {
     let (size, width) = if plane == 0 {
         (TransformSize::T8x8, 8)
     } else {
@@ -30,37 +30,13 @@ pub(super) fn encode(
     let stride = output.stride();
     let samples = output.into_samples();
     let start = y * stride + x;
-    let mut sum = 0;
-    let mut count = 0;
-    if y > 0 {
-        let top = start - stride;
-        sum += samples[top..top + width]
-            .iter()
-            .copied()
-            .map(i32::from)
-            .sum::<i32>();
-        count += width;
-    }
-    if has_left {
-        sum += (0..width)
-            .map(|i| i32::from(samples[start - 1 + i * stride]))
-            .sum::<i32>();
-        count += width;
-    }
-    let prediction = if count == 0 {
-        128
+    let mean = if reference.is_none() {
+        dc(x, y, has_left, width.to_le_bytes()[0], |i, j| {
+            i32::from(samples[j * stride + i])
+        })
     } else {
-        let count = i32::from(count.to_le_bytes()[0]);
-        (sum + count / 2) / count
+        0
     };
-    let residual = |i, j| padded(source, x + i, y + j) - prediction;
-    let mut values = [0; 64];
-    if width == 8 {
-        forward::<8>(residual, &mut values);
-    } else {
-        forward::<4>(residual, &mut values);
-    }
-
     let mut area = Area {
         samples: &mut samples[start..],
         stride,
@@ -68,8 +44,21 @@ pub(super) fn encode(
         height: width,
         bits: 8,
     };
-    for row in area.rows() {
-        row.fill(prediction.to_le_bytes()[0]);
+    for (j, row) in area.rows().enumerate() {
+        if let Some(reference) = reference {
+            for (i, sample) in row.iter_mut().enumerate() {
+                *sample = padded(reference, x + i, y + j).to_le_bytes()[0];
+            }
+        } else {
+            row.fill(mean.to_le_bytes()[0]);
+        }
+    }
+    let residual = |i, j| padded(source, x + i, y + j) - i32::from(area.samples[j * stride + i]);
+    let mut values = [0; 64];
+    if width == 8 {
+        forward::<8>(residual, &mut values);
+    } else {
+        forward::<4>(residual, &mut values);
     }
     let index = usize::from(quantizer);
     let dc = i32::from(DC_STEPS[0][index]);
@@ -94,7 +83,7 @@ pub(super) fn encode(
         }
         .add_to(&mut area);
     }
-    (size, values)
+    values
 }
 
 /// Cosine basis with 12 fractional bits. The constant row is scaled by
