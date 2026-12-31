@@ -149,15 +149,28 @@ fn tile_boundaries_reset_but_wavefront_rows_synchronize_after_two_trees() {
     flat(wide.next_picture().unwrap(), 32, 32, 8, 4);
 }
 
+/// One flat intra picture with explicit POC and empty reference set.
+fn intra(number: u8, poc: u32) -> Vec<u8> {
+    let first = if number >= 16 { "1 0" } else { "1" };
+    let header = Put::default()
+        .bits(first)
+        .ue(0)
+        .ue(2)
+        .u(8, poc)
+        .bits("0")
+        .ue(0)
+        .ue(0)
+        .se(0);
+    let mut data = unit(header, FLAT);
+    data[0] = number << 1;
+    data
+}
+
 #[test]
 fn rasl_output_depends_on_the_associated_irap_and_sequence_boundary() {
-    let cra = [0x2a, 1, 0xac, 5, 0xe0, 6, 0x77];
-    let rasl = [0x10, 1, 0xd8, 3, 0xc0, 6, 0x77];
-    let mut decodable = rasl;
-    decodable[0] = 12; // RADL_N
     let mut decoder = Decoder::new(simple(16, 16, 8), 4096);
-    for (i, bytes) in [cra, rasl, decodable].iter().enumerate() {
-        push(&mut decoder, bytes, i64::try_from(i).unwrap()).unwrap();
+    for (number, poc) in [(21, 3), (8, 1), (6, 2)] {
+        push(&mut decoder, &intra(number, poc), i64::from(poc)).unwrap();
         push(&mut decoder, &[70, 1, 0x10], -1).unwrap();
     }
     decoder.finish().unwrap();
@@ -165,21 +178,57 @@ fn rasl_output_depends_on_the_associated_irap_and_sequence_boundary() {
         .map(|s| s.time.unwrap())
         .collect();
     times.sort_unstable();
-    assert_eq!(times, [0, 2]);
+    assert_eq!(times, [2, 3]);
 
-    // A later CRA in the same sequence does not suppress leading output.
-    push(&mut decoder, &unit(idr(), FLAT), 3).unwrap();
-    push(&mut decoder, &cra, 4).unwrap();
-    push(&mut decoder, &rasl, 5).unwrap();
+    // An enhancement-layer EOS must not reset base-layer random access.
+    push(&mut decoder, &unit(idr(), FLAT), 0).unwrap();
+    push(&mut decoder, &[72, 9], -1).unwrap();
+    push(&mut decoder, &intra(21, 3), 3).unwrap();
+    push(&mut decoder, &intra(8, 1), 1).unwrap();
     push(&mut decoder, &[72, 1], -1).unwrap();
-    push(&mut decoder, &cra, 6).unwrap();
-    push(&mut decoder, &rasl, 7).unwrap();
+    push(&mut decoder, &intra(21, 5), 5).unwrap();
+    push(&mut decoder, &intra(8, 4), 4).unwrap();
     decoder.finish().unwrap();
     let mut times: Vec<_> = core::iter::from_fn(|| decoder.next_picture())
         .map(|s| s.time.unwrap())
         .collect();
     times.sort_unstable();
-    assert_eq!(times, [3, 4, 5, 6]);
+    assert_eq!(times, [0, 1, 3, 5]);
+}
+
+#[test]
+fn only_an_associated_random_access_picture_permits_leading_pictures() {
+    for kind in 16..=21 {
+        for leading in 6..=9 {
+            let mut decoder = Decoder::new(simple(16, 16, 8), 4096);
+            let idr_kind = matches!(kind, 19 | 20);
+            let start = if idr_kind {
+                let mut data = unit(idr(), FLAT);
+                data[0] = kind << 1;
+                data
+            } else {
+                intra(kind, 3)
+            };
+            push(&mut decoder, &start, 1).unwrap();
+            let before = if idr_kind { 255 } else { 2 };
+            let result = push(&mut decoder, &intra(leading, before), 0);
+            if matches!(kind, 16 | 21) || (matches!(kind, 17 | 19) && leading <= 7) {
+                result.unwrap();
+            } else {
+                assert_eq!(result, Err(Error::Value("unexpected leading picture")));
+            }
+        }
+    }
+    let mut decoder = Decoder::new(simple(16, 16, 8), 4096);
+    let mut invalid = intra(21, 3);
+    let n = invalid.len();
+    invalid[n - 2..].fill(0xff);
+    assert!(push(&mut decoder, &invalid, 3).is_err());
+    assert!(push(&mut decoder, &intra(8, 1), 1).is_err());
+    assert!(decoder.next_picture().is_none());
+    push(&mut decoder, &intra(21, 3), 3).unwrap();
+    push(&mut decoder, &intra(1, 4), 4).unwrap();
+    assert!(push(&mut decoder, &intra(6, 2), 2).is_err());
 }
 
 #[test]

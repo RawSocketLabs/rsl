@@ -1,5 +1,6 @@
 //! HEVC decoding, starting with the entropy-coded data of each subset.
 
+mod access;
 mod arithmetic;
 mod contexts;
 mod deblock;
@@ -12,6 +13,7 @@ mod sao;
 mod segments;
 mod tree;
 
+use access::Access;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use arithmetic::Arithmetic;
@@ -37,9 +39,8 @@ pub struct Decoder {
     /// Bytes in pictures that have not been taken yet.
     queued: u64,
 
-    /// Leading-picture rule of the associated IRAP (8.1.3). Absent at
-    /// the start of a sequence, including after an end-of-sequence unit.
-    no_rasl: Option<bool>,
+    /// Leading-picture rule of the associated random access point.
+    access: Access,
 
     /// The picture that the next segment can continue.
     current: Option<Current>,
@@ -78,7 +79,7 @@ impl Decoder {
             sets,
             most,
             queued: 0,
-            no_rasl: None,
+            access: Access::Start,
             current: None,
             ready: VecDeque::new(),
         }
@@ -89,21 +90,24 @@ impl Decoder {
     /// # Errors
     ///
     /// Invalid syntax, unsupported tools and insufficient storage return
-    /// an error. A failed slice discards the partial picture. An independent
-    /// picture can follow without inheriting stale entropy state.
+    /// an error. A failed slice discards the partial picture. Resume at
+    /// a random access picture to establish a new sequence.
     pub fn push(&mut self, unit: &Unit<'_>, time: Option<i64>) -> Result<(), Error> {
         match unit.kind {
-            Kind::Slice(_) => self.slice(unit, time),
-            Kind::VideoSet | Kind::SequenceSet | Kind::PictureSet => {
-                let partial = self.current.take().is_some();
-                self.sets.add(unit)?;
-                if partial {
-                    return Err(Error::Short);
+            Kind::Slice(number) => {
+                let result = self.slice(number, unit, time);
+                if result.is_err() {
+                    self.access = Access::Start;
                 }
-                Ok(())
+                result
+            }
+            Kind::VideoSet | Kind::SequenceSet | Kind::PictureSet => {
+                let boundary = self.boundary();
+                self.sets.add(unit)?;
+                boundary
             }
             Kind::Delimiter | Kind::PrefixSei => self.boundary(),
-            Kind::EndOfSequence | Kind::EndOfStream => self.finish(),
+            Kind::EndOfSequence | Kind::EndOfStream if unit.layer == 0 => self.finish(),
             _ => Ok(()),
         }
     }
@@ -114,12 +118,13 @@ impl Decoder {
     ///
     /// Reports and discards an incomplete picture.
     pub fn finish(&mut self) -> Result<(), Error> {
-        self.no_rasl = None;
+        self.access = Access::Start;
         self.boundary()
     }
 
     fn boundary(&mut self) -> Result<(), Error> {
         if self.current.take().is_some() {
+            self.access = Access::Start;
             Err(Error::Short)
         } else {
             Ok(())
@@ -134,7 +139,7 @@ impl Decoder {
         Some(shown)
     }
 
-    fn slice(&mut self, unit: &Unit<'_>, time: Option<i64>) -> Result<(), Error> {
+    fn slice(&mut self, number: u8, unit: &Unit<'_>, time: Option<i64>) -> Result<(), Error> {
         let previous = self.current.take();
         let used = match &previous {
             Some(Current::Eight(p)) => p.bytes,
@@ -167,13 +172,9 @@ impl Decoder {
             self.current = Some(current);
             return Ok(());
         }
-        match unit.kind {
-            Kind::Slice(16..=20) => self.no_rasl = Some(true),
-            Kind::Slice(21) => self.no_rasl = Some(self.no_rasl.is_none()),
-            Kind::Slice(8 | 9) if self.no_rasl == Some(true) => return Ok(()),
-            _ => {
-                self.no_rasl.get_or_insert(false);
-            }
+        self.access = self.access.after(number)?;
+        if matches!(number, 8 | 9) && self.access == Access::Suppress {
+            return Ok(());
         }
         let shown = match current {
             Current::Eight(p) => Self::output(p),
