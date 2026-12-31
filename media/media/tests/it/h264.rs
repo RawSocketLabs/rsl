@@ -917,8 +917,13 @@ fn delayed_sound_keeps_only_a_short_complete_tail() {
     let source = media::open(Clip::path("voices.mkv")).unwrap();
     // Track 2 starts at 250 ms and each packet lasts 64 ms. The first
     // cut needs two extra packets. The second would hide over 250 ms.
-    for (from, until, count, warn) in [(107, 791, 11, false), (0, 620, 6, true), (0, 791, 9, true)]
-    {
+    for (from, until, count, warn) in [
+        (107, 791, 11, false),
+        (0, 620, 6, true),
+        (0, 791, 9, true),
+        (107, 826, 9, false),
+        (187, 826, 10, false),
+    ] {
         let cut = source.range(Duration::from_millis(from)..Duration::from_millis(until));
         let plan = cut.h264().copy_audio().plan_as(MP4).unwrap();
         let Stored::Mp4(movie) = plan.result().stored() else {
@@ -930,9 +935,9 @@ fn delayed_sound_keeps_only_a_short_complete_tail() {
                 .contains(&media::Caveat::AudioEnd { track: 2 }),
             warn
         );
-        let hidden = plan.hidden().iter().find(|h| h.track == 2).unwrap();
+        let hidden = plan.hidden().iter().find(|h| h.track == 2);
         assert_eq!(
-            hidden.after,
+            hidden.map_or(Duration::ZERO, |h| h.after),
             Duration::from_millis(250 + count as u64 * 64 - until)
         );
     }
@@ -994,4 +999,48 @@ fn unknown_audio_is_reported_before_interpreting_its_setup() {
         matches!(source.h264().copy_audio().plan_as(MP4).unwrap_err().kind,
         ErrorKind::Refused { track: Some(1), reason: Refusal::Codec(name), .. } if name == "A_???")
     );
+}
+
+#[test]
+fn open_ended_delayed_aac_warns_when_the_source_lacks_trailing_packets() {
+    let source = media::open(Clip::path("talk.frag.mp4")).unwrap();
+    for from in [Duration::from_millis(22), Duration::from_millis(40)] {
+        let cut = source.range(from..);
+        let encoded = cut.h264().copy_audio().plan_as(MP4).unwrap();
+        let copied = source.range(from..).plan_as(MP4).unwrap();
+        for plan in [encoded, copied] {
+            assert!(
+                plan.caveats()
+                    .contains(&media::Caveat::AudioEnd { track: 1 })
+            );
+        }
+    }
+}
+
+#[test]
+fn no_extra_pcm_is_hidden_even_with_multiple_sample_descriptions() {
+    let audio = Strip::pcm(1920)
+        .followed_by(Strip::pcm(3840))
+        .with_edits(&[[20, u32::MAX, 0x1_0000], [120, 0, 0x1_0000]]);
+    let clip = Movie::new(1000, [variable(), audio]).clip();
+    let source = media::spool(&clip.0[..]).unwrap();
+    assert_eq!(source.tracks()[1].setups.len(), 2);
+    let until = Duration::from_millis(100);
+    let encoded = source
+        .range(..until)
+        .h264()
+        .copy_audio()
+        .plan_as(MP4)
+        .unwrap();
+    let copied = source.range(..until).plan_as(MP4).unwrap();
+    for plan in [encoded, copied] {
+        let Stored::Mp4(output) = plan.result().stored() else {
+            panic!()
+        };
+        let bytes: u64 = output.samples[1]
+            .packets()
+            .map(|p| p.payload.stored_len())
+            .sum();
+        assert_eq!(bytes, 3840 * 4);
+    }
 }

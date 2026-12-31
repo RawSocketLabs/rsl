@@ -286,18 +286,19 @@ impl<'a> Take<'a> {
     /// even when that edit follows an empty one. Keep only enough hidden
     /// packets to cover the difference. Never copy a long private tail.
     pub(super) fn cover_delay(&mut self, caveats: &mut Vec<Caveat>) {
-        let [
-            Edit::Empty(wait),
-            Edit::Play {
-                start,
-                length: Some(length),
-            },
-        ] = self.edits[..]
-        else {
+        let [Edit::Empty(wait), Edit::Play { start, length }] = self.edits[..] else {
             return;
         };
+        // With uncompressed audio a reader may regroup samples into its
+        // own packets and play part of any extra data. This also applies
+        // to tracks with several descriptions that Frame::of cannot trim.
         if self.lane.described.kind != Kind::Audio
-            || matches!(self.fitting, Fitting::Trimmed { .. })
+            || self
+                .lane
+                .described
+                .setups
+                .iter()
+                .any(|s| matches!(s.codec, Codec::Pcm | Codec::MuLaw | Codec::ALaw))
         {
             return;
         }
@@ -312,34 +313,48 @@ impl<'a> Take<'a> {
 
     /// Extend only when the whole difference fits within a quarter second
     /// after the cut. Keep neither a partial extension nor a gap.
-    fn covering_end(&self, wait: Span, start: i64, length: Span) -> Option<usize> {
+    fn covering_end(&self, wait: Span, start: i64, length: Option<Span>) -> Option<usize> {
         let clock = self.lane.clock();
-        let duration = Exact::of_span(wait)?.plus(Exact::of_span(length)?)?;
         let first = self.packets().next()?.pts?;
-        let needed = first.checked_add(duration.ticks_of(clock)?)?;
-        let mut end = Lane::end_of(self.packets());
-        let mut place = self.range.end;
-        if end < needed {
-            let until = start.checked_add(Exact::of_span(length)?.ticks_of(clock)?)?;
-            let limit = until.saturating_add(i64::from(clock.ticks_per_second() / 4));
-            if needed > limit {
+        let last = self.packets().last()?;
+        let mut end = last.pts?.checked_add_unsigned(last.duration?)?;
+        let length = match length {
+            Some(span) => Exact::of_span(span)?,
+            None => Exact::new(end.checked_sub(start)?, clock)?,
+        };
+        let needed = first.checked_add(Exact::of_span(wait)?.plus(length)?.ticks_of(clock)?)?;
+        if end >= needed {
+            return Some(self.range.end);
+        }
+        let until = start.checked_add(length.ticks_of(clock)?)?;
+
+        // On a packet boundary FFmpeg only shortens the last packet
+        // if the unedited end falls strictly inside it. A later packet
+        // that already plays in full needs no extra hidden sound. The
+        // source's last packet may itself be shortened, e.g. AAC padding.
+        if end == until
+            && self.range.end < self.lane.available
+            && needed.abs_diff(end) >= last.duration?
+        {
+            return Some(self.range.end);
+        }
+        let limit = until.saturating_add(i64::from(clock.ticks_per_second() / 4));
+        if needed > limit {
+            return None;
+        }
+        for (place, packet) in self.lane.packets().enumerate().skip(self.range.end) {
+            if packet.pts != Some(end) || packet.duration? == 0 {
                 return None;
             }
-            for packet in self.lane.packets().skip(place) {
-                if packet.pts != Some(end) || packet.duration? == 0 {
-                    return None;
-                }
-                end = end.checked_add_unsigned(packet.duration?)?;
-                if end > limit {
-                    return None;
-                }
-                place += 1;
-                if end >= needed {
-                    break;
-                }
+            end = end.checked_add_unsigned(packet.duration?)?;
+            if end > limit {
+                return None;
+            }
+            if end >= needed {
+                return Some(place + 1);
             }
         }
-        (end >= needed).then_some(place)
+        None
     }
 
     /// An edit without a length lasts as long as the packets. Gives it one if they don't end when those of the
