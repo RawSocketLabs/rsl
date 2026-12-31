@@ -1,6 +1,6 @@
 //! One H.265 access unit per sample, with output delayed by picture reordering.
 
-use media_h265::{Decoder, Kind, Sets, Setup, Shown, SizeLen, Units};
+use media_h265::{Decoder, Error, Kind, Sets, Setup, Shown, SizeLen, Units};
 
 use super::Decoded;
 use crate::{Codec, Refusal};
@@ -52,14 +52,21 @@ impl Decoding {
     }
 
     /// A seek needs parameter sets in decoding order, even from a sample
-    /// whose picture cannot be decoded. Stop at a broken unit boundary.
+    /// whose picture cannot be decoded. A broken header still has a
+    /// known end. The iterator stops when it loses the framing.
     pub(in crate::thumbnail) fn remember(&mut self, packet: &[u8]) -> Result<(), Refusal> {
-        for unit in Units::sized(packet, self.size_len).map_while(Result::ok) {
+        for unit in Units::sized(packet, self.size_len).flatten() {
             if matches!(
                 unit.kind,
                 Kind::VideoSet | Kind::SequenceSet | Kind::PictureSet
             ) {
-                self.decoder.push(&unit, None)?;
+                // A damaged set invalidates its ID. A later good one
+                // can replace it before the chosen access point.
+                if let Err(error @ (Error::Allocation | Error::Limit(_) | Error::Long(_))) =
+                    self.decoder.push(&unit, None)
+                {
+                    return Err(error.into());
+                }
             }
         }
         Ok(())

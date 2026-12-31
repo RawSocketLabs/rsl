@@ -107,6 +107,132 @@ fn a_seek_keeps_in_band_replacements_without_decoding_prior_pictures() {
     }
 }
 
+/// Exercise the same access units under both container readers.
+fn as_matroska(film: &Film) -> Film {
+    let mut bytes = Vec::new();
+    film.source
+        .plan_as(Container::Matroska)
+        .unwrap()
+        .write(&mut bytes)
+        .unwrap();
+    Film::of(&Clip(bytes))
+}
+
+#[test]
+fn a_seek_reads_replacements_after_a_bad_unit_or_a_superseded_set() {
+    let mut square = SPS.to_vec();
+    square[26..28].copy_from_slice(&[0xf0, 0x16]);
+    for width in 1..=4 {
+        let config = setup(width, &[VPS, SPS, PPS]);
+        for samples in [
+            [
+                packet(width, &[&[0x4e, 0, 0x80], VPS, &square, PPS, IDR]),
+                packet(width, &[IDR]),
+            ],
+            [
+                packet(width, &[&PPS[..4], IDR]),
+                packet(width, &[VPS, &square, PPS, IDR]),
+            ],
+        ] {
+            let movie = open(strip(&config, &samples).with_keys(&[0, 1]));
+            for film in [as_matroska(&movie), movie] {
+                let image = take(film.thumbnail().at(millis(150))).unwrap();
+                assert_eq!(at(&image), millis(100));
+                assert_eq!((image.width(), image.height()), (16, 8));
+            }
+        }
+
+        // Without a good replacement the damaged PPS must stay invalid.
+        let samples = [packet(width, &[&PPS[..4], IDR]), packet(width, &[IDR])];
+        let movie = open(strip(&config, &samples).with_keys(&[0, 1]));
+        for film in [as_matroska(&movie), movie] {
+            assert_eq!(
+                refusal(film.thumbnail().at(millis(150))),
+                Refusal::H265(Error::MissingPicture(0))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_picture_with_output_disabled_does_not_replace_the_previous_one() {
+    let mut pps = PPS.to_vec();
+    pps[2] = 0xd1;
+    for width in 1..=4 {
+        let config = setup(width, &[VPS, SPS, &pps]);
+        let samples = [0xaf, 0xad, 0xaf].map(|flags| {
+            let mut idr = IDR.to_vec();
+            idr[2..5].copy_from_slice(&[flags, 0x84, 0xf0]);
+            packet(width, &[&idr])
+        });
+        let movie = open(strip(&config, &samples).with_keys(&[0, 1, 2]));
+        for film in [as_matroska(&movie), movie] {
+            let first = take(film.thumbnail()).unwrap();
+            let held = take(film.thumbnail().at(millis(150))).unwrap();
+            assert_eq!(at(&held), millis(0));
+            assert_eq!(first.bytes(), held.bytes());
+            let last = take(film.thumbnail().at(millis(250))).unwrap();
+            assert_eq!(at(&last), millis(200));
+        }
+    }
+}
+
+#[test]
+fn a_copy_preserves_the_setup_in_force_at_a_later_sync_sample() {
+    let mut square = SPS.to_vec();
+    square[26..28].copy_from_slice(&[0xf0, 0x16]);
+    for width in 1..=4 {
+        for initial in [&[VPS, SPS, PPS][..], &[]] {
+            let config = setup(width, initial);
+            let samples = [
+                packet(width, &[VPS, &square, PPS, IDR]),
+                packet(width, &[IDR]),
+            ];
+            let movie = open(strip(&config, &samples).with_keys(&[0, 1]));
+            let source = as_matroska(&movie);
+            for container in [Container::Matroska, Container::Mp4 { fragments: None }] {
+                let mut bytes = Vec::new();
+                source
+                    .source
+                    .range(millis(100)..)
+                    .plan_as(container)
+                    .unwrap()
+                    .write(&mut bytes)
+                    .unwrap();
+                assert!(
+                    bytes.windows(square.len()).any(|bytes| bytes == square),
+                    "{width}: {container:?} missing replacement SPS"
+                );
+                let film = Film::of(&Clip(bytes));
+                let image = take(film.thumbnail()).unwrap();
+                assert_eq!(
+                    (image.width(), image.height()),
+                    (16, 8),
+                    "width {width}, {container:?}"
+                );
+            }
+        }
+    }
+}
+
+fn before_new_sequence(film: &Film, prior: &[u8]) {
+    let mut bytes = Vec::new();
+    film.source
+        .range(..millis(1000))
+        .plan_as(Container::Matroska)
+        .unwrap()
+        .write(&mut bytes)
+        .unwrap();
+    let shortened = Film::of(&Clip(bytes));
+    let held = take(shortened.thumbnail().at(millis(950))).unwrap();
+    assert_eq!(at(&held), millis(800));
+    assert_eq!(held.bytes(), prior);
+    assert!(matches!(
+        take(shortened.thumbnail().at(millis(1050))),
+        Err(media::ErrorKind::PastEnd { .. })
+    ));
+}
+
 #[test]
 fn a_matroska_seek_checks_the_in_band_sets_of_the_same_track() {
     let config = setup(4, &[VPS, SPS, PPS]);
@@ -356,6 +482,9 @@ fn a_broken_link_in_the_middle_suppresses_its_leading_picture() {
         assert_eq!(at(&held), millis(800));
         assert_eq!(held.bytes(), prior);
         check(&film, 1000, 10);
+        if matches!(film.source.stored(), Stored::Matroska(_)) {
+            before_new_sequence(&film, &prior);
+        }
     }
 }
 
@@ -430,5 +559,8 @@ fn a_cut_ignores_the_undecodable_leading_picture() {
         assert_eq!(at(&held), millis(800));
         assert_eq!(held.bytes(), prior);
         check(&film, 1000, 10);
+        if matches!(film.source.stored(), Stored::Matroska(_)) {
+            before_new_sequence(&film, &prior);
+        }
     }
 }
