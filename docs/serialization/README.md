@@ -281,6 +281,12 @@ an optional hint in **additional bytes**. The hint covers the next blocked read.
 For example, two more bytes might complete a length field before the decoder
 knows how many payload bytes to expect.
 
+For new buffered codecs, call `end_input()` once when no more bytes will arrive.
+Keep calling `try_next()` to drain messages, including values completed by EOF
+such as a final JSON number. After that, `Ok(None)` means a clean end. A partial
+message produces a truncation error. For example, seven buffered bytes of five-byte
+commands yield one command, then an error for the remaining two bytes.
+
 Offer module-specific encoding and decoding alongside existing entry points.
 Preserve each type’s declared layout and context such as the
 [DNS record type and length](../../protocols/application/dns/src/record/record.rs).
