@@ -493,6 +493,27 @@ fn declared_block_endpoints_cannot_be_stretched_or_overlapped() {
 }
 
 #[test]
+fn a_decoding_only_tail_does_not_prolong_the_last_lace() {
+    let clip = laced(0, 400, 0, &[]).patch(&[0x81, 1, 0x90, 0x80], &[0x81, 1, 0x90, 0x88]);
+    let source = media::spool(&clip.0[..]).unwrap();
+    let cut = source.range(Duration::from_millis(240)..Duration::from_millis(260));
+    for video in [source.h264(), cut.h264()] {
+        for to in [MP4, Container::Matroska] {
+            assert!(matches!(
+                video.plan_as(to),
+                Err(media::Error {
+                    kind: ErrorKind::Refused {
+                        reason: Refusal::VideoTiming,
+                        ..
+                    },
+                    ..
+                })
+            ));
+        }
+    }
+}
+
+#[test]
 fn interlaced_stereo_and_non_flat_video_cannot_be_relabelled() {
     use crate::clip::element;
     for extra in [
@@ -510,12 +531,21 @@ fn interlaced_stereo_and_non_flat_video_cannot_be_relabelled() {
             }
         ));
     }
-    for body in [&[1, 0][..], &[2, 1], &[2, 14], &[1], &[]] {
-        let track = variable().with_codec(*b"avc1", &atom(*b"fiel", body));
+    for (code, body, supported) in [
+        (*b"fiel", &[1, 0][..], true),
+        (*b"fiel", &[2, 1], false),
+        (*b"fiel", &[2, 14], false),
+        (*b"fiel", &[1], false),
+        (*b"fiel", &[], false),
+        (*b"st3d", &[0; 5], true),
+        (*b"st3d", &[0, 0, 0, 0, 2], false),
+        (*b"sv3d", &[0, 0, 0, 8, b'p', b'r', b'o', b'j'], false),
+    ] {
+        let track = variable().with_codec(*b"avc1", &atom(code, body));
         let clip = Movie::new(1000, [track]).clip();
         let source = media::spool(&clip.0[..]).unwrap();
         let plan = source.h264().plan_as(MP4);
-        if body == [1, 0] {
+        if supported {
             plan.unwrap().write(std::io::sink()).unwrap();
         } else {
             assert!(matches!(
@@ -580,5 +610,10 @@ fn preserve_the_wait_before_the_first_picture_even_when_cut() {
         let mut bytes = Vec::new();
         plan.write(&mut bytes).unwrap();
         assert_eq!(crate::remux::frames(&bytes)[0].1, Some(wait * 1_000_000));
+        let end_ms = if wait == 300 { 450 } else { 660 };
+        assert_eq!(
+            plan.result().length().unwrap().span().to_duration(),
+            Duration::from_millis(end_ms)
+        );
     }
 }

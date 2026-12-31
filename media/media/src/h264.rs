@@ -317,6 +317,7 @@ impl<'a> H264<'a> {
         if block.discard.start != 0 || block.discard.end != 0 {
             return Err(refused(Refusal::VideoTiming));
         }
+
         // The remuxer can infer durations from successive timestamps.
         // Keep the original block endpoints until gaps have been checked.
         let start = block
@@ -368,6 +369,7 @@ impl<'a> H264<'a> {
             Stored::Mp4(stored) => {
                 let view = View::of_mp4(stored, index, number)?;
                 let entry = &stored.tracks[index].entries[number];
+
                 // QuickTime field handling. Only one field per picture
                 // is progressive. Never discard ambiguous field declarations.
                 let fields = Code(*b"fiel");
@@ -375,6 +377,16 @@ impl<'a> H264<'a> {
                     || entry
                         .get(fields)
                         .is_some_and(|bytes| !matches!(bytes, [1, _]))
+                {
+                    return Err(Refusal::VideoDisplay);
+                }
+
+                // Spherical Video V2. A monoscopic st3d is the only
+                // layout that needs no projection or stereo signalling.
+                let stereo = Code(*b"st3d");
+                if entry.atoms.iter().any(|a| a.code == Code(*b"sv3d"))
+                    || entry.atoms.iter().filter(|a| a.code == stereo).count() > 1
+                    || entry.get(stereo).is_some_and(|bytes| bytes != [0; 5])
                 {
                     return Err(Refusal::VideoDisplay);
                 }

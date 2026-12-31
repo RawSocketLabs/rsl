@@ -141,11 +141,19 @@ impl Index {
                     .map_err(|e| ErrorKind::refused(None, e))?;
             }
             Self::Matroska(index) => {
-                packet.pts = Some(slot.at.checked_mul(1_000_000).ok_or(ErrorKind::TimeRange)?);
-                packet.duration = Some(u64::from(slot.duration) * 1_000_000);
+                let pts = slot.at.checked_mul(1_000_000).ok_or(ErrorKind::TimeRange)?;
+                let duration = u64::from(slot.duration) * 1_000_000;
+                let end = pts
+                    .checked_add_unsigned(duration)
+                    .ok_or(ErrorKind::TimeRange)?;
+                packet.pts = Some(pts);
+                packet.duration = Some(duration);
                 index
                     .add_packet(&packet)
                     .map_err(|e| ErrorKind::refused(None, e))?;
+
+                // Segment Duration includes the wait before the first picture.
+                index.lasts(u64::try_from(end).map_err(|_| ErrorKind::TimeRange)?);
             }
         }
         Ok(true)

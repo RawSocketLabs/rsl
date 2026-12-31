@@ -174,14 +174,25 @@ impl Timeline {
         times
             .try_reserve_exact(lane.available)
             .map_err(|_| Refusal::TooManyFrames)?;
+        let mut hidden = None;
         for (packet, frame) in lane.packets().enumerate() {
             if !lane.all.is_visible(packet) {
+                hidden = hidden.max(frame.pts);
                 continue;
             }
             let pts = frame.pts.ok_or(Refusal::DamagedVideo)?;
             times.push((pts, packet));
         }
         times.sort_unstable();
+
+        // A final invisible block can determine the inferred end of a
+        // Matroska track. It must never prolong a visible picture.
+        if matches!(lane.all, crate::splice::packets::Packets::Made(..))
+            && let Some(at) = hidden
+            && times.last().is_none_or(|&(pts, _)| pts <= at)
+        {
+            return Err(Refusal::VideoTiming);
+        }
 
         // An open edit includes the last sample even when the table
         // gives it no duration. No positive span can encode it.
