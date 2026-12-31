@@ -1,6 +1,6 @@
 //! AV1 packets from MP4 and Matroska. Each holds one moment, including any hidden frames needed later.
 
-use media_av1::{Decoder, Error, FrameKind, Header, Kind, Setup, Shown, Unit, Units};
+use media_av1::{Decoder, Error, FrameKind, Header, Headers, Kind, Setup, Shown, Unit, Units};
 
 use super::Decoded;
 use crate::{Codec, Refusal};
@@ -34,9 +34,11 @@ impl Decoding {
             for unit in Setup::new(bytes)?.units {
                 let unit = unit?;
                 match unit.kind {
+                    Kind::Delimiter if unit.body.is_empty() => {}
                     Kind::Sequence | Kind::Metadata | Kind::Padding | Kind::Other(_) => {
                         self.decoder.push(&unit, None)?;
                     }
+
                     // A setup must never supply a picture or a reference.
                     _ => return Err(Refusal::Setup(Codec::Av1.to_string())),
                 }
@@ -46,14 +48,15 @@ impl Decoding {
         Ok(())
     }
 
-    /// Only a keyframe that replaces all eight slots lets everything before it be skipped.
-    pub(super) fn is_dependent(&self, frame: &[u8]) -> bool {
-        let mut headers = self.decoder.headers().clone();
+    /// Only a shown keyframe with its own sequence header is a key frame random access point (AV1 sections
+    /// 7.5 and 7.6.2). The setup may describe an earlier sequence, even one with different layers.
+    pub(super) fn is_dependent(frame: &[u8]) -> bool {
+        let mut headers = Headers::new();
         for unit in Units::new(frame) {
             match unit.and_then(|unit| headers.read(&unit)) {
                 Ok(None) => {}
                 Ok(Some(Header::New(frame))) => {
-                    return frame.kind != FrameKind::Key || frame.refreshes != u8::MAX;
+                    return frame.kind != FrameKind::Key || !frame.is_shown;
                 }
                 _ => return true,
             }
@@ -81,7 +84,11 @@ impl Decoding {
 
     /// Supply the omitted delimiter so a lower layer never waits for a better one from the next packet.
     fn packet(&mut self, frame: &[u8], wanted: bool) -> Result<Option<Shown>, Refusal> {
+        if self.lost_unit && !Self::is_dependent(frame) {
+            self.lost_unit = false;
+        }
         let mut fault = None;
+        let mut has_frame = false;
         for unit in Units::new(frame).chain([Ok(Unit::DELIMITER)]) {
             let unit = match unit {
                 Ok(unit) => unit,
@@ -91,6 +98,7 @@ impl Decoding {
                     continue;
                 }
             };
+            has_frame |= matches!(unit.kind, Kind::Frame | Kind::FrameHeader);
             let pushed = self.decoder.push(&unit, None);
 
             // A refused unit may have finished an earlier picture.
@@ -107,12 +115,15 @@ impl Decoding {
                     | Error::NoSequence
                     | Error::NoFrame
                     | Error::NoReference => {
+                        // Orphan tiles can mean the entire header and its slot updates went missing.
+                        self.lost_unit |= error == Error::NoFrame;
                         fault.get_or_insert(error);
                     }
                     _ => return Err(error.into()),
                 }
             }
         }
+        self.lost_unit |= !has_frame;
         if wanted && let Some(error) = fault {
             return Err(error.into());
         }

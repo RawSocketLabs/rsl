@@ -81,6 +81,30 @@ fn a_later_keyframe_can_still_need_an_earlier_sequence() {
     check(&film, 600, 128);
 }
 
+/// Losing an entire picture leaves the decoder guessing which references are current.
+#[test]
+fn an_unreadable_packet_matters_until_a_sequence_restart() {
+    let first = [SEQUENCE, KEY].concat();
+    let tiles = &[34, 2, 0, 160];
+    let header = &[26, 6, 24, 22, 64, 0, 0, 8];
+    let whole = [&header[..], &tiles[..]].concat();
+    let intact = open(strip(SETUP, &[&first, &whole, INTER], &[]));
+    check(&intact, 200, 132);
+
+    // Just its tiles, an empty packet, a broken unit, or only metadata.
+    for lost in [&tiles[..], &[], &[0xFF], &[42, 1, 0]] {
+        let strip = strip(SETUP, &[&first, lost, INTER, &first, INTER], &[]);
+        let film = open(strip.with_keys(&[0]));
+        let guessed = take(film.thumbnail().at(millis(225))).unwrap();
+        assert_eq!(
+            guessed.caveats(),
+            [Caveat::DamagedPicture { track: Some(0) }]
+        );
+        check(&film, 300, 128);
+        check(&film, 400, 128);
+    }
+}
+
 #[test]
 fn only_layers_of_the_same_packet_compete() {
     const LAYERS: &[u8] = &[
@@ -95,6 +119,16 @@ fn only_layers_of_the_same_packet_compete() {
     check(&film, 100, 132);
     check(&film, 200, 132);
     check(&film, 300, 128);
+
+    // The track setup describes only the first sequence. A later keyframe without a sequence
+    // header still needs the layer mask from the last change, even when marked as a sync sample.
+    let first = [SEQUENCE, KEY].concat();
+    let change = [LAYERS, &both].concat();
+    let initial = [SETUP, SEQUENCE].concat();
+    let strip = strip(&initial, &[&first, &change, &both], &[]);
+    for keys in [&[0][..], &[0, 2]] {
+        check(&open(strip.clone().with_keys(keys)), 200, 132);
+    }
 }
 
 #[test]
@@ -113,6 +147,8 @@ fn the_display_size_fills_in_only_for_a_missing_pixel_shape() {
 #[test]
 fn bad_setup_missing_references_and_partial_pictures_are_different() {
     let setup = [SETUP, SEQUENCE].concat();
+    let delimited = [setup.as_slice(), &[0x12, 0]].concat();
+    check(&open(strip(&delimited, &[KEY], &[])), 0, 128);
     let reason =
         |setup: &[u8], frame: &[u8]| refusal(open(strip(setup, &[frame], &[])).thumbnail());
     assert_eq!(

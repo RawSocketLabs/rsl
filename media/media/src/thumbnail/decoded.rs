@@ -67,7 +67,7 @@ impl Decoding {
     /// Whether the picture of `frame` depends on others, though the container may say that decoding can start there.
     pub(super) fn is_dependent(&self, frame: &[u8]) -> bool {
         match self {
-            Self::Av1(decoding) => decoding.is_dependent(frame),
+            Self::Av1(_) => av1::Decoding::is_dependent(frame),
             Self::H264(decoding) => decoding.is_dependent(frame),
             Self::Jpeg => false,
         }
