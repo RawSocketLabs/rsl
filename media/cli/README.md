@@ -164,6 +164,17 @@ program assignment stops extraction. A final video PES can omit its length. The 
 that case because the last picture could be incomplete even at a packet boundary. For file
 output use a destination name directly, so a failed copy cannot leave a partial file behind.
 
+Run the comparison from the workspace root with `ffmpeg` and `ffprobe` on the path.
+
+```sh
+cargo build -p media-cli
+uv run --offline media/scripts/tscheck.py target/debug/rmedia
+```
+
+The check makes temporary recordings from the test clips, including programs sharing a PID,
+multi-section directories, and a clock wrap. It compares the program lists and every extracted
+packet's payload with `ffprobe`, reading both files and pipes.
+
 ## Make a file ready to be streamed
 
 ```console
