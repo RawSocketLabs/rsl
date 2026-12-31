@@ -86,7 +86,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 36);
+    assert_eq!(count, 38);
 }
 
 #[test]
@@ -206,15 +206,72 @@ fn conversion_rejects_a_bad_destination_before_reading() {
             2,
         ),
         (
+            &["convert", "-", "-"],
+            "error: for sound into a pipe, add --as wav, --as flac or --as opus\n",
+            2,
+        ),
+    ] {
+        rejected_before_reading(&folder, arguments, expected, exit);
+    }
+}
+
+#[test]
+fn invalid_video_options_fail_before_reading() {
+    let folder = folder(&[]);
+    for (arguments, expected, exit) in [
+        (
             &[
                 "convert", "-", "new.mkv", "--video", "h264", "--audio", "copy",
-            ],
+            ][..],
             "error: --video h264 --audio copy needs MP4 output\n",
             2,
         ),
         (
             &["convert", "-", "-", "--video", "h264", "--audio", "copy"],
             "error: for video with sound into a pipe, add --as mp4\n",
+            2,
+        ),
+        (
+            &[
+                "convert",
+                "-",
+                "new.mp4",
+                "--video-only",
+                "h264",
+                "--quantizer",
+                "52",
+            ],
+            "error: H.264 needs --quantizer from 0 to 51\n",
+            2,
+        ),
+        (
+            &[
+                "convert",
+                "-",
+                "new.webm",
+                "--video-only",
+                "av1",
+                "--fragments",
+                "1",
+            ],
+            "error: only an MP4 file can have --fragments\n",
+            2,
+        ),
+        (
+            &["convert", "-", "-", "--video-only", "av1"],
+            "error: for AV1 into a pipe, add --as mp4, --as mkv or --as webm\n",
+            2,
+        ),
+        (
+            &[
+                "convert", "-", "new.webm", "--video", "av1", "--audio", "copy",
+            ],
+            "error: --video av1 --audio copy needs MP4 output\n",
+            2,
+        ),
+        (
+            &["convert", "-", "new.wav", "--video-only", "av1"],
+            "error: --video-only av1 needs MP4, Matroska or WebM output\n",
             2,
         ),
         (
@@ -241,8 +298,8 @@ fn conversion_rejects_a_bad_destination_before_reading() {
             2,
         ),
         (
-            &["convert", "-", "-"],
-            "error: for sound into a pipe, add --as wav, --as flac or --as opus\n",
+            &["convert", "-", "new.webm"],
+            "error: for a silent WebM file, add --video-only av1\n",
             2,
         ),
     ] {
@@ -482,6 +539,83 @@ fn video_with_copied_audio_can_be_planned_selected_and_piped() {
 }
 
 #[test]
+fn av1_plans_pipes_and_named_outputs_agree() {
+    let folder = folder(&["talk.mp4"]);
+    let input = fs::read(folder.path().join("talk.mp4")).unwrap();
+    for (name, kind, options) in [
+        (
+            "short.webm",
+            "webm",
+            &["--video-only", "av1", "--quantizer", "0"][..],
+        ),
+        (
+            "short.mkv",
+            "mkv",
+            &["--video-only", "av1", "--quantizer", "255"],
+        ),
+        (
+            "part.mp4",
+            "mp4",
+            &["--video-only", "av1", "--fragments", "0"],
+        ),
+        (
+            "with.mp4",
+            "mp4",
+            &["--video", "av1", "--audio", "copy", "--audio-track", "1"],
+        ),
+    ] {
+        let options = [
+            options,
+            &["--from", "0.25", "--to", "0.5", "--key-interval", "3"],
+        ]
+        .concat();
+        let named = [&["convert", "talk.mp4", name], &options[..]].concat();
+        let plan = run_in(&folder, &[&named[..], &["--plan"]].concat());
+        assert_eq!(plan.2, Some(0), "{plan:?}");
+        assert!(plan.0.contains("video  AV1"), "{plan:?}");
+        let path = folder.path().join(name);
+        assert!(!path.exists());
+        assert_eq!(run_in(&folder, &named), plan);
+        let piped = [&["convert", "-", "-", "--as", kind], &options[..]].concat();
+        let (bytes, message, code) = pipe(&folder, &piped, &input);
+        assert_eq!(code, Some(0), "{message}");
+        assert_eq!(
+            message,
+            plan.0
+                .replace(name, "new file")
+                .replace("talk.mp4", "piped input")
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let info = report(path.to_str().unwrap());
+        let tracks = info["tracks"].as_array().unwrap();
+        assert_eq!(tracks[0]["setups"][0]["codec"], "AV1");
+        if name == "with.mp4" {
+            assert_eq!(tracks.len(), 2);
+            assert_eq!(tracks[1]["setups"][0]["codec"], "AAC");
+        } else {
+            assert_eq!(tracks.len(), 1);
+        }
+        if name == "part.mp4" {
+            assert_eq!(bytes.windows(4).filter(|&w| w == b"moof").count(), 3);
+        }
+    }
+}
+
+#[test]
+fn av1_missing_sound_advice_keeps_the_selected_encoder() {
+    let folder = folder(&["turn.mp4"]);
+    let (_, message, code) = run_in(
+        &folder,
+        &[
+            "convert", "turn.mp4", "out.mp4", "--video", "av1", "--audio", "copy",
+        ],
+    );
+    assert_eq!(code, Some(1));
+    assert!(message.contains("--video-only av1"), "{message}");
+    assert!(!folder.path().join("out.mp4").exists());
+}
+
+#[test]
 fn video_and_audio_options_cannot_be_ignored() {
     let folder = folder(&["turn.mp4", "talk.mp4", "voices.mkv"]);
     for args in [
@@ -532,7 +666,15 @@ fn video_options_need_a_video_track_and_a_supported_encoder() {
         &["talk.mp4", "out.wav", "--quantizer", "23"][..],
         &["talk.mp4", "out.wav", "--key-interval", "4"],
         &["talk.mp4", "out.wav", "--fragments", "0"],
-        &["talk.mp4", "out.mp4", "--video-only", "av1"],
+        &["talk.mp4", "out.mp4", "--video-only", "hevc"],
+        &[
+            "talk.mp4",
+            "out.mp4",
+            "--video-only",
+            "av1",
+            "--quantizer",
+            "256",
+        ],
         &[
             "talk.mp4",
             "out.mp4",
@@ -732,7 +874,7 @@ fn pipe_help_lists_only_the_formats_of_the_command() {
     let (help, _, code) = run(&["convert", "--help"]);
     assert_eq!(code, Some(0));
     assert!(help.contains("wav, flac or opus"));
-    assert!(help.contains("mp4 or mkv"));
+    assert!(help.contains("video (mp4, mkv or webm)"));
 }
 
 #[test]

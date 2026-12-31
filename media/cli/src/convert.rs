@@ -10,13 +10,17 @@ use media::{Caveat, Container, ErrorKind};
 use crate::cut::{Time, parse_time};
 use crate::files::{FileKind, Files};
 
-/// Convert sound to WAV, FLAC or Ogg Opus, or video to H.264
+/// Convert sound to WAV, FLAC or Ogg Opus, or video to H.264 or AV1
 ///
-/// With --video-only h264, take one AV1, H.264, HEVC or VP9 track and make a silent MP4 or Matroska file.
-/// With --video h264 --audio copy, keep the selected audio packets in a new MP4 file. All tracks
-/// follow the same cut. Pictures must be upright, progressive SDR 4:2:0 with even dimensions,
-/// square pixels and no transparency.
-/// Encoding is lossy. Planning encodes the selected pictures into a temporary file, even with --plan.
+/// With --video-only h264 or --video-only av1, encode one AV1, H.264, HEVC or VP9
+/// track as silent MP4 or Matroska. AV1 can also go into `WebM`.
+/// With --video av1 --audio copy or --video h264 --audio copy, keep selected
+/// audio packets in MP4. All tracks follow the same cut.
+///
+/// Pictures must be upright, progressive SDR 4:2:0 with square pixels and no
+/// transparency. H.264 needs even dimensions. AV1 accepts odd sizes. Both
+/// encode 8-bit samples, rounding deeper inputs. Planning encodes the pictures
+/// into a temporary file, even with --plan.
 ///
 /// For sound, choose WAV, FLAC or Ogg Opus (.opus or .ogg). WAV and FLAC keep every
 /// sample of integer PCM and FLAC. Opus input is decoded to 16 bits at 48000 Hz.
@@ -32,7 +36,7 @@ pub(crate) struct Convert {
     #[command(flatten)]
     files: Files,
 
-    /// Pipe output for sound (wav, flac or opus) or video (mp4 or mkv)
+    /// Pipe output for sound (wav, flac or opus) or video (mp4, mkv or webm)
     #[arg(long = "as", value_name = "KIND", hide_possible_values = true)]
     kind: Option<FileKind>,
 
@@ -44,7 +48,7 @@ pub(crate) struct Convert {
     #[arg(long, group = "encoder", requires = "audio", value_name = "CODEC")]
     video: Option<Video>,
 
-    /// Copy audio without re-encoding it. Requires --video h264
+    /// Copy audio without re-encoding it. Requires --video
     #[arg(long, requires = "video", value_name = "MODE")]
     audio: Option<Audio>,
 
@@ -52,8 +56,9 @@ pub(crate) struct Convert {
     #[arg(long, requires = "audio", value_name = "NUMBER")]
     audio_track: Vec<u32>,
 
-    /// H.264 quantizer from 0 to 51. Lower keeps more detail. The default is 26
-    #[arg(long, requires = "encoder", value_name = "QP", value_parser = clap::value_parser!(u8).range(0..=51))]
+    /// H.264 QP 0 to 51 (default 26) or AV1 index 0 to 255 (default 90).
+    /// Lower keeps more detail. AV1 index 0 is lossless after conversion to 8 bits
+    #[arg(long, requires = "encoder", value_name = "NUMBER")]
     quantizer: Option<u8>,
 
     /// Maximum pictures between keyframes, by default 60. Use 1 for every picture
@@ -80,6 +85,16 @@ pub(crate) struct Convert {
 #[derive(Clone, Copy, ValueEnum)]
 enum Video {
     H264,
+    Av1,
+}
+
+impl Video {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::H264 => "h264",
+            Self::Av1 => "av1",
+        }
+    }
 }
 
 /// What happens to the sound when encoding video.
@@ -115,24 +130,39 @@ impl Convert {
         if self.bitrate.is_some() && !matches!(container, None | Some(Container::OggOpus { .. })) {
             return Err(Files::wrong("--bitrate needs .opus, .ogg or --as opus"));
         }
-        if self.video.is_some() {
+        if matches!(self.video_only.or(self.video), Some(Video::H264))
+            && self.quantizer.is_some_and(|qp| qp > 51)
+        {
+            return Err(Files::wrong("H.264 needs --quantizer from 0 to 51"));
+        }
+        if let Some(video) = self.video {
             return match container {
                 Some(Container::Mp4 { .. }) => Ok(Container::Mp4 { fragments: None }),
                 None => Err(Files::wrong(
                     "for video with sound into a pipe, add --as mp4",
                 )),
-                _ => Err(Files::wrong("--video h264 --audio copy needs MP4 output")),
+                _ => Err(Files::wrong(&format!(
+                    "--video {} --audio copy needs MP4 output",
+                    video.name()
+                ))),
             };
         }
         match (self.video_only, container) {
-            (Some(Video::H264), Some(Container::Mp4 { .. })) => Ok(Container::Mp4 {
+            (Some(_), Some(Container::Mp4 { .. })) => Ok(Container::Mp4 {
                 fragments: self.fragments,
             }),
-            (Some(_), Some(Container::Matroska)) if self.fragments.is_some() => {
+            (Some(_), Some(Container::Matroska | Container::WebM)) if self.fragments.is_some() => {
                 Err(Files::wrong("only an MP4 file can have --fragments"))
             }
-            (Some(Video::H264), Some(Container::Matroska)) => Ok(Container::Matroska),
-            (Some(_), None) => Err(Files::wrong(
+            (Some(_), Some(Container::Matroska)) => Ok(Container::Matroska),
+            (Some(Video::Av1), Some(Container::WebM)) => Ok(Container::WebM),
+            (Some(Video::Av1), None) => Err(Files::wrong(
+                "for AV1 into a pipe, add --as mp4, --as mkv or --as webm",
+            )),
+            (Some(Video::Av1), _) => Err(Files::wrong(
+                "--video-only av1 needs MP4, Matroska or WebM output",
+            )),
+            (Some(Video::H264), None) => Err(Files::wrong(
                 "for video into a pipe, add --as mp4 or --as mkv",
             )),
             (Some(Video::H264), _) => Err(Files::wrong(
@@ -145,6 +175,9 @@ impl Convert {
             (None, None) => Err(Files::wrong(
                 "for sound into a pipe, add --as wav, --as flac or --as opus",
             )),
+            (None, Some(Container::WebM)) => {
+                Err(Files::wrong("for a silent WebM file, add --video-only av1"))
+            }
             (None, _) => Err(Files::wrong(
                 "for sound, choose .wav, .flac, .opus or .ogg. For a silent .mp4 or .mkv file, add --video-only h264",
             )),
@@ -203,21 +236,37 @@ impl Convert {
         let container = self.container()?;
         let source = self.files.open_tracks()?;
         let part = self.select(&source, source.range(range))?;
-        if let Some(Video::H264) = self.video_only.or(self.video) {
-            let mut job = part.h264();
-            if let Some(Audio::Copy) = self.audio {
-                job = job.copy_audio();
+        if let Some(video) = self.video_only.or(self.video) {
+            let plan = match video {
+                Video::H264 => {
+                    let mut job = part.h264();
+                    if self.audio.is_some() {
+                        job = job.copy_audio();
+                    }
+                    if let Some(qp) = self.quantizer {
+                        job = job.quantizer(qp);
+                    }
+                    if let Some(interval) = self.key_interval {
+                        job = job.key_interval(interval);
+                    }
+                    job.plan_as(container)
+                }
+                Video::Av1 => {
+                    let mut job = part.av1();
+                    if self.audio.is_some() {
+                        job = job.copy_audio();
+                    }
+                    if let Some(index) = self.quantizer {
+                        job = job.quantizer(index);
+                    }
+                    if let Some(interval) = self.key_interval {
+                        job = job.key_interval(interval);
+                    }
+                    job.plan_as(container)
+                }
             }
-            if let Some(qp) = self.quantizer {
-                job = job.quantizer(qp);
-            }
-            if let Some(interval) = self.key_interval {
-                job = job.key_interval(interval);
-            }
-            let new = job
-                .plan_as(container)
-                .map_err(|e| self.explain(e, &source))?;
-            return self.files.finish(new, None, out);
+            .map_err(|e| self.explain(e, &source))?;
+            return self.files.finish(plan, None, out);
         }
         let new = part
             .convert_as(container)
@@ -243,7 +292,8 @@ impl Convert {
                 } else {
                     "the source has no audio track"
                 };
-                format!("{error}: {reason}. To omit sound, use --video-only h264").into()
+                let codec = self.video.expect("--audio needs --video").name();
+                format!("{error}: {reason}. To omit sound, use --video-only {codec}").into()
             }
             (
                 ErrorKind::Refused {

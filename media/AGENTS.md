@@ -2,7 +2,7 @@
 
 Containers and codecs for audio and video. So far it has the shared types, reads and copies Matroska
 and MP4, describes files of either and of Ogg, FLAC, WAV, JPEG and PNG, makes new files from parts of them, converts
-FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV, FLAC or Ogg Opus, encodes video as H.264,
+FLAC files, WAV files, Opus in Ogg files, and tracks of FLAC, Opus or PCM to WAV, FLAC or Ogg Opus, encodes video as H.264 or AV1,
 and makes thumbnails of video and images.
 
 > Canonical agent-guidance file; `CLAUDE.md` is a symlink to it. The workspace root
@@ -254,7 +254,7 @@ and makes thumbnails of video and images.
   `thumbnail/shot.rs` is the same for a picture of a video and an image.
 - `cli/` (`media-cli`) — the program `rmedia`, a thin layer over `media`. `rmedia inspect` prints a
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
-  it, `convert` runs a `Conversion` for sound or a `Plan` for `--video-only h264`, and `thumbnail` a `Thumbnail`.
+  it, `convert` runs a `Conversion` for sound or a video `Plan` with `H264` or `Av1`, and `thumbnail` a `Thumbnail`.
   `files.rs` has what they share: opening the source and
   making the new file, either of which can be a pipe.
   Its README documents every field, and a test holds the examples there to what is printed.

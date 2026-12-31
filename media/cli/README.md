@@ -2,7 +2,7 @@
 
 Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, Ogg, FLAC,
 WAV, JPEG and PNG files, makes new files from parts of them without coding anything anew, turns FLAC, Opus and WAV into
-WAV, FLAC and Ogg Opus, encodes video as H.264 and makes thumbnails of video and images.
+WAV, FLAC and Ogg Opus, encodes video as H.264 or AV1 and makes thumbnails of video and images.
 
 ```sh
 cargo install --path media/cli
@@ -420,6 +420,47 @@ rmedia convert talk.flac - --as wav | aplay
 rmedia convert talk.flac - --as opus --bitrate 48k | rmedia inspect -
 ```
 
+## Convert video to AV1
+
+To encode video as AV1 and keep the AAC packets from an MP4, use `--video av1 --audio copy`.
+
+```console
+$ rmedia convert talk.mp4 av1.mp4 --video av1 --audio copy
+av1.mp4  MP4  0:02.002  22.2 kB  89 kb/s
+  0  video  AV1  160x90, 29.97 fps    0:02.002
+  1  audio  AAC  48000 Hz, 1 channel  0:02.000  eng
+encodes track 0 and copies track 1 of talk.mp4
+not copied: sbgp, sgpd
+```
+
+The last line lists sample group boxes omitted from this file. The audio packets
+are copied intact. Use `--track` to choose one video and repeat `--audio-track`
+to choose the sound tracks. Copying sound needs MP4 without fragments.
+
+For a one-second silent WebM preview, select the time range and the distance
+between keyframes. Cuts can start between source keyframes.
+
+```console
+$ rmedia convert talk.mp4 preview.webm --video-only av1 --quantizer 110 --key-interval 15 --from 0.25 --to 1.25
+preview.webm  WebM  0:01.000  12.8 kB  102 kb/s
+  0  video  AV1  160x90
+encodes track 0 of talk.mp4 from 0:00.250 to 0:01.250
+```
+
+- `--video-only av1` writes MP4, Matroska or WebM. For a pipe use `- --as webm`,
+  `- --as mkv` or `- --as mp4`. For fragmented MP4 add `--fragments 0` to
+  start a fragment at each keyframe. The default interval is 60 pictures.
+- `--quantizer` sets the AV1 base index, from 0 to 255. The default is 90.
+  Larger numbers usually make smaller files. Index 0 preserves the 8-bit
+  samples supplied to the encoder. See [measurements and limits](../codecs/av1/README.md).
+- Input may be AV1, VP9, HEVC or H.264 in MP4, QuickTime, Matroska or WebM.
+  Use upright, progressive SDR 4:2:0 with square pixels, no transparency and
+  no extra crop. Odd dimensions are fine. Deeper inputs are rounded to 8 bits
+  and the plan says so. When both the chroma position and the transfer function
+  are missing, the plan reports that it assumes BT.709 transfer for AV1.
+  Planning uses a temporary file even with `--plan`. To keep the original
+  compressed video, use `remux`.
+
 ## Convert video to H.264
 
 To change the video codec and keep the original sound, pair `--video h264` with `--audio copy`.
@@ -826,6 +867,8 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.mkv -map 0:v -map 0:a -c copy -f mp4 -movflags +frag_keyframe+empty_moov - \| …` | `rmedia remux talk.mkv - --as mp4 \| …` |
 | `ffmpeg -i talk.mp4 -vn -c copy talk.m4a` | `rmedia extract talk.mp4 talk.m4a --audio` |
 | `ffmpeg -i talk.mp4 -map 0:1 -c copy new.mp4` | `rmedia extract talk.mp4 new.mp4 --track 1` |
+| `ffmpeg -i talk.mp4 -map 0:v:0 -map 0:a -c:v libsvtav1 -c:a copy av1.mp4` | `rmedia convert talk.mp4 av1.mp4 --video av1 --audio copy` |
+| `ffmpeg -i talk.mp4 -map 0:v:0 -c:v libsvtav1 -g 15 preview.webm` | `rmedia convert talk.mp4 preview.webm --video-only av1 --key-interval 15` |
 | `ffmpeg -i talk.webm -map 0:v:0 -map 0:a -c:v libx264 -qp 26 -g 60 -c:a copy movie.mp4` | `rmedia convert talk.webm movie.mp4 --video h264 --audio copy` |
 | `ffmpeg -i talk.webm -map 0:v:0 -c:v libx264 -qp 26 -g 60 silent.mp4` | `rmedia convert talk.webm silent.mp4 --video-only h264` |
 | `ffmpeg -i talk.flac talk.wav` | `rmedia convert talk.flac talk.wav` |
