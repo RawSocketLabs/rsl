@@ -11,8 +11,10 @@ use crate::{Packet, PesHeader};
 /// unwrapped 90 kHz clock. Only the bytes on the wire wrap after 33 bits.
 ///
 /// Supply a complete Annex B access unit beginning with a four-byte start
-/// code and an access unit delimiter. Include the active SPS and PPS at each
-/// random access point. The muxer checks the delimiter, not the picture syntax.
+/// code and an access unit delimiter. From each random access point onward,
+/// provide every SPS and PPS before it is needed, even if it was sent earlier.
+/// The muxer checks the delimiter, not the picture syntax. AVC 24-hour
+/// pictures, which cannot have explicit timestamps, are unsupported.
 //~ models itu-t-h222-0#2.14.1
 #[derive(Clone, Copy, Debug)]
 pub struct AvcAccessUnit<'a> {
@@ -42,7 +44,8 @@ pub struct AvcAccessUnit<'a> {
 /// ```no_run
 /// # use media_mpegts::{AvcAccessUnit, AvcMuxer};
 /// # fn copy(pictures: impl Iterator<Item = AvcAccessUnit<'static>>, mut out: impl std::io::Write) -> Result<(), Box<dyn std::error::Error>> {
-/// let mut mux = AvcMuxer::default();
+/// // Constrained Baseline, level 3.0. Use the values for your own stream.
+/// let mut mux = AvcMuxer::new([66, 0xc0, 30]);
 /// for picture in pictures {
 ///     for packet in mux.packets(picture)? {
 ///         out.write_all(&packet)?;
@@ -51,8 +54,11 @@ pub struct AvcAccessUnit<'a> {
 /// out.write_all(&mux.finish()?)?;
 /// # Ok(()) }
 /// ```
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AvcMuxer {
+    /// Profile, constraints and level common to the full stream.
+    profile: [u8; 3],
+
     /// Previous picture's unwrapped decode time.
     last: Option<u64>,
 
@@ -87,6 +93,24 @@ impl AvcMuxer {
     /// Maximum 90 kHz ticks between adjacent program clock references.
     //~ models itu-t-h222-0#2.7.2
     const INTERVAL: u64 = 9_000;
+
+    /// Choose the AVC profile, constraint flags and level for the entire stream.
+    /// These are the three bytes after the SPS NAL header when all sequence
+    /// parameter sets signal the same values. The caller verifies conformance
+    /// of every picture. The map permits AVC still pictures and uses explicit
+    /// timestamps without assuming a fixed frame rate.
+    //~ models itu-t-h222-0#2.6.65
+    #[must_use]
+    pub const fn new(profile: [u8; 3]) -> Self {
+        Self {
+            profile,
+            last: None,
+            tables: None,
+            table_counter: 0,
+            video_counter: 0,
+            pending: false,
+        }
+    }
 
     /// Emit clock-only packets as needed, then tables when due, then video.
     /// Repeat both tables before each random access point. For large access
@@ -202,7 +226,7 @@ impl Iterator for AvcPackets<'_> {
                 return Some(wire::association(counter));
             }
             self.mux.table_counter = (counter + 1) & 15;
-            return Some(wire::map(counter));
+            return Some(wire::map(counter, self.mux.profile));
         }
         if self.unit.bytes.is_empty() {
             return None;

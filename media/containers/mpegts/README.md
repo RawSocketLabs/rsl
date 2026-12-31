@@ -145,8 +145,12 @@ to the caller.
 Use `AvcMuxer` for one video program. Give it complete Annex B access units
 in **decode order**. The first must be a random access point. Include a
 four-byte start code and access unit delimiter first in each picture, then
-the active parameter sets at each random access point. The caller verifies
-the picture boundaries and marks independent pictures.
+every parameter set needed from each random access point onward before its
+first use. The caller verifies the picture boundaries and marks independent
+pictures. Supply the profile, constraint flags and level for the entire
+stream. When all SPS values agree, take the three bytes after the SPS NAL
+header. The PMT permits still pictures and includes the timing descriptor
+even when the sequence has no VUI timing. AVC 24-hour pictures are excluded.
 
 ```rust
 use media_mpegts::{AvcAccessUnit, AvcMuxer};
@@ -155,7 +159,8 @@ fn write_video<'a>(
     pictures: impl IntoIterator<Item = AvcAccessUnit<'a>>,
     mut out: impl std::io::Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut mux = AvcMuxer::default();
+    // For a Constrained Baseline stream at level 3.0.
+    let mut mux = AvcMuxer::new([66, 0xc0, 30]);
     for picture in pictures {
         for packet in mux.packets(picture)? {
             out.write_all(&packet)?;

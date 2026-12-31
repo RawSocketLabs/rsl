@@ -47,15 +47,22 @@ pub(super) fn association(counter: u8) -> Bytes {
     )
 }
 
-/// Version zero, one AVC stream with its own PCR.
+/// Version zero, one AVC stream with its own PCR. The video descriptor
+/// allows still pictures and leaves frame packing unspecified. Use the leak
+/// method, allow picture timing SEI, make no fixed-rate or POC assertion.
+/// The timing descriptor is required even for some streams with explicit
+/// PES timestamps, in particular when the SPS lacks VUI timing.
 //~ models itu-t-h222-0#2.4.4.9
-pub(super) fn map(counter: u8) -> Bytes {
+//~ models itu-t-h222-0#2.6.64
+//~ models itu-t-h222-0#2.6.66
+pub(super) fn map(counter: u8, [profile, flags, level]: [u8; 3]) -> Bytes {
     let [hi, lo] = (0xe000 | AvcMuxer::VIDEO_PID).to_be_bytes();
     table(
         AvcMuxer::MAP_PID,
         counter,
         &[
-            2, 0xb0, 18, 0, 1, 0xc1, 0, 0, hi, lo, 0xf0, 0, 0x1b, hi, lo, 0xf0, 0,
+            2, 0xb0, 28, 0, 1, 0xc1, 0, 0, hi, lo, 0xf0, 0, 0x1b, hi, lo, 0xf0, 10, 0x28, 4,
+            profile, flags, level, 0xbf, 0x2a, 2, 0x7e, 0x3f,
         ],
     )
 }

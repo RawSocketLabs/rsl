@@ -19,7 +19,7 @@ fn picture(dts: u64) -> AvcAccessUnit<'static> {
 
 #[test]
 fn one_picture_has_complete_tables_and_two_clock_references() {
-    let mut mux = AvcMuxer::default();
+    let mut mux = AvcMuxer::new([66, 0xc0, 30]);
     let mut packets = mux
         .packets(picture(AvcMuxer::LEAD))
         .unwrap()
@@ -63,11 +63,18 @@ fn one_picture_has_complete_tables_and_two_clock_references() {
         (stream.pid, stream.stream_type),
         (AvcMuxer::VIDEO_PID, 0x1b)
     );
+    assert_eq!(
+        stream
+            .descriptors
+            .map(|d| (d.tag, d.data))
+            .collect::<Vec<_>>(),
+        [(0x28, &[66, 0xc0, 30, 0xbf][..]), (0x2a, &[0x7e, 0x3f])]
+    );
     assert_eq!(programs.finish(), []);
 }
 
 fn roundtrip(bytes: &[u8], dts: u64, offset: u64) {
-    let mut mux = AvcMuxer::default();
+    let mut mux = AvcMuxer::new([66, 0xc0, 30]);
     let mut counters = Continuity::default();
     let mut pes = Pes::new(AvcMuxer::VIDEO_PID).unwrap();
     let pts = dts + offset;
@@ -141,7 +148,7 @@ proptest! {
 
 #[test]
 fn sparse_pictures_reordering_and_clock_wrap_keep_counters_and_cadence() {
-    let mut mux = AvcMuxer::default();
+    let mut mux = AvcMuxer::new([66, 0xc0, 30]);
     let mut history = Continuity::default();
     let mut dts = PesHeader::PERIOD - 3_003;
     let mut clocks = Vec::new();
@@ -190,8 +197,8 @@ fn sparse_pictures_reordering_and_clock_wrap_keep_counters_and_cadence() {
 #[test]
 fn reject_before_output_and_never_resume_after_a_partial_picture() {
     let start = AvcMuxer::LEAD;
-    assert_eq!(AvcMuxer::default().finish(), Err(MuxError::Start));
-    let mut mux = AvcMuxer::default();
+    assert_eq!(AvcMuxer::new([66, 0xc0, 30]).finish(), Err(MuxError::Start));
+    let mut mux = AvcMuxer::new([66, 0xc0, 30]);
     let first = picture(start);
     for (unit, fault) in [
         (
