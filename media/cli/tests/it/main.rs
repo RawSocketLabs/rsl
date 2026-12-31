@@ -84,7 +84,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 24);
+    assert_eq!(count, 25);
 }
 
 #[test]

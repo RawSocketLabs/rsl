@@ -14,7 +14,7 @@ use crate::with_causes;
 
 /// Make a picture of a video, or a smaller copy of an image
 ///
-/// Takes a picture of AV1, H.264 or Motion JPEG video in MP4, QuickTime, Matroska or WebM files.
+/// Takes a picture of AV1, H.264, VP9 or Motion JPEG video in MP4, QuickTime, Matroska or WebM files.
 /// It also reads JPEG and PNG images. The new file is PNG or JPEG, as its name says.
 /// The picture is turned and cropped as players show it, its pixels are square, and it is
 /// never made larger. A photo is turned as the camera noted, and nothing else that is noted in it is copied.

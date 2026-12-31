@@ -234,7 +234,7 @@ more than about two milliseconds.
 - Convert Ogg files with anything but Opus, such as Vorbis, or copy what is in one into another file.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
-- Make a picture of HDR video, AV1 tile lists, interlaced Motion JPEG or the kind QuickTime calls `mjpb`.
+- Make a picture of HDR video, AV1 tile lists, VP9 with extra block data such as transparency, interlaced Motion JPEG or the kind QuickTime calls `mjpb`.
 - Make a smaller image of one in HDR, or of a HEIC, AVIF, WebP or GIF file. JPEG files with four colors, as for print,
   can't be read at all, and neither can images of more than 256 MiB.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
@@ -375,7 +375,7 @@ and with square pixels. If those of the video are not square, the picture gets s
 direction. It is never made larger, so `--width` and `--height` are the most it may have, and with both it fits into
 both.
 
-The video can be AV1, H.264 or Motion JPEG. `--at` takes the picture on screen at that time. In this AV1 clip,
+The video can be AV1, H.264, VP9 or Motion JPEG. `--at` takes the picture on screen at that time. In this AV1 clip,
 the frame that comes on at 1.2 seconds was decoded earlier and held to show at that moment. Its film grain
 is added when it is shown.
 
@@ -383,6 +383,16 @@ is added when it is shown.
 $ rmedia thumbnail av1.webm still.png --at 1.25 --width 70
 still.png  PNG  70x40  6.0 kB
 shows av1.webm at 0:01.200
+```
+
+For this VP9 video, the frame at 1.235 seconds is still on screen at 1.25. A packet can hold several
+pictures at that time. If it shows several sizes of the same picture, the last one is used.
+
+```console
+$ rmedia thumbnail talk.webm preview.png --at 1.25 --width 80
+preview.png  PNG  80x45  4.2 kB
+shows talk.webm at 0:01.235
+colors assumed: track 0 does not say how they are stored, and they are read as those of standard definition (BT.601)
 ```
 
 Decoding can start at a keyframe, usually one every few seconds. For a quicker preview, `--keyframe` takes

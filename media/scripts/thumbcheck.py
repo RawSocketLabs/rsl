@@ -5,12 +5,13 @@
 # ///
 """Check the pictures of `rmedia thumbnail` against those that FFmpeg makes.
 
-thumbcheck.py <RMEDIA> [COUNT] [--seed <FIRST>] [--keep <DIR>] [--av1]
+thumbcheck.py <RMEDIA> [COUNT] [--seed <FIRST>] [--keep <DIR>] [--av1 | --vp9]
 
 Makes COUNT clips of H.264 with NVENC or x264, or of Motion JPEG. With --av1 it makes AV1 with libaom instead, some
-with film grain. It varies size, frame rate, keyframe interval, picture order, bit depth, shape of pixels, colors,
-orientation and container, then cuts at a random time. It asks for pictures with and without `--at` and `--keyframe`.
-It finds the matching frame among those PyAV decodes. FFmpeg's zscale converts that frame to RGB and NumPy
+with film grain. With --vp9 it makes VP9 with libvpx, including RGB, 4:4:0 and odd picture sizes. It varies size,
+frame rate, keyframe interval, picture order, bit depth, shape of pixels, colors, orientation and container, then
+cuts at a random time. It asks for pictures with and without `--at` and `--keyframe`. It finds the matching frame
+among those PyAV decodes. For VP9, libvpx supplies the pixels. FFmpeg's zscale converts YUV to RGB and NumPy
 turns and resizes it.
 
 No sample may be off by more than 1 of 255. It is 4 for Motion JPEG, whose decoders may round differently, and where colors
@@ -61,13 +62,13 @@ def run(*command, **more):
     return subprocess.run([str(part) for part in command], capture_output=True, **more)
 
 
-def make(pick, folder, av1):
+def make(pick, folder, codec):
     """A clip, and what is odd about it."""
     usual = [(1280, 720), (720, 480), (720, 576), (640, 578)]
     small = (2 * pick.randint(80, 200), 2 * pick.randint(60, 120))
     width, height = pick.choice(usual) if pick.random() < 0.15 else small
     rate = pick.choice(["25", "30000/1001", "50", "24"])
-    bits = pick.choice([8, 8, 10, 12] if av1 else [8, 8, 8, 10])
+    bits = pick.choice([8, 8, 10, 12] if codec else [8, 8, 8, 10])
     reordered = pick.choice([0, 0, 1, 2, 3])
     gop = pick.randint(reordered + 2, 40)
     seconds = pick.uniform(1.5, 5)
@@ -78,8 +79,8 @@ def make(pick, folder, av1):
     turned = pick.choice([0, 0, 90, 180, 270])
     is_flipped = pick.random() < 0.3
     cut = pick.choice([0, 0, pick.uniform(0.1, 1)])
-    kind = pick.choice(["mp4", "webm" if av1 else "mov", "mkv", "frag.mp4"])
-    coder = "AV1" if av1 else pick.choice(["NVENC", "x264", "MJPEG"])
+    kind = pick.choice(["mp4", "webm" if codec else "mov", "mkv", "frag.mp4"])
+    coder = codec or pick.choice(["NVENC", "x264", "MJPEG"])
     quantizer = pick.randint(10, 35)
 
     first = folder / "first.mp4"
@@ -98,6 +99,29 @@ def make(pick, folder, av1):
             coded += ["-colorspace", matrix, "-color_primaries", primaries or "unknown", "-color_trc", "bt709"]
         if pick.random() < 0.5:
             coded += ["-aom-params", f"film-grain-test={pick.randint(1, 16)}"]
+    elif coder == "VP9":
+        # MP4 has no 4:4:0 entry in vpcC. Matroska carries the layout in the stream.
+        layouts = ["yuv420p", "yuv422p", "yuv444p", "gbrp"]
+        if kind in ("webm", "mkv"):
+            layouts.append("yuv440p")
+            first = folder / f"first.{kind}"
+        layout = pick.choice(layouts)
+        shown = layout + (f"{bits}le" if bits > 8 else "")
+        if pick.random() < 0.5:
+            width += pick.randint(0, 1)
+            height += pick.randint(0, 1)
+        location = pick.choice(["left", "topleft"])
+        source += f",format={shown},scale={width}:{height},format={shown},setsar={shape}"
+        video = ["-f", "lavfi", "-i", source]
+        if layout == "gbrp":
+            matrix, primaries, is_full = "rgb", "bt709", True
+        else:
+            matrix = primaries = pick.choice([None, "bt709", "smpte170m"])
+        coded = ["-c:v", "libvpx-vp9", "-threads", 1, "-speed", 4, "-g", gop, "-crf", quantizer, "-b:v", 0]
+        coded += ["-pix_fmt", shown, "-color_range", "pc" if is_full else "tv", "-chroma_sample_location", location]
+        if matrix:
+            transfer = "iec61966-2-1" if layout == "gbrp" else "bt709"
+            coded += ["-colorspace", matrix, "-color_primaries", primaries, "-color_trc", transfer]
     elif coder == "MJPEG":
         # Each picture is a keyframe, and there is only one way to store the colors.
         shown, matrix, primaries = pick.choice(["yuvj420p", "yuvj422p", "yuvj444p"]), None, None
@@ -219,6 +243,19 @@ def edits(clip):
     return found
 
 
+def vp9_siting(clip, video):
+    """PyAV exposes the Matroska fields but does not report the chroma position from vpcC."""
+    if clip.suffix in (".webm", ".mkv"):
+        location = video.codec_context.chroma_sample_location
+        if not location:
+            return "left" if "440" in video.format.name else "topleft"
+        return {1: "left", 3: "topleft"}[location]
+    entries = atoms(clip.read_bytes(), b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd")
+    entry = next(entry for table in entries for entry in atoms(table[8:], b"vp09"))
+    setup = next(atoms(entry[78:], b"vpcC"))
+    return "left" if ((setup[6] >> 1) & 7) == 0 else "topleft"
+
+
 def frames(clip):
     """The shape of the pixels, and all frames that are shown: when, whether each is a keyframe, which one of all that are
     decoded, and how to read its planes. Then about when the last one ends."""
@@ -241,6 +278,9 @@ def frames(clip):
         ends = sorted(times[video.index])
         final = 2 * ends[-1] - ends[-2]
         is_jpeg = video.codec_context.name == "mjpeg"
+        siting = "center" if is_jpeg else "left"
+        if video.codec_context.name == "vp9":
+            siting = vp9_siting(clip, video)
         ends = dict(zip(ends, ends[1:]))
         for number, frame in enumerate(opened.decode(video)):
             time = frame.pts * frame.time_base
@@ -249,7 +289,12 @@ def frames(clip):
                 continue
             # JPEG images have the primaries of sRGB, and only full range.
             colors = (int(frame.colorspace), 1 if is_jpeg else int(frame.color_primaries), int(frame.color_range))
-            look = (frame.format.name, frame.width, frame.height, *colors, "center" if is_jpeg else "left")
+
+            # These VP9 clips signal SMPTE-170 (color_space 3). PyAV exposes
+            # its BT.601 matrix and leaves the primaries unknown.
+            if video.codec_context.name == "vp9" and colors[:2] == (6, 2):
+                colors = (6, 6, colors[2])
+            look = (frame.format.name, frame.width, frame.height, *colors, siting)
             found.append((empty + max(time - start, 0) - first, frame.key_frame, number, look))
     end = empty + (length or final - start) - first
     return shape, sorted(found, key=lambda frame: frame[0]), end
@@ -260,12 +305,36 @@ def depth(name):
     return 12 if name.endswith("12le") else 10 if name.endswith("10le") else 8
 
 
+def vp9_planes(clip, wanted, options):
+    """Use system libvpx for pixels. Some builds of PyAV lack high-bit-depth libvpx,
+    and FFmpeg's native decoder can disagree on high-bit-depth RGB."""
+    numbers = sorted({frame[2] for frame in wanted})
+    select = "+".join(f"eq(n\\,{n})" for n in numbers)
+    ignore = ["-ignore_editlist", 1] if options else []
+    done = run("ffmpeg", "-v", "error", "-xerror", "-noautorotate", *ignore, "-c:v", "libvpx-vp9", "-threads", 1,
+               "-i", clip, "-map", "0:v:0", "-vf", f"select={select}", "-fps_mode", "passthrough", "-frames:v",
+               len(numbers), "-threads", 1, "-f", "rawvideo", "-")
+    if done.returncode or done.stderr:
+        sys.exit(done.stderr.decode())
+    name, width, height, *_ = wanted[0][3]
+    sx = 2 if "420" in name or "422" in name else 1
+    sy = 2 if "420" in name or "440" in name else 1
+    samples = width * height + 2 * ((width + sx - 1) // sx) * ((height + sy - 1) // sy)
+    size = samples * (2 if depth(name) > 8 else 1)
+    if len(done.stdout) != len(numbers) * size:
+        raise ValueError("unexpected number or size of VP9 pictures")
+    planes = {n: done.stdout[i * size : (i + 1) * size] for i, n in enumerate(numbers)}
+    return [(time, is_key, planes[number], look) for time, is_key, number, look in wanted]
+
+
 def with_planes(clip, wanted):
     """These frames with their planes in place of their numbers."""
     options = {} if clip.suffix in (".mkv", ".webm") else {"ignore_editlist": "1"}
     numbers = {frame[2] for frame in wanted}
     planes = {}
     with av.open(str(clip), options=options) as opened:
+        if opened.streams.video[0].codec_context.name == "vp9":
+            return vp9_planes(clip, wanted, options)
         for number, frame in enumerate(opened.decode(opened.streams.video[0])):
             if number in numbers:
                 size = 2 if depth(frame.format.name) > 8 else 1
@@ -283,6 +352,8 @@ def colors_of(look):
     _, width, height, matrix, primaries, *_ = look
     is_large = width >= 1280 or height > 576
     usual = 1 if is_large or matrix == 1 else {480: 6, 576: 5}.get(height, 1)
+    if matrix == 0:
+        return 0, 1, None
     if matrix == 2:
         return (1, usual, "(BT.709)") if is_large else (6, usual, "(BT.601)")
     if primaries != 2:
@@ -303,22 +374,52 @@ def widened(planes, bits, luma, whole):
     return wide.round().clip(0, 65535).astype("<u2").tobytes()
 
 
-def rendered(frame, matrix):
-    """The frame in RGB at its own size, turned, and still of its own primaries."""
+def rgb(frame):
+    """Planes as RGB values, with 16-bit precision for chroma interpolation."""
     planes, (name, width, height, *_, extent, siting) = frame[2:]
+    if name.startswith("gbrp"):
+        samples = np.frombuffer(planes, "u1" if depth(name) == 8 else "<u2")
+        green, blue, red = samples.reshape(3, height, width).astype(float)
+        return np.stack([red, green, blue], axis=2) * (255 / (2**depth(name) - 1))
     names = {number: name for name, number in COLORS.items()}
     space, primaries, _ = colors_of(frame[3])
     kept = names[primaries]
     whole = "full" if extent == 2 else "limited"
+    planes = widened(planes, depth(name), width * height, whole)
+    layout = re.search("4..", name)[0]
+
+    # zscale needs whole groups of samples. Extend only the last row or column of luma.
+    rows = height + (height % 2 if layout in ("420", "440") else 0)
+    cols = width + (width % 2 if layout in ("420", "422") else 0)
+    flip = layout == "440"
+    if (rows, cols) != (height, width) or flip:
+        values = np.frombuffer(planes, "<u2")
+        luma = values[: width * height].reshape(height, width)
+        luma = np.pad(luma, ((0, rows - height), (0, cols - width)), mode="edge")
+        chroma = values[width * height :]
+        if flip:
+            # FFmpeg has no 16-bit 4:4:0. Turn all three planes into 4:2:2 and turn the RGB result back.
+            luma = luma.T
+            chroma = chroma.reshape(2, rows // 2, cols).transpose(0, 2, 1)
+            rows, cols, layout = cols, rows, "422"
+            siting = "center" if siting == "left" else "left"
+        planes = luma.tobytes() + chroma.tobytes()
     convert = f"zscale=f=bilinear:min={names[space]}:pin={kept}:tin=bt709:rin={whole}:cin={siting}"
     convert += f":m=gbr:p={kept}:t=bt709:r=full:d=none,format=gbrp16le"
-    raw = ["-f", "rawvideo", "-pix_fmt", f"yuv{re.search('4..', name)[0]}p16le", "-s", f"{width}x{height}", "-i", "-"]
-    planes = widened(planes, depth(name), width * height, whole)
+    raw = ["-f", "rawvideo", "-pix_fmt", f"yuv{layout}p16le", "-s", f"{cols}x{rows}", "-i", "-"]
     done = run("ffmpeg", "-v", "error", *raw, "-vf", convert, "-f", "rawvideo", "-", input=planes)
     if done.returncode or done.stderr:
         sys.exit(done.stderr.decode())
-    green, blue, red = np.frombuffer(done.stdout, "<u2").reshape(3, height, width).astype(float) / 257
+    green, blue, red = np.frombuffer(done.stdout, "<u2").reshape(3, rows, cols).astype(float) / 257
     picture = np.stack([red, green, blue], axis=2)
+    if flip:
+        picture = picture.transpose(1, 0, 2)
+    return picture[:height, :width]
+
+
+def rendered(frame, matrix):
+    """The frame in RGB at its own size, turned, and still of its own primaries."""
+    picture = rgb(frame)
     (a, b), (c, d) = matrix
     if a == 0:
         # Its columns are the new rows.
@@ -357,12 +458,12 @@ def shrunk(picture, size, primaries):
 
 
 def check(job):
-    rmedia, seed, keep, av1 = job
+    rmedia, seed, keep, codec = job
     pick = random.Random(seed)
     results = []
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
-        clip, odd = make(pick, folder, av1)
+        clip, odd = make(pick, folder, codec)
         matrix = turn(clip)
         shape, shown, final = frames(clip)
         keys = [frame for frame in shown if frame[1]]
@@ -476,7 +577,7 @@ def compare(new, said, code, bounds, expected, source, shape, matrix):
     # In full range, the least samples of color are below what zscale can take.
     planes, (name, width, height, _, _, extent, _) = expected[2:]
     samples = np.frombuffer(planes, "<u2" if depth(name) > 8 else "u1")
-    is_cut = extent == 2 and samples[width * height :].min() == 0
+    is_cut = not name.startswith("gbrp") and extent == 2 and samples[width * height :].min() == 0
     if off.max() > (4 if is_jpeg or is_cut else 1):
         return f"off by {off.max():.1f}"
     for other in others:
@@ -491,9 +592,13 @@ def main():
     parser.add_argument("count", type=int, nargs="?", default=100)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--keep", type=Path, help="a folder for clips with a wrong picture")
-    parser.add_argument("--av1", action="store_true", help="check AV1 with libaom, including film grain")
+    codec = parser.add_mutually_exclusive_group()
+    codec.add_argument("--av1", dest="codec", action="store_const", const="AV1", help="check AV1 with libaom, including film grain")
+    codec.add_argument("--vp9", dest="codec", action="store_const", const="VP9", help="check VP9 with libvpx at 8, 10 and 12 bits")
     asked = parser.parse_args()
-    jobs = [(asked.rmedia.resolve(), asked.seed + nth, asked.keep, asked.av1) for nth in range(asked.count)]
+    if asked.count < 1:
+        parser.error("choose at least one clip")
+    jobs = [(asked.rmedia.resolve(), asked.seed + nth, asked.keep, asked.codec) for nth in range(asked.count)]
     counts = Counter()
     # NVENC only takes a few clips at a time.
     with ProcessPoolExecutor(8) as pool:

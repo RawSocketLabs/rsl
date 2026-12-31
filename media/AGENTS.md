@@ -302,5 +302,6 @@ media/scripts/cutcheck_matroska.py "$TMPDIR/clips"    # the same for Matroska an
 media/scripts/convertcheck.py "$TMPDIR/convert"    # the same for WAV and FLAC files that rmedia converts FLAC, Opus and PCM to
 media/scripts/thumbcheck.py target/release/rmedia    # thumbnails must be the pictures that FFmpeg decodes, turned and scaled
 media/scripts/thumbcheck.py target/release/rmedia --av1    # with AV1, including film grain and 12-bit pictures
+uv run --offline media/scripts/thumbcheck.py target/release/rmedia --vp9    # VP9 from libvpx, including odd sizes, 4:4:0 and RGB
 media/scripts/imagecheck.py target/release/rmedia "$TMPDIR/image"    # the same for images, against Pillow, LittleCMS and ImageMagick
 ```
