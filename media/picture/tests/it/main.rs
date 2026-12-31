@@ -101,6 +101,63 @@ proptest! {
 }
 
 #[test]
+fn a_shared_picture_must_be_released_before_reusing_its_first_plane() {
+    let edges = Edges {
+        left: 2,
+        top: 2,
+        right: 1,
+        bottom: 1,
+    };
+    let mut format = Format::new(3, 5, Layout::Yuv420, 8);
+    format.color = Color {
+        range: Range::Limited,
+        ..Color::UNKNOWN
+    };
+    format.siting = media_picture::Siting::TopLeft;
+    let mut frame = Frame::<u8>::new(format, edges, MOST).unwrap();
+    let samples = frame.stored_mut(0).into_samples();
+    samples[14..17].copy_from_slice(&[0, 16, 255]);
+    let original = samples.as_ptr();
+    let picture = Picture::from(frame);
+    assert_eq!(picture.sample_bytes(), 6 * 8 + 2 * 3 * 4);
+    let copy = picture.clone();
+    let picture = picture.try_into_alpha().unwrap_err();
+    assert_eq!(picture.format(), &format);
+    drop(copy);
+    let alpha = picture.try_into_alpha().unwrap();
+    let mut gray = Format::new(3, 5, Layout::Gray, 8);
+    gray.color.range = Range::Full;
+    assert_eq!(alpha.format(), &gray);
+    assert_eq!(alpha.sample_bytes(), 6 * 8);
+    let Picture::Eight(alpha) = alpha else {
+        panic!("8 bits")
+    };
+    assert_eq!(alpha.stored(0).samples().as_ptr(), original);
+    assert_eq!(alpha.plane(0).row(0), [0, 16, 255]);
+    assert_eq!(alpha.stored(1).samples(), []);
+}
+
+#[test]
+fn an_alpha_plane_keeps_the_storage_width_and_the_active_bit_depth() {
+    let format = Format::new(3, 3, Layout::Yuv444, 12);
+    let mut frame = Frame::<u16>::new(format, Edges::default(), MOST).unwrap();
+    frame.stored_mut(0).into_samples()[4] = 4095;
+    let frame = Arc::new(frame);
+    let weak = Arc::downgrade(&frame);
+    let picture = Picture::from(frame);
+    assert_eq!(picture.sample_bytes(), 54);
+    let picture = picture.try_into_alpha().unwrap_err();
+    drop(weak);
+    let alpha = picture.try_into_alpha().unwrap();
+    assert_eq!(alpha.sample_bytes(), 18);
+    assert_eq!(alpha.format().luma_bits, 12);
+    let Picture::Sixteen(alpha) = alpha else {
+        panic!("12 bits")
+    };
+    assert_eq!(alpha.plane(0).row(1), [0, 4095, 0]);
+}
+
+#[test]
 fn frames_that_can_not_be() {
     let none = Edges::default();
     let format = |width, height| Format::new(width, height, Layout::Yuv420, 8);

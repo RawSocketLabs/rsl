@@ -4,7 +4,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
 
-use crate::{Error, Format, Plane, PlaneMut, Sample};
+use crate::{Error, Format, Layout, Plane, PlaneMut, Range, Sample};
 
 /// A picture whose samples are of one type. It is what a decoder writes to.
 #[derive(Clone)]
@@ -154,6 +154,50 @@ impl<S> fmt::Debug for Frame<S> {
 }
 
 impl Picture {
+    /// Bytes of stored samples, including hidden edges and all color planes. This
+    /// counts the picture once, regardless of how many references there are to it.
+    #[must_use]
+    pub fn sample_bytes(&self) -> u64 {
+        fn bytes<S>(frame: &Frame<S>) -> u64 {
+            // Frame::new checked the sum against the caller's u64 limit.
+            frame
+                .planes
+                .iter()
+                .map(|plane| size_of_val(plane.samples.as_slice()) as u64)
+                .sum()
+        }
+        match self {
+            Self::Eight(frame) => bytes(frame),
+            Self::Sixteen(frame) => bytes(frame),
+        }
+    }
+
+    /// Reuse the first plane as a full-range alpha mask. The samples are kept
+    /// exactly as encoded, including hidden edges. This drops all other planes
+    /// and clears the color description. It does no color or range conversion.
+    ///
+    /// For codecs that carry transparency in a second picture, drop the decoder
+    /// and its reference slots before calling this.
+    ///
+    /// # Errors
+    ///
+    /// Returns the original picture if another strong or weak reference exists.
+    pub fn try_into_alpha(mut self) -> Result<Self, Self> {
+        fn keep<S>(frame: &mut Arc<Frame<S>>) -> Option<()> {
+            let frame = Arc::get_mut(frame)?;
+            frame.planes.truncate(1);
+            let old = frame.format;
+            frame.format = Format::new(old.width, old.height, Layout::Gray, old.luma_bits);
+            frame.format.color.range = Range::Full;
+            Some(())
+        }
+        let kept = match &mut self {
+            Self::Eight(frame) => keep(frame),
+            Self::Sixteen(frame) => keep(frame),
+        };
+        if kept.is_some() { Ok(self) } else { Err(self) }
+    }
+
     /// How large it is and what its samples mean.
     #[must_use]
     pub fn format(&self) -> &Format {
