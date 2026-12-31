@@ -54,6 +54,9 @@ pub enum WriteError {
     /// per full 255 bytes and one more for its end, even if empty.
     TooLarge,
 
+    /// The caller's output buffer cannot grow to hold this page.
+    NoSpace,
+
     /// All ones is reserved for pages on which no packet ends.
     Position,
 
@@ -67,6 +70,7 @@ impl fmt::Display for WriteError {
             Self::Empty => "an Ogg page needs at least one packet",
             Self::First => "the first Ogg page needs exactly one packet",
             Self::TooLarge => "the packets need more than 255 Ogg segments",
+            Self::NoSpace => "the output buffer cannot hold another Ogg page",
             Self::Position => "the Ogg granule position is reserved for a partial packet",
             Self::Finished => "the Ogg stream has already ended",
         })
@@ -105,6 +109,9 @@ impl Writer {
 
     /// Append one page. The first call must supply just the identification
     /// header. Keep any other header packets separate from media data.
+    /// Supply positions in playback order according to the codec. They
+    /// may repeat, as on the two header pages of Ogg Opus. This writer
+    /// cannot infer or validate their timing from the packet bytes.
     ///
     /// # Errors
     ///
@@ -173,7 +180,9 @@ impl Writer {
         }
         let length = u8::try_from(segments).map_err(|_| WriteError::TooLarge)?;
         let start = output.len();
-        output.reserve(Header::SIZE + segments + bytes);
+        output
+            .try_reserve(Header::SIZE + segments + bytes)
+            .map_err(|_| WriteError::NoSpace)?;
         output.extend(Header::MARKER);
         let flags = u8::from(first) * Header::FIRST + u8::from(last) * Header::LAST;
         output.extend([0, flags]);
