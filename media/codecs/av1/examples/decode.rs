@@ -110,6 +110,20 @@ fn decode<'a>(
     Ok(count)
 }
 
+/// The three count bytes of Argon metadata type 30, followed by AV1 trailing bits.
+fn tile_counts(body: &[u8]) -> Result<(usize, usize), &'static str> {
+    let &[count @ 1..=128, high, low, 0x80, ref padding @ ..] = body else {
+        return Err("invalid tile metadata");
+    };
+    if padding.iter().any(|&byte| byte != 0) {
+        return Err("invalid tile metadata padding");
+    }
+    Ok((
+        usize::from(count),
+        usize::from(u16::from_be_bytes([high, low])),
+    ))
+}
+
 /// Argon sections 9.3 to 9.6. Its application-specific metadata supplies the counts.
 /// The reference checksum covers only the tiles, each in plane order, with no empty cells.
 fn tiles(stream: &[u8], most: u64, file: &mut dyn Write) -> Result<usize, Box<dyn Error>> {
@@ -120,17 +134,10 @@ fn tiles(stream: &[u8], most: u64, file: &mut dyn Write) -> Result<usize, Box<dy
     let mut counts = None;
     let (header, expected) = loop {
         let unit = units.next().ok_or("missing camera header")??;
-        if let Some((30, body)) = unit.metadata()? {
-            let &[count @ 1..=128, high, low, ..] = body else {
-                return Err("invalid anchor count".into());
-            };
-            let lists = u16::from_be_bytes([high, low]);
-            if counts
-                .replace((usize::from(count), usize::from(lists)))
-                .is_some()
-            {
-                return Err("duplicate tile metadata".into());
-            }
+        if let Some((30, body)) = unit.metadata()?
+            && counts.replace(tile_counts(body)?).is_some()
+        {
+            return Err("duplicate tile metadata".into());
         }
         if unit.kind == Kind::FrameHeader
             && let Some((count, lists)) = counts
@@ -235,4 +242,14 @@ fn samples(file: &mut dyn Write, picture: &Picture) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn tile_counts_require_the_stop_bit_and_zero_padding() {
+    assert_eq!(tile_counts(&[1, 0, 1, 0x80]), Ok((1, 1)));
+    assert_eq!(tile_counts(&[128, 1, 2, 0x80, 0, 0]), Ok((128, 258)));
+    assert!(tile_counts(&[1, 0, 1]).is_err());
+    assert!(tile_counts(&[1, 0, 1, 0]).is_err());
+    assert!(tile_counts(&[1, 0, 1, 0x80, 1]).is_err());
+    assert!(tile_counts(&[129, 0, 1, 0x80]).is_err());
 }
