@@ -6,7 +6,7 @@ use core::ops::Range;
 
 use crate::Error;
 use crate::frame::Size;
-use crate::tile::motion::Vector;
+use crate::tile::motion::Motion;
 use crate::tile::size::{BlockSize, TransformSize};
 
 /// How samples are predicted from those around them (`intra_frame_y_mode` and `uv_mode`).
@@ -188,6 +188,16 @@ impl Palettes {
     }
 }
 
+/// The two kinds of prediction use the same space in the frame's block table.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Prediction {
+    /// From samples around the block.
+    Intra(Intra),
+
+    /// From another frame or a copy in this one.
+    Motion(Motion),
+}
+
 /// What is known of a block.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Block {
@@ -205,10 +215,29 @@ pub(super) struct Block {
     /// To which segment it belongs (`segment_id`).
     pub(super) segment: u8,
 
+    /// Whether it takes its segment from the previous map (`seg_id_predicted`).
+    pub(super) predicted_segment: bool,
+
+    /// Whether both references and their motion are implicit (`skip_mode`).
+    pub(super) skip_mode: bool,
+
+    /// Samples to which the transformed residual will be added.
+    pub(super) prediction: Prediction,
+
+    /// The size of its transforms of brightness (`TxSize`).
+    pub(super) transform: TransformSize,
+
+    /// By how much the strengths of the loop filter are changed (`DeltaLF`).
+    pub(super) filter_changes: [i8; 4],
+}
+
+/// Prediction from samples in the same picture, without a displacement.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Intra {
     /// How brightness is predicted (`YMode`).
     pub(super) mode: Mode,
 
-    /// By how many steps of 3 degrees its direction is turned: -3 to 3 (`AngleDeltaY`).
+    /// By how many steps of 3 degrees its direction is turned (`AngleDeltaY`).
     pub(super) angle: i8,
 
     /// The filter that predicts brightness, if there is one. The mode is [`Mode::Dc`] then.
@@ -219,21 +248,40 @@ pub(super) struct Block {
 
     /// Where each plane's colors are.
     pub(super) palettes: Palettes,
+}
 
-    /// Displacement of a copy within the tile. A copy cannot refer to itself.
-    pub(super) copy: Vector,
-
-    /// The size of its transforms of brightness (`TxSize`).
-    pub(super) transform: TransformSize,
-
-    /// By how much the strengths of the loop filter are changed (`DeltaLF`).
-    pub(super) filter_changes: [i8; 4],
+impl Default for Intra {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Dc,
+            angle: 0,
+            filter: None,
+            chroma: None,
+            palettes: Palettes::default(),
+        }
+    }
 }
 
 impl Block {
     /// Whether prediction uses motion, including copies from the same picture (`is_inter`).
     pub(super) fn is_inter(&self) -> bool {
-        self.copy != Vector::ZERO
+        matches!(self.prediction, Prediction::Motion(_))
+    }
+
+    /// A neighbor predicted by motion has no colors to reuse and no direction.
+    pub(super) fn intra(&self) -> Intra {
+        match self.prediction {
+            Prediction::Intra(intra) => intra,
+            Prediction::Motion(_) => Intra::default(),
+        }
+    }
+
+    /// The motion used for prediction. An intra neighbor has no external references.
+    pub(super) fn motion(&self) -> Motion {
+        match self.prediction {
+            Prediction::Motion(motion) => motion,
+            Prediction::Intra(_) => Motion::INTRA,
+        }
     }
 }
 

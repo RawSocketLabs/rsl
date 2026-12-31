@@ -6,7 +6,7 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 
 use crate::clips::{BROKEN, RANDOM};
-use crate::pictures::{FILTERED, MADE, decode};
+use crate::pictures::{FILTERED, INTER, MADE, decode};
 
 /// Reads all units, and counts those that say something of a frame.
 fn count(stream: &[u8]) -> usize {
@@ -73,10 +73,10 @@ proptest! {
     /// Whatever is broken, a picture is never larger than allowed.
     #[test]
     fn damaged_pictures_do_not_panic(
-        filtered: bool,
+        source in prop::sample::select([FILTERED, INTER, MADE].as_slice()),
         flips in vec((any::<prop::sample::Index>(), 0..8_u32), 1..40),
     ) {
-        let mut stream = if filtered { FILTERED } else { MADE }.to_vec();
+        let mut stream = source.to_vec();
         for (at, bit) in flips {
             let at = at.index(stream.len());
             stream[at] ^= 1_u8 << bit;

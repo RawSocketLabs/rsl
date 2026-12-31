@@ -1,8 +1,8 @@
-//! Decodes AV1, the video codec of the Alliance for Open Media. So far that is what a stream says about any of its frames, and
-//! the pictures of keyframes and independent intra-only frames.
+//! Decodes AV1, the video codec of the Alliance for Open Media.
 //!
-//! [`Decoder`] handles copies within a picture and makes pictures at their full width after deblocking, directional
-//! filtering, upscaling and restoration. Frames that depend on others and film grain still give [`Error::Unsupported`].
+//! [`Decoder`] takes units in stream order and returns pictures in display order. It keeps the pictures needed for
+//! prediction and applies deblocking, directional filtering, upscaling and restoration. Frames with film grain still
+//! give [`Error::Unsupported`].
 //!
 //! [`Headers`] only reads what a stream says about its sequences and frames:
 //!

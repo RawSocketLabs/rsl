@@ -68,7 +68,7 @@ fn selectable_transforms_of_copies_cost_one_byte_per_unit() {
 }
 
 /// The fourth picture in this clip is 39 samples across before widening and 78 afterwards.
-fn widened() -> Arc<Frame> {
+pub(super) fn widened() -> Arc<Frame> {
     let mut headers = Headers::new();
     Units::new(include_bytes!("../../tests/clips/filtered.obu"))
         .filter_map(|unit| match headers.read(&unit.unwrap()).unwrap()? {
@@ -182,9 +182,14 @@ fn each_tile(stream: &[u8], mut then: impl FnMut(&Frame, &mut State<u16>, u32, &
     for unit in Units::new(stream) {
         let unit = unit.expect("a unit");
         let (header, tiles) = headers.read_all(&unit).expect("a header");
-        if let Some(Header::New(frame)) = header {
-            let state = state(&frame);
-            open = Some((frame, state));
+        if let Some(header) = header {
+            open = match header {
+                Header::New(frame) if frame.inter.is_none() => {
+                    let state = state(&frame);
+                    Some((frame, state))
+                }
+                _ => None,
+            };
         }
         let (Some(mut tiles), Some((frame, state))) = (tiles, &mut open) else {
             continue;

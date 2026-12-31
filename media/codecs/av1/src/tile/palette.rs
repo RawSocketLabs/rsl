@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use crate::Error;
 use crate::tile::Tile;
-use crate::tile::block::{Block, Mode, Palette};
+use crate::tile::block::{Block, Intra, Mode, Palette};
 use crate::tile::canvas::Pixel;
 use crate::tile::cdfs::Palettes;
 use crate::tile::symbols::Symbols;
@@ -141,7 +141,8 @@ impl<S: Pixel> Tile<'_, S> {
     /// Reads the palettes of a block, of which `above` and `left` are the neighbors (`palette_mode_info`).
     pub(super) fn read_palettes(
         &mut self,
-        block: &mut Block,
+        block: &Block,
+        intra: &mut Intra,
         above: Option<&Block>,
         left: Option<&Block>,
     ) -> Result<(), Error> {
@@ -152,26 +153,26 @@ impl<S: Pixel> Tile<'_, S> {
         let near_above = above.filter(|_| !block.row.is_multiple_of(16));
         let cdfs = &mut self.cdfs.palettes;
 
-        if block.mode == Mode::Dc {
+        if intra.mode == Mode::Dc {
             let context = iter::chain(above, left)
-                .filter(|near| near.palettes.get(0).count > 0)
+                .filter(|near| near.intra().palettes.get(0).count > 0)
                 .count();
             if self.symbols.is(&mut cdfs.has_luma[size][context]) {
                 let count = self.symbols.next(&mut cdfs.size[0][size]) + 2;
                 let near = self.state.blocks.near_colors(0, near_above, left);
                 let colors = read_colors(&mut self.symbols, &near, count, bits, 1);
-                block
+                intra
                     .palettes
                     .set(0, self.state.blocks.add_palette(colors.get())?);
             }
         }
-        if block.chroma.is_some_and(|chroma| chroma.mode == Mode::Dc) {
-            let context = usize::from(block.palettes.get(0).count > 0);
+        if intra.chroma.is_some_and(|chroma| chroma.mode == Mode::Dc) {
+            let context = usize::from(intra.palettes.get(0).count > 0);
             if self.symbols.is(&mut cdfs.has_chroma[context]) {
                 let count = self.symbols.next(&mut cdfs.size[1][size]) + 2;
                 let near = self.state.blocks.near_colors(1, near_above, left);
                 let colors = read_colors(&mut self.symbols, &near, count, bits, 0);
-                block
+                intra
                     .palettes
                     .set(1, self.state.blocks.add_palette(colors.get())?);
                 let colors = read_second_colors(&mut self.symbols, count, bits);
@@ -182,7 +183,7 @@ impl<S: Pixel> Tile<'_, S> {
     }
 
     /// Reads which color each sample of a block has (`palette_tokens`).
-    pub(super) fn read_indexes(&mut self, block: &Block) {
+    pub(super) fn read_indexes(&mut self, block: &Block, intra: &Intra) {
         let blocks = &self.state.blocks;
         let (width, height) = block.size.units();
         let inside = (
@@ -190,7 +191,7 @@ impl<S: Pixel> Tile<'_, S> {
             height.min(blocks.rows - block.row),
         );
         for kind in 0..2 {
-            let palette = block.palettes.get(kind);
+            let palette = intra.palettes.get(kind);
             if palette.count == 0 {
                 continue;
             }
@@ -216,8 +217,9 @@ impl<S: Pixel> Tile<'_, S> {
 impl super::block::Blocks {
     /// The colors that the blocks above and to the left have (`get_palette_cache`).
     fn near_colors(&self, kind: usize, above: Option<&Block>, left: Option<&Block>) -> Colors {
-        let of =
-            |near: Option<&Block>| near.map_or(Palette::default(), |near| near.palettes.get(kind));
+        let of = |near: Option<&Block>| {
+            near.map_or(Palette::default(), |near| near.intra().palettes.get(kind))
+        };
         Colors::merged(self.palette(of(above)), self.palette(of(left)))
     }
 }

@@ -7,8 +7,9 @@ use media_picture::Frame as Canvas;
 
 use crate::tile::Pixel;
 use crate::tile::block::{Block, Blocks};
+use crate::tile::motion::Selection;
 use crate::tile::size::{TransformSize, halvings};
-use crate::{Frame, Segment};
+use crate::{Frame, Segment, Transforms};
 
 /// Which edges are smoothed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,8 +117,14 @@ impl<'a> Smoother<'a> {
             level = (level + i32::from(change)).clamp(0, 63);
         }
         if filter.has_changes {
-            let change = i32::from(filter.reference_changes[0]).shl(level.shr(5_u32));
-            level = (level + change).clamp(0, 63);
+            let motion = block.motion();
+            let reference = usize::from(motion.references[0]);
+            let mut change = i32::from(filter.reference_changes[reference]);
+            if reference != 0 {
+                let mode = usize::from(motion.selection != Selection::Global);
+                change += i32::from(filter.mode_changes[mode]);
+            }
+            level = (level + change.shl(level.shr(5_u32))).clamp(0, 63);
         }
         usize::try_from(level).unwrap_or_default()
     }
@@ -131,8 +138,16 @@ impl<'a> Smoother<'a> {
             (0, Edges::Horizontal) => 1,
             _ => plane + 1,
         };
-        let transform = |block: &Block| {
+        let transform = |block: &Block, row, column| {
             let is_lossless = self.frame.is_lossless[usize::from(block.segment)];
+            if plane == 0
+                && block.is_inter()
+                && !block.is_empty
+                && !is_lossless
+                && self.frame.transforms == Transforms::Any
+            {
+                return self.blocks.split_at(row, column);
+            }
             block.transform_in(
                 plane,
                 is_lossless,
@@ -179,11 +194,15 @@ impl<'a> Smoother<'a> {
                     continue;
                 }
                 let here = block(row, column);
-                let size = across_edge(transform(here));
+                let size = across_edge(transform(here, row, column));
                 if !at.is_multiple_of(1_u32.shl(size)) {
                     continue;
                 }
-                let before = block(before.0, before.1);
+                let (previous_row, previous_column) = before;
+                let before = block(previous_row, previous_column);
+                if here.is_empty && here.is_inter() && core::ptr::eq(here, before) {
+                    continue;
+                }
                 let level = match self.level(here, kind) {
                     0 => self.level(before, kind),
                     level => level,
@@ -193,7 +212,11 @@ impl<'a> Smoother<'a> {
                 }
                 let limits = &self.limits[level];
                 let start = 4 * (row as usize * stride + column as usize);
-                let size = size.min(across_edge(transform(before)));
+                let size = size.min(across_edge(transform(
+                    before,
+                    previous_row,
+                    previous_column,
+                )));
                 for start in (0..4).map(|line| start + line * along) {
                     match (size, kind) {
                         (0, _) => limits.smooth::<_, 2>(samples, start, across),

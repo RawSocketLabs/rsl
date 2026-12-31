@@ -54,6 +54,37 @@ VECTORS = {
     "class": (["Mv_Class"], (2, 11)),
     "small": (["Mv_Class0_Bit"] * 2, (2, 2)),
     "bits": (["Mv_Bit"] * 2, (2, 10, 2)),
+    "small_fraction": (["Mv_Class0_Fr"], (2, 2, 4)),
+    "fraction": (["Mv_Fr"], (2, 4)),
+    "small_precise": (["Mv_Class0_Hp"] * 2, (2, 2)),
+    "precise": (["Mv_Hp"] * 2, (2, 2)),
+}
+INTER = {
+    "mode": (["Y_Mode"], (4, 13)),
+    "segment": (["Segment_Id_Predicted"], (3, 2)),
+    "skip": (["Skip_Mode"], (3, 2)),
+    "is_inter": (["Is_Inter"], (4, 2)),
+    "is_pair": (["Comp_Mode"], (5, 2)),
+    "is_opposite": (["Comp_Ref_Type"], (5, 2)),
+    "same": (["Uni_Comp_Ref"], (3, 3, 2)),
+    "forward": (["Comp_Ref"], (3, 3, 2)),
+    "backward": (["Comp_Bwd_Ref"], (3, 2, 2)),
+    "single": (["Single_Ref"], (3, 6, 2)),
+    "not_new": (["New_Mv"], (6, 2)),
+    "not_global": (["Zero_Mv"], (2, 2)),
+    "not_nearest": (["Ref_Mv"], (6, 2)),
+    "pair": (["Compound_Mode"], (8, 8)),
+    "later": (["Drl_Mode"], (3, 2)),
+    "intra": (["Inter_Intra"], (3, 2)),
+    "intra_mode": (["Inter_Intra_Mode"], (3, 4)),
+    "intra_wedge": (["Wedge_Inter_Intra"], (22, 2)),
+    "overlap": (["Use_Obmc"], (22, 2)),
+    "motion": (["Motion_Mode"], (22, 3)),
+    "mask": (["Comp_Group_Idx"], (6, 2)),
+    "average": (["Compound_Idx"], (6, 2)),
+    "difference": (["Compound_Type"], (22, 2)),
+    "wedge": (["Wedge_Index"], (22, 16)),
+    "filter": (["Interp_Filter"], (16, 3)),
 }
 PALETTES = {
     "has_luma": (["Palette_Y_Mode"], (7, 3, 2)),
@@ -130,6 +161,13 @@ def fields(text, tables, pick=lambda table: table):
         table = parts if len(names) > 1 else parts[0]
         lines.append(f"{field}: {rust(checked(table, shape, field))},")
     return "\n".join(lines)
+
+
+def reset(group, tables):
+    """Use the same list as the defaults, so new symbols get their counts reset too."""
+    return "\n".join(
+        f"self.{group}.{name}.reset_count();" for name in tables if name != "key_mode"
+    )
 
 
 def scan(width, height):
@@ -211,6 +249,7 @@ def main():
     text = re.sub(r"^.*(AV1 Bitstream|Section:|Page \d+ of|Final Deliverable).*$", "", text, flags=re.M)
     text = re.sub(r"^\s*\d+ +(Section|Syntax).*$", "", text, flags=re.M)
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"-[ \t]+(?=\d)", "-", text)
     check_scans(text)
     coefficients = [
         f"Coefficients {{ {fields(text, COEFFICIENTS, lambda table: table[index])} }}"
@@ -218,7 +257,7 @@ def main():
     ]
     starts = f"""//! How likely each value is at the start of a stream (section 9.4). `media/scripts/av1tables.py` writes this file.
 
-use super::cdfs::{{cdf, Coefficients, Modes, Palettes, Vectors}};
+use super::cdfs::{{cdf, Cdfs, Coefficients, InterModes, Modes, Palettes, Reset, Vectors}};
 
 /// For what the blocks say about themselves.
 pub(super) const MODES: Modes = Modes {{ {fields(text, MODES)} }};
@@ -226,11 +265,27 @@ pub(super) const MODES: Modes = Modes {{ {fields(text, MODES)} }};
 /// For differences from predicted motion.
 pub(super) const VECTORS: Vectors = Vectors {{ {fields(text, VECTORS)} }};
 
+/// For frames predicted from others.
+pub(super) const INTER: InterModes = InterModes {{ {fields(text, INTER)} }};
+
 /// For blocks of few colors.
 pub(super) const PALETTES: Palettes = Palettes {{ {fields(text, PALETTES)} }};
 
 /// For the coefficients, from the finest quantizers to the coarsest.
 pub(super) static COEFFICIENTS: [Coefficients; 4] = [{", ".join(coefficients)}];
+
+impl Cdfs {{
+    /// Prepares the selected tile's probabilities for use by later frames (sections 6.8.2 and 8.2.2).
+    pub(super) fn for_next_frame(&mut self) {{
+        self.modes.key_mode = MODES.key_mode;
+        {reset("modes", MODES)}
+        {reset("copies", VECTORS)}
+        {reset("motion", VECTORS)}
+        {reset("inter", INTER)}
+        {reset("palettes", PALETTES)}
+        {reset("coefficients", COEFFICIENTS)}
+    }}
+}}
 """
     smooth = [numbers(text, f"Sm_Weights_Tx_{1 << log}x{1 << log}") for log in range(2, 7)]
     assert [len(weights) for weights in smooth] == [4, 8, 16, 32, 64]
@@ -238,7 +293,29 @@ pub(super) static COEFFICIENTS: [Coefficients; 4] = [{", ".join(coefficients)}];
     assert len(guided) == 16 and all(
         r0 == 2 * bool(e0) and r1 == bool(e1) for r0, e0, r1, e1 in guided
     )
+    filters = numbers(text, "Subpel_Filters")
+    warps = numbers(text, "Warped_Filters")
+    assert len(filters) == 6 and all(len(f) == 16 for f in filters)
+    assert len(warps) == 193
+    assert all(len(row) == 8 and sum(row) == 128 for f in [*filters, warps] for row in f)
+    directions = ("HORIZONTAL", "VERTICAL", "OBLIQUE27", "OBLIQUE63", "OBLIQUE117", "OBLIQUE153")
+    wedges = text
+    for index, name in enumerate(directions):
+        wedges = wedges.replace(f"WEDGE_{name}", str(index))
+    codebook = numbers(wedges, "Wedge_Codebook")
+    masters = [numbers(text, f"Wedge_Master_{name}") for name in ("Vertical", "Oblique_Even", "Oblique_Odd")]
+    assert len(codebook) == 3 and all(len(group) == 16 for group in codebook)
+    assert all(len(row) == 64 and max(row) == 64 for row in masters)
     tables = [
+        constant("Weights for overlapping edges of 2 to 32 samples (`Obmc_Mask`).", "OVERLAP", "u8",
+                 sum((numbers(text, f"Obmc_Mask_{size}") for size in (2, 4, 8, 16, 32)), [])),
+        constant("Direction and offsets of a wedge (`Wedge_Codebook`).", "WEDGES", "u8", codebook),
+        constant("Vertical and oblique wedge profiles, even and odd rows.", "PROFILES", "u8", masters),
+        constant("Number of bits for a wedge index by block size (`Wedge_Bits`).", "WEDGE_BITS", "u8", numbers(text, "Wedge_Bits")),
+        constant("Interpolation weights at sixteenth-sample intervals (`Subpel_Filters`).", "SUBPEL", "i16", filters),
+        constant("Interpolation weights for warps (`Warped_Filters`).", "WARPED", "i16", warps),
+        constant("Reciprocals for motion estimation (`Div_Lut`).", "RECIPROCALS", "i32", numbers(text, "Div_Lut")),
+        constant("Weights for mixing an intra prediction (`Ii_Weights_1d`).", "INTRA_WEIGHTS", "u8", numbers(text, "Ii_Weights_1d")),
         constant(
             "The step of the first value for each index, for samples of 8, 10 and 12 bits (`Dc_Qlookup`).",
             "DC_STEPS",
@@ -282,7 +359,7 @@ pub(super) static COEFFICIENTS: [Coefficients; 4] = [{", ".join(coefficients)}];
             [[e0, e1] for _, e0, _, e1 in guided],
         ),
     ]
-    header = """//! Tables for reconstruction and filters (sections 7.11.2, 7.12, 7.16 and 7.17).
+    header = """//! Tables for reconstruction and filters (sections 7.11, 7.12, 7.16 and 7.17).
 //! `media/scripts/av1tables.py` writes this file.
 """
     files = {

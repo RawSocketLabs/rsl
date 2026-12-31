@@ -78,6 +78,12 @@ const TRANSFORMS: [[Option<TransformSize>; 5]; 5] = {
 };
 
 impl BlockSize {
+    /// Group by the shorter side, up to 32 samples (`Size_Group`).
+    pub(super) fn group(self) -> usize {
+        let (width, height) = self.logs();
+        usize::from(width.min(height).min(3))
+    }
+
     /// All of them in the order of the standard.
     pub(super) const ALL: [Self; 22] = [
         Self::B4x4,

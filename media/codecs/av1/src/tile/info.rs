@@ -6,10 +6,11 @@ use core::ops::Shl;
 
 use crate::frame::Transforms;
 use crate::tile::Tile;
-use crate::tile::block::{Block, Chroma, Filter, Mode, Palettes};
+use crate::tile::block::{Block, Chroma, Filter, Intra, Mode, Prediction};
 use crate::tile::canvas::Pixel;
 use crate::tile::cdfs::Cdf;
-use crate::tile::motion::Vector;
+use crate::tile::inter::Compensation;
+use crate::tile::motion::{Motion, Vector};
 use crate::tile::palette;
 use crate::tile::size::{BlockSize, TransformSize, halvings};
 use crate::tile::symbols::Symbols;
@@ -17,15 +18,15 @@ use crate::{Error, Segment};
 
 /// The blocks above and to the left of one, if they are in the same tile.
 #[derive(Clone, Copy, Debug)]
-struct Near {
-    above: Option<Block>,
+pub(super) struct Near {
+    pub(super) above: Option<Block>,
 
-    left: Option<Block>,
+    pub(super) left: Option<Block>,
 }
 
 impl Near {
     /// For how many of them something is true, which is the context of many symbols.
-    fn count(&self, is_true: impl Fn(&Block) -> bool) -> usize {
+    pub(super) fn count(&self, is_true: impl Fn(&Block) -> bool) -> usize {
         iter::chain(&self.above, &self.left)
             .filter(|&block| is_true(block))
             .count()
@@ -65,7 +66,7 @@ fn segment_near(likely: u8, distance: u8, count: u8) -> u8 {
 
 impl<S: Pixel> Tile<'_, S> {
     /// What the segment of a block is like.
-    fn segment(&self, block: &Block) -> &Segment {
+    pub(super) fn segment(&self, block: &Block) -> &Segment {
         &self.segments.all[usize::from(block.segment)]
     }
 
@@ -93,34 +94,50 @@ impl<S: Pixel> Tile<'_, S> {
             column,
             is_empty: false,
             segment: 0,
-            mode: Mode::Dc,
-            angle: 0,
-            filter: None,
-            chroma: None,
-            palettes: Palettes::default(),
-            copy: Vector::ZERO,
+            skip_mode: false,
+            predicted_segment: false,
+            prediction: Prediction::Intra(Intra::default()),
             transform: size.transform(),
             filter_changes: [0; 4],
         };
-        self.read_info(&mut block, &near)?;
-        self.read_indexes(&block);
+        let compensation = self.read_info(&mut block, &near)?;
+        if let Prediction::Intra(intra) = &block.prediction {
+            self.read_indexes(&block, intra);
+        }
         self.read_transform(&mut block, &near);
         self.state.blocks.add(block)?;
-        if block.is_inter() {
+        if let Some(compensation) = compensation {
+            self.compensate(&block, &compensation)?;
+        } else if block.is_inter() {
             self.copy_block(&block)?;
         }
         self.read_residual(&block)
     }
 
-    /// Reads everything up to the palettes (`intra_frame_mode_info`).
-    fn read_info(&mut self, block: &mut Block, near: &Near) -> Result<(), Error> {
+    /// The fields common to blocks of independent and predicted frames (`mode_info`).
+    fn read_info(&mut self, block: &mut Block, near: &Near) -> Result<Option<Compensation>, Error> {
         if self.segments.are_first {
             self.read_segment(block, near)?;
         }
-        block.is_empty = self.segments.are_first && self.segment(block).is_skipped || {
-            let context = near.count(|block| block.is_empty);
-            self.symbols.is(&mut self.cdfs.modes.is_empty[context])
-        };
+        let segment = self.segment(block);
+        if self
+            .frame
+            .inter
+            .as_ref()
+            .is_some_and(|inter| inter.skip_pair.is_some())
+            && block.size.group() > 0
+            && !segment.is_skipped
+            && !segment.is_global
+            && segment.reference.is_none()
+        {
+            let context = near.count(|other| other.skip_mode);
+            block.skip_mode = self.symbols.is(&mut self.cdfs.inter.skip[context]);
+        }
+        block.is_empty =
+            block.skip_mode || self.segments.are_first && self.segment(block).is_skipped || {
+                let context = near.count(|block| block.is_empty);
+                self.symbols.is(&mut self.cdfs.modes.is_empty[context])
+            };
         if !self.segments.are_first {
             self.read_segment(block, near)?;
         }
@@ -128,44 +145,86 @@ impl<S: Pixel> Tile<'_, S> {
         self.read_changes(block);
         block.filter_changes = self.filter_changes;
         if self.frame.has_block_copy && self.symbols.is(&mut self.cdfs.modes.is_copy) {
-            block.chroma = self.has_color(block).then_some(Chroma {
-                mode: Mode::Dc,
-                angle: 0,
-                shares: [0; 2],
+            block.prediction = Prediction::Motion(Motion {
+                vectors: [self.read_copy(block)?, Vector::ZERO],
+                ..Motion::INTRA
             });
-            block.copy = self.read_copy(block)?;
-            return Ok(());
+            return Ok(None);
         }
 
-        let modes = &mut self.cdfs.modes;
-        let context = |near: Option<Block>| near.map_or(0, |near| near.mode.context());
-        let cdf = &mut modes.key_mode[context(near.above)][context(near.left)];
-        block.mode = Mode::ALL[self.symbols.next(cdf)];
-        block.angle = self.read_angle(block.size, block.mode);
-        block.chroma = self.read_chroma(block);
+        if let Some(inter) = &self.frame.inter
+            && self.read_is_inter(block, near)
+        {
+            return self.read_motion(inter, block, near).map(Some);
+        }
+        let cdf = if self.frame.inter.is_some() {
+            &mut self.cdfs.inter.mode[block.size.group()]
+        } else {
+            let context = |near: Option<Block>| near.map_or(0, |near| near.intra().mode.context());
+            &mut self.cdfs.modes.key_mode[context(near.above)][context(near.left)]
+        };
+        let mode = Mode::ALL[self.symbols.next(cdf)];
+        let mut intra = Intra {
+            mode,
+            angle: self.read_angle(block.size, mode),
+            chroma: self.read_chroma(block, mode),
+            ..Intra::default()
+        };
 
         let (width, height) = block.size.units();
         let most = u32::from(palette::MOST_SIDE) / 4;
         let can_have_palette = block.size as usize >= BlockSize::B8x8 as usize;
         if can_have_palette && width.max(height) <= most && self.frame.has_screen_content_tools {
-            self.read_palettes(block, near.above.as_ref(), near.left.as_ref())?;
+            self.read_palettes(block, &mut intra, near.above.as_ref(), near.left.as_ref())?;
         }
         let can_have_filter = self.frame.sequence.has_filter_intra
-            && block.mode == Mode::Dc
-            && block.palettes.get(0).count == 0
+            && mode == Mode::Dc
+            && intra.palettes.get(0).count == 0
             && block.size.longest() <= 3;
         let modes = &mut self.cdfs.modes;
         if can_have_filter && self.symbols.is(&mut modes.has_filter[block.size as usize]) {
-            block.filter = Some(Filter::ALL[self.symbols.next(&mut modes.filter)]);
+            intra.filter = Some(Filter::ALL[self.symbols.next(&mut modes.filter)]);
         }
-        Ok(())
+        block.prediction = Prediction::Intra(intra);
+        Ok(None)
     }
 
-    /// Reads to which segment a block belongs (`intra_segment_id`).
+    /// Whether motion is used, unless determined by a segment or skip mode (`read_is_inter`).
+    fn read_is_inter(&mut self, block: &Block, near: &Near) -> bool {
+        let segment = self.segment(block);
+        if let Some(reference) = segment.reference {
+            return reference != 0;
+        }
+        if block.skip_mode || segment.is_global {
+            return true;
+        }
+        let context = match (near.above, near.left) {
+            (Some(a), Some(b)) if !a.is_inter() && !b.is_inter() => 3,
+            (Some(a), Some(b)) => usize::from(!a.is_inter() || !b.is_inter()),
+            (Some(a), None) | (None, Some(a)) => 2 * usize::from(!a.is_inter()),
+            (None, None) => 0,
+        };
+        self.symbols.is(&mut self.cdfs.inter.is_inter[context])
+    }
+
+    /// Reads to which segment a block belongs (`intra_segment_id`, `inter_segment_id`).
     fn read_segment(&mut self, block: &mut Block, near: &Near) -> Result<(), Error> {
         let Some(last) = self.segments.last else {
             return Ok(());
         };
+        if let Some(settings) = self.frame.segmentation {
+            if settings.is_temporal && !block.is_empty {
+                let context = near.count(|other| other.predicted_segment);
+                block.predicted_segment = self.symbols.is(&mut self.cdfs.inter.segment[context]);
+            }
+            if !settings.updates_map || block.predicted_segment {
+                block.segment = self
+                    .state
+                    .references
+                    .segment(block, self.state.blocks.columns);
+                return Ok(());
+            }
+        }
         let above = near.above.map(|above| above.segment);
         let left = near.left.map(|left| left.segment);
         let corner = above.and(left).map(|_| {
@@ -277,7 +336,7 @@ impl<S: Pixel> Tile<'_, S> {
     }
 
     /// For small blocks sharing their color, only the last has the color information (`HasChroma`).
-    fn has_color(&self, block: &Block) -> bool {
+    pub(super) fn has_color(&self, block: &Block) -> bool {
         let layout = self.frame.sequence.layout;
         let (width, height) = block.size.units();
         let (across, down) = halvings(layout, 1);
@@ -288,7 +347,7 @@ impl<S: Pixel> Tile<'_, S> {
     }
 
     /// Reads how color is predicted, if the block has any.
-    fn read_chroma(&mut self, block: &Block) -> Option<Chroma> {
+    fn read_chroma(&mut self, block: &Block, luma: Mode) -> Option<Chroma> {
         let layout = self.frame.sequence.layout;
         if !self.has_color(block) {
             return None;
@@ -300,7 +359,7 @@ impl<S: Pixel> Tile<'_, S> {
             block.size.longest() <= 3
         };
         let (modes, symbols) = (&mut self.cdfs.modes, &mut self.symbols);
-        let by = block.mode as usize;
+        let by = luma as usize;
         let number = if can_use_luma {
             symbols.next(&mut modes.chroma_mode_or_luma[by])
         } else {

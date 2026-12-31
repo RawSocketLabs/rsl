@@ -1,6 +1,6 @@
 //! How likely each value is at the start of a stream (section 9.4). `media/scripts/av1tables.py` writes this file.
 
-use super::cdfs::{Coefficients, Modes, Palettes, Vectors, cdf};
+use super::cdfs::{Cdfs, Coefficients, InterModes, Modes, Palettes, Reset, Vectors, cdf};
 
 /// For what the blocks say about themselves.
 pub(super) const MODES: Modes = Modes {
@@ -540,6 +540,389 @@ pub(super) const VECTORS: Vectors = Vectors {
             cdf([29952, 32768]),
             cdf([30720, 32768]),
         ],
+    ],
+    small_fraction: [
+        [
+            cdf([16384, 24576, 26624, 32768]),
+            cdf([12288, 21248, 24128, 32768]),
+        ],
+        [
+            cdf([16384, 24576, 26624, 32768]),
+            cdf([12288, 21248, 24128, 32768]),
+        ],
+    ],
+    fraction: [
+        cdf([8192, 17408, 21248, 32768]),
+        cdf([8192, 17408, 21248, 32768]),
+    ],
+    small_precise: [cdf([20480, 32768]), cdf([20480, 32768])],
+    precise: [cdf([16384, 32768]), cdf([16384, 32768])],
+};
+
+/// For frames predicted from others.
+pub(super) const INTER: InterModes = InterModes {
+    mode: [
+        cdf([
+            22801, 23489, 24293, 24756, 25601, 26123, 26606, 27418, 27945, 29228, 29685, 30349,
+            32768,
+        ]),
+        cdf([
+            18673, 19845, 22631, 23318, 23950, 24649, 25527, 27364, 28152, 29701, 29984, 30852,
+            32768,
+        ]),
+        cdf([
+            19770, 20979, 23396, 23939, 24241, 24654, 25136, 27073, 27830, 29360, 29730, 30659,
+            32768,
+        ]),
+        cdf([
+            20155, 21301, 22838, 23178, 23261, 23533, 23703, 24804, 25352, 26575, 27016, 28049,
+            32768,
+        ]),
+    ],
+    segment: [
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+    ],
+    skip: [cdf([32621, 32768]), cdf([20708, 32768]), cdf([8127, 32768])],
+    is_inter: [
+        cdf([806, 32768]),
+        cdf([16662, 32768]),
+        cdf([20186, 32768]),
+        cdf([26538, 32768]),
+    ],
+    is_pair: [
+        cdf([26828, 32768]),
+        cdf([24035, 32768]),
+        cdf([12031, 32768]),
+        cdf([10640, 32768]),
+        cdf([2901, 32768]),
+    ],
+    is_opposite: [
+        cdf([1198, 32768]),
+        cdf([2070, 32768]),
+        cdf([9166, 32768]),
+        cdf([7499, 32768]),
+        cdf([22475, 32768]),
+    ],
+    same: [
+        [cdf([5284, 32768]), cdf([3865, 32768]), cdf([3128, 32768])],
+        [
+            cdf([23152, 32768]),
+            cdf([14173, 32768]),
+            cdf([15270, 32768]),
+        ],
+        [
+            cdf([31774, 32768]),
+            cdf([25120, 32768]),
+            cdf([26710, 32768]),
+        ],
+    ],
+    forward: [
+        [cdf([4946, 32768]), cdf([9468, 32768]), cdf([1503, 32768])],
+        [
+            cdf([19891, 32768]),
+            cdf([22441, 32768]),
+            cdf([15160, 32768]),
+        ],
+        [
+            cdf([30731, 32768]),
+            cdf([31059, 32768]),
+            cdf([27544, 32768]),
+        ],
+    ],
+    backward: [
+        [cdf([2235, 32768]), cdf([1423, 32768])],
+        [cdf([17182, 32768]), cdf([15175, 32768])],
+        [cdf([30606, 32768]), cdf([30489, 32768])],
+    ],
+    single: [
+        [
+            cdf([4897, 32768]),
+            cdf([1555, 32768]),
+            cdf([4236, 32768]),
+            cdf([8650, 32768]),
+            cdf([904, 32768]),
+            cdf([1444, 32768]),
+        ],
+        [
+            cdf([16973, 32768]),
+            cdf([16751, 32768]),
+            cdf([19647, 32768]),
+            cdf([24773, 32768]),
+            cdf([11014, 32768]),
+            cdf([15087, 32768]),
+        ],
+        [
+            cdf([29744, 32768]),
+            cdf([30279, 32768]),
+            cdf([31194, 32768]),
+            cdf([31895, 32768]),
+            cdf([26875, 32768]),
+            cdf([30304, 32768]),
+        ],
+    ],
+    not_new: [
+        cdf([24035, 32768]),
+        cdf([16630, 32768]),
+        cdf([15339, 32768]),
+        cdf([8386, 32768]),
+        cdf([12222, 32768]),
+        cdf([4676, 32768]),
+    ],
+    not_global: [cdf([2175, 32768]), cdf([1054, 32768])],
+    not_nearest: [
+        cdf([23974, 32768]),
+        cdf([24188, 32768]),
+        cdf([17848, 32768]),
+        cdf([28622, 32768]),
+        cdf([24312, 32768]),
+        cdf([19923, 32768]),
+    ],
+    pair: [
+        cdf([7760, 13823, 15808, 17641, 19156, 20666, 26891, 32768]),
+        cdf([10730, 19452, 21145, 22749, 24039, 25131, 28724, 32768]),
+        cdf([10664, 20221, 21588, 22906, 24295, 25387, 28436, 32768]),
+        cdf([13298, 16984, 20471, 24182, 25067, 25736, 26422, 32768]),
+        cdf([18904, 23325, 25242, 27432, 27898, 28258, 30758, 32768]),
+        cdf([10725, 17454, 20124, 22820, 24195, 25168, 26046, 32768]),
+        cdf([17125, 24273, 25814, 27492, 28214, 28704, 30592, 32768]),
+        cdf([13046, 23214, 24505, 25942, 27435, 28442, 29330, 32768]),
+    ],
+    later: [
+        cdf([13104, 32768]),
+        cdf([24560, 32768]),
+        cdf([18945, 32768]),
+    ],
+    intra: [
+        cdf([26887, 32768]),
+        cdf([27597, 32768]),
+        cdf([30237, 32768]),
+    ],
+    intra_mode: [
+        cdf([1875, 11082, 27332, 32768]),
+        cdf([2473, 9996, 26388, 32768]),
+        cdf([4238, 11537, 25926, 32768]),
+    ],
+    intra_wedge: [
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([20036, 32768]),
+        cdf([24957, 32768]),
+        cdf([26704, 32768]),
+        cdf([27530, 32768]),
+        cdf([29564, 32768]),
+        cdf([29444, 32768]),
+        cdf([26872, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+    ],
+    overlap: [
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([10437, 32768]),
+        cdf([9371, 32768]),
+        cdf([9301, 32768]),
+        cdf([17432, 32768]),
+        cdf([14423, 32768]),
+        cdf([15142, 32768]),
+        cdf([25817, 32768]),
+        cdf([22823, 32768]),
+        cdf([22083, 32768]),
+        cdf([30128, 32768]),
+        cdf([31014, 32768]),
+        cdf([31560, 32768]),
+        cdf([32638, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([23664, 32768]),
+        cdf([20901, 32768]),
+        cdf([24008, 32768]),
+        cdf([26879, 32768]),
+    ],
+    motion: [
+        cdf([10923, 21845, 32768]),
+        cdf([10923, 21845, 32768]),
+        cdf([10923, 21845, 32768]),
+        cdf([7651, 24760, 32768]),
+        cdf([4738, 24765, 32768]),
+        cdf([5391, 25528, 32768]),
+        cdf([19419, 26810, 32768]),
+        cdf([5123, 23606, 32768]),
+        cdf([11606, 24308, 32768]),
+        cdf([26260, 29116, 32768]),
+        cdf([20360, 28062, 32768]),
+        cdf([21679, 26830, 32768]),
+        cdf([29516, 30701, 32768]),
+        cdf([28898, 30397, 32768]),
+        cdf([30878, 31335, 32768]),
+        cdf([32507, 32558, 32768]),
+        cdf([10923, 21845, 32768]),
+        cdf([10923, 21845, 32768]),
+        cdf([28799, 31390, 32768]),
+        cdf([26431, 30774, 32768]),
+        cdf([28973, 31594, 32768]),
+        cdf([29742, 31203, 32768]),
+    ],
+    mask: [
+        cdf([26607, 32768]),
+        cdf([22891, 32768]),
+        cdf([18840, 32768]),
+        cdf([24594, 32768]),
+        cdf([19934, 32768]),
+        cdf([22674, 32768]),
+    ],
+    average: [
+        cdf([18244, 32768]),
+        cdf([12865, 32768]),
+        cdf([7053, 32768]),
+        cdf([13259, 32768]),
+        cdf([9334, 32768]),
+        cdf([4644, 32768]),
+    ],
+    difference: [
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([23431, 32768]),
+        cdf([13171, 32768]),
+        cdf([11470, 32768]),
+        cdf([9770, 32768]),
+        cdf([9100, 32768]),
+        cdf([8233, 32768]),
+        cdf([6172, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+        cdf([11820, 32768]),
+        cdf([7701, 32768]),
+        cdf([16384, 32768]),
+        cdf([16384, 32768]),
+    ],
+    wedge: [
+        cdf([
+            2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624,
+            28672, 30720, 32768,
+        ]),
+        cdf([
+            2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624,
+            28672, 30720, 32768,
+        ]),
+        cdf([
+            2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624,
+            28672, 30720, 32768,
+        ]),
+        cdf([
+            2438, 4440, 6599, 8663, 11005, 12874, 15751, 18094, 20359, 22362, 24127, 25702, 27752,
+            29450, 31171, 32768,
+        ]),
+        cdf([
+            806, 3266, 6005, 6738, 7218, 7367, 7771, 14588, 16323, 17367, 18452, 19422, 22839,
+            26127, 29629, 32768,
+        ]),
+        cdf([
+            2779, 3738, 4683, 7213, 7775, 8017, 8655, 14357, 17939, 21332, 24520, 27470, 29456,
+            30529, 31656, 32768,
+        ]),
+        cdf([
+            1684, 3625, 5675, 7108, 9302, 11274, 14429, 17144, 19163, 20961, 22884, 24471, 26719,
+            28714, 30877, 32768,
+        ]),
+        cdf([
+            1142, 3491, 6277, 7314, 8089, 8355, 9023, 13624, 15369, 16730, 18114, 19313, 22521,
+            26012, 29550, 32768,
+        ]),
+        cdf([
+            2742, 4195, 5727, 8035, 8980, 9336, 10146, 14124, 17270, 20533, 23434, 25972, 27944,
+            29570, 31416, 32768,
+        ]),
+        cdf([
+            1727, 3948, 6101, 7796, 9841, 12344, 15766, 18944, 20638, 22038, 23963, 25311, 26988,
+            28766, 31012, 32768,
+        ]),
+        cdf([
+            2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624,
+            28672, 30720, 32768,
+        ]),
+        cdf([
+            2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624,
+            28672, 30720, 32768,
+        ]),
+        cdf([
+            2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624,
+            28672, 30720, 32768,
+        ]),
+        cdf([
+            2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624,
+            28672, 30720, 32768,
+        ]),
+        cdf([
+            2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624,
+            28672, 30720, 32768,
+        ]),
+        cdf([
+            2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624,
+            28672, 30720, 32768,
+        ]),
+        cdf([
+            2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624,
+            28672, 30720, 32768,
+        ]),
+        cdf([
+            2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624,
+            28672, 30720, 32768,
+        ]),
+        cdf([
+            154, 987, 1925, 2051, 2088, 2111, 2151, 23033, 23703, 24284, 24985, 25684, 27259,
+            28883, 30911, 32768,
+        ]),
+        cdf([
+            1135, 1322, 1493, 2635, 2696, 2737, 2770, 21016, 22935, 25057, 27251, 29173, 30089,
+            30960, 31933, 32768,
+        ]),
+        cdf([
+            2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624,
+            28672, 30720, 32768,
+        ]),
+        cdf([
+            2048, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624,
+            28672, 30720, 32768,
+        ]),
+    ],
+    filter: [
+        cdf([31935, 32720, 32768]),
+        cdf([5568, 32719, 32768]),
+        cdf([422, 2938, 32768]),
+        cdf([28244, 32608, 32768]),
+        cdf([31206, 31953, 32768]),
+        cdf([4862, 32121, 32768]),
+        cdf([770, 1152, 32768]),
+        cdf([20889, 25637, 32768]),
+        cdf([31910, 32724, 32768]),
+        cdf([4120, 32712, 32768]),
+        cdf([305, 2247, 32768]),
+        cdf([27403, 32636, 32768]),
+        cdf([31022, 32009, 32768]),
+        cdf([2963, 32093, 32768]),
+        cdf([601, 943, 32768]),
+        cdf([14969, 21398, 32768]),
     ],
 };
 
@@ -4876,3 +5259,103 @@ pub(super) static COEFFICIENTS: [Coefficients; 4] = [
         ],
     },
 ];
+
+impl Cdfs {
+    /// Prepares the selected tile's probabilities for use by later frames (sections 6.8.2 and 8.2.2).
+    pub(super) fn for_next_frame(&mut self) {
+        self.modes.key_mode = MODES.key_mode;
+        self.modes.chroma_mode.reset_count();
+        self.modes.chroma_mode_or_luma.reset_count();
+        self.modes.angle.reset_count();
+        self.modes.luma_signs.reset_count();
+        self.modes.luma_share.reset_count();
+        self.modes.is_copy.reset_count();
+        self.modes.partition_8.reset_count();
+        self.modes.partition.reset_count();
+        self.modes.partition_128.reset_count();
+        self.modes.transform_depth_8.reset_count();
+        self.modes.transform_depth.reset_count();
+        self.modes.is_split.reset_count();
+        self.modes.has_filter.reset_count();
+        self.modes.filter.reset_count();
+        self.modes.segment.reset_count();
+        self.modes.is_empty.reset_count();
+        self.modes.quantizer_change.reset_count();
+        self.modes.filter_change.reset_count();
+        self.modes.filter_changes.reset_count();
+        self.modes.transform_7.reset_count();
+        self.modes.transform_5.reset_count();
+        self.modes.transform_16.reset_count();
+        self.modes.transform_12.reset_count();
+        self.modes.transform_2.reset_count();
+        self.modes.has_wiener.reset_count();
+        self.modes.has_self_guided.reset_count();
+        self.modes.restorer.reset_count();
+        self.copies.joint.reset_count();
+        self.copies.sign.reset_count();
+        self.copies.class.reset_count();
+        self.copies.small.reset_count();
+        self.copies.bits.reset_count();
+        self.copies.small_fraction.reset_count();
+        self.copies.fraction.reset_count();
+        self.copies.small_precise.reset_count();
+        self.copies.precise.reset_count();
+        self.motion.joint.reset_count();
+        self.motion.sign.reset_count();
+        self.motion.class.reset_count();
+        self.motion.small.reset_count();
+        self.motion.bits.reset_count();
+        self.motion.small_fraction.reset_count();
+        self.motion.fraction.reset_count();
+        self.motion.small_precise.reset_count();
+        self.motion.precise.reset_count();
+        self.inter.mode.reset_count();
+        self.inter.segment.reset_count();
+        self.inter.skip.reset_count();
+        self.inter.is_inter.reset_count();
+        self.inter.is_pair.reset_count();
+        self.inter.is_opposite.reset_count();
+        self.inter.same.reset_count();
+        self.inter.forward.reset_count();
+        self.inter.backward.reset_count();
+        self.inter.single.reset_count();
+        self.inter.not_new.reset_count();
+        self.inter.not_global.reset_count();
+        self.inter.not_nearest.reset_count();
+        self.inter.pair.reset_count();
+        self.inter.later.reset_count();
+        self.inter.intra.reset_count();
+        self.inter.intra_mode.reset_count();
+        self.inter.intra_wedge.reset_count();
+        self.inter.overlap.reset_count();
+        self.inter.motion.reset_count();
+        self.inter.mask.reset_count();
+        self.inter.average.reset_count();
+        self.inter.difference.reset_count();
+        self.inter.wedge.reset_count();
+        self.inter.filter.reset_count();
+        self.palettes.has_luma.reset_count();
+        self.palettes.has_chroma.reset_count();
+        self.palettes.size.reset_count();
+        self.palettes.color_2.reset_count();
+        self.palettes.color_3.reset_count();
+        self.palettes.color_4.reset_count();
+        self.palettes.color_5.reset_count();
+        self.palettes.color_6.reset_count();
+        self.palettes.color_7.reset_count();
+        self.palettes.color_8.reset_count();
+        self.coefficients.is_zero.reset_count();
+        self.coefficients.end_16.reset_count();
+        self.coefficients.end_32.reset_count();
+        self.coefficients.end_64.reset_count();
+        self.coefficients.end_128.reset_count();
+        self.coefficients.end_256.reset_count();
+        self.coefficients.end_512.reset_count();
+        self.coefficients.end_1024.reset_count();
+        self.coefficients.is_later.reset_count();
+        self.coefficients.is_negative.reset_count();
+        self.coefficients.last.reset_count();
+        self.coefficients.level.reset_count();
+        self.coefficients.more.reset_count();
+    }
+}

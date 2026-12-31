@@ -1,11 +1,14 @@
 //! The samples of a picture while it is decoded.
 
-use media_picture::Sample;
+use media_picture::{Picture, Plane, Sample};
 
 /// A type of samples that pictures are decoded to.
 pub(crate) trait Pixel: Sample {
     /// The sample with this value, which is not negative and fits.
     fn of(value: i32) -> Self;
+
+    /// The visible samples of a decoded reference at this depth.
+    fn plane(picture: &Picture, index: usize) -> Option<Plane<'_, Self>>;
 
     /// Its value.
     fn value(self) -> i32 {
@@ -15,12 +18,26 @@ pub(crate) trait Pixel: Sample {
 }
 
 impl Pixel for u8 {
+    fn plane(picture: &Picture, index: usize) -> Option<Plane<'_, Self>> {
+        match picture {
+            Picture::Eight(frame) => Some(frame.plane(index)),
+            Picture::Sixteen(_) => None,
+        }
+    }
+
     fn of(value: i32) -> Self {
         value.to_le_bytes()[0]
     }
 }
 
 impl Pixel for u16 {
+    fn plane(picture: &Picture, index: usize) -> Option<Plane<'_, Self>> {
+        match picture {
+            Picture::Sixteen(frame) => Some(frame.plane(index)),
+            Picture::Eight(_) => None,
+        }
+    }
+
     fn of(value: i32) -> Self {
         let [low, high, ..] = value.to_le_bytes();
         Self::from_le_bytes([low, high])

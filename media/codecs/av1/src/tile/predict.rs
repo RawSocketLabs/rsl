@@ -25,17 +25,18 @@ impl<S: Pixel> Tile<'_, S> {
     /// Whether the samples around a block are changed before lines are drawn from them. If so, says whether one of the blocks
     /// there goes smoothly (`get_filter_type`).
     pub(super) fn softens(&self, block: &Block, plane: usize) -> Option<bool> {
+        let intra = block.intra();
         let mode = if plane == 0 {
-            block.mode
+            intra.mode
         } else {
-            block.chroma?.mode
+            intra.chroma?.mode
         };
         if mode.direction().is_none() || !self.frame.sequence.has_intra_edge_filter {
             return None;
         }
         let (across, down) = halvings(self.frame.sequence.layout, plane);
         let is_smooth = |row, column| {
-            let near = self.state.blocks.get(row, column);
+            let near = self.state.blocks.get(row, column).intra();
             if plane == 0 {
                 near.mode.is_smooth()
             } else {
@@ -53,7 +54,11 @@ impl<S: Pixel> Tile<'_, S> {
     }
 
     /// Which samples around a transform can be used. Its place is in units of 4 samples of the plane.
-    fn near(&self, (plane, size): (usize, TransformSize), (row, column): (u32, u32)) -> Near {
+    pub(super) fn near(
+        &self,
+        (plane, size): (usize, TransformSize),
+        (row, column): (u32, u32),
+    ) -> Near {
         let (x, y) = halvings(self.frame.sequence.layout, plane);
         let (across, down) = size.units();
         let blocks = &self.state.blocks;
@@ -88,7 +93,8 @@ impl<S: Pixel> Tile<'_, S> {
         softens: Option<bool>,
     ) {
         let at = Place::new(start, size.units());
-        let palette = block.palettes.get(plane);
+        let intra = block.intra();
+        let palette = intra.palettes.get(plane);
         if palette.count > 0 {
             self.paint(block, palette, plane, &at);
             return;
@@ -98,14 +104,14 @@ impl<S: Pixel> Tile<'_, S> {
         let picture = &self.state.picture;
         let around = Around::new(picture.stored(plane), bits.into(), at, near);
         let mut area = self.state.area(plane, bits, &at);
-        match block.chroma.filter(|_| plane > 0) {
+        match intra.chroma.filter(|_| plane > 0) {
             Some(chroma) => around.predict(&mut area, chroma.mode, chroma.angle, softens),
-            None => match block.filter {
+            None => match intra.filter {
                 Some(filter) => around.filter(&mut area, filter),
-                None => around.predict(&mut area, block.mode, block.angle, softens),
+                None => around.predict(&mut area, intra.mode, intra.angle, softens),
             },
         }
-        let share = block.chroma.filter(|chroma| chroma.mode == Mode::Luma);
+        let share = intra.chroma.filter(|chroma| chroma.mode == Mode::Luma);
         if let Some(chroma) = share.filter(|_| plane > 0) {
             self.add_contrast(chroma.shares[plane - 1], plane, &at);
         }

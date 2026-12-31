@@ -12,7 +12,10 @@ const DARK: [u8; 2] = [0x03, 0x58];
 const LIGHT: [u8; 2] = [0x00, 0xA0];
 const LIGHTER: [u8; 2] = [0x03, 0x48];
 
-/// A keyframe of one tile.
+/// One inter block that predicts its 64x64 samples from the first reference, with no residual.
+const PREDICTED: [u8; 2] = [0x04, 0xE2];
+
+/// A frame of one tile.
 fn frame(shot: Shot, tile: [u8; 2]) -> Vec<u8> {
     shot.put().unit_with(FRAME, &tile)
 }
@@ -165,14 +168,51 @@ fn a_frame_that_is_refused_is_reported_once() {
     push(&mut decoder, &tiles(0, &[&DARK, &DARK, &DARK, &DARK]), 1).unwrap();
     assert_eq!(shown(&mut decoder).len(), 1);
 
+    // The order hint invalidates the one slot all seven references use.
     let inter = Shot {
+        is_resilient: true,
+        hints: [3, 0, 0, 0, 0, 0, 0, 0],
         tiles: FOUR.tiles,
         ..Shot::INTER
     };
     let error = push(&mut decoder, &inter.unit(), 2).unwrap_err();
-    assert_eq!(error, Error::Unsupported("frames that depend on others"));
+    assert_eq!(error, Error::NoReference);
     push(&mut decoder, &tiles(0, &[&DARK, &DARK, &DARK, &DARK]), 2).unwrap();
     assert_eq!(shown(&mut decoder), []);
+}
+
+/// The old slot supplies the prediction even when the new frame will replace it.
+#[test]
+fn a_hidden_prediction_replaces_its_own_reference() {
+    for (tile, level) in [(DARK, 126), (LIGHTER, 130)] {
+        let mut decoder = started(1, 0);
+        push(&mut decoder, &frame(Shot::KEY, tile), 0).unwrap();
+        let hidden = Shot {
+            primary: 0,
+            is_shown: false,
+            refreshes: 0b11,
+            ..Shot::INTER
+        };
+        push(&mut decoder, &frame(hidden, PREDICTED), 1).unwrap();
+        assert_eq!(shown(&mut decoder), [(0, vec![level], false)]);
+        for slot in [1, 0, 1] {
+            push(&mut decoder, &again(slot).unit(FRAME_HEADER), 2).unwrap();
+            assert_eq!(shown(&mut decoder), [(2, vec![level], false)]);
+        }
+    }
+}
+
+/// An independent primary context cannot make the samples of a lost reference good again.
+#[test]
+fn a_picture_predicted_from_lost_samples_is_damaged() {
+    let mut decoder = started(1, 0);
+    push(&mut decoder, &Shot::KEY.unit(), 0).unwrap();
+    push(&mut decoder, &delimiter(), 1).unwrap();
+    assert_eq!(shown(&mut decoder), [(0, vec![128], true)]);
+    push(&mut decoder, &frame(Shot::INTER, PREDICTED), 2).unwrap();
+    assert_eq!(shown(&mut decoder), [(2, vec![128], true)]);
+    push(&mut decoder, &frame(Shot::KEY, LIGHT), 3).unwrap();
+    assert_eq!(shown(&mut decoder), [(3, vec![129], false)]);
 }
 
 #[test]
@@ -352,6 +392,29 @@ fn pictures_do_not_take_more_than_allowed() {
     let four = one + 3 * BYTES;
     assert_eq!(read(four - 1, false), (3, error(four - 1)));
     assert_eq!(read(four, false), (4, Ok(())));
+
+    // Inter pictures keep one 6-byte displacement per 8x8 square. The next one also needs a projected
+    // field and a 64x64 prediction. Refreshing all eight slots never holds eight copies of the field.
+    let predicted = Shot {
+        refreshes: 0xFF,
+        ..Shot::INTER
+    };
+    let field = 8 * 8 * 6;
+    let first = two + 64 * 64 * 4 + 2 * field;
+    let next = first + field;
+    for (most, count) in [(first - 1, 0), (first, 1), (next - 1, 1), (next, 4)] {
+        let mut decoder = Decoder::new(most);
+        push(&mut decoder, &sequence(1, 0).unit(SEQUENCE), 0).unwrap();
+        push(&mut decoder, &frame(Shot::KEY, DARK), 0).unwrap();
+        decoder.next_picture().unwrap();
+        for time in 0..count {
+            push(&mut decoder, &frame(predicted, PREDICTED), time).unwrap();
+            assert_eq!(shown(&mut decoder), [(time, vec![126], false)]);
+        }
+        if count < 4 {
+            assert_eq!(push(&mut decoder, &predicted.unit(), count), error(most));
+        }
+    }
 }
 
 /// A new sequence clears the slots of the old one.
@@ -380,12 +443,16 @@ fn a_refused_frame_can_not_be_shown_later() {
     let mut decoder = started(1, 0);
     push(&mut decoder, &frame(Shot::KEY, DARK), 0).unwrap();
     let within = Shot {
-        kind: FrameKind::Inter,
+        is_resilient: true,
+        hints: [3, 0, 0, 0, 0, 0, 0, 0],
         is_shown: false,
         refreshes: 0b10,
         ..Shot::INTER
     };
-    push(&mut decoder, &within.unit(), 1).unwrap_err();
+    assert_eq!(
+        push(&mut decoder, &within.unit(), 1),
+        Err(Error::NoReference)
+    );
     let error = push(&mut decoder, &again(1).unit(FRAME_HEADER), 2).unwrap_err();
     assert_eq!(error, Error::NoReference);
 }

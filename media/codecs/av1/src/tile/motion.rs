@@ -2,20 +2,156 @@
 
 use core::ops::{Range, Shl, Shr};
 
-use crate::Error;
 use crate::tile::block::Block;
 use crate::tile::cdfs::Vectors;
 use crate::tile::symbols::Symbols;
 use crate::tile::{Pixel, Tile};
+use crate::{Error, Filter};
+
+/// The precision allowed for differences and candidates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Precision {
+    /// Whole luma samples, including intra block copies.
+    Whole,
+
+    /// Quarter-sample steps.
+    Quarter,
+
+    /// Eighth-sample steps with high precision enabled.
+    Eighth,
+}
+
+/// The second reference is absent (`NONE`). Zero means a second prediction from this frame instead.
+pub(super) const NONE: u8 = 8;
+
+/// How a vector was selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Method {
+    /// The first neighbor in the list.
+    Nearest,
+
+    /// A later neighbor in the list.
+    Near,
+
+    /// The motion of the whole picture.
+    Global,
+
+    /// A difference from the predicted displacement.
+    New,
+}
+
+/// One choice of methods for a block (`YMode`). A pair can use the same method for both vectors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Selection {
+    /// The first candidate for every reference.
+    Nearest,
+
+    /// A later candidate for every reference.
+    Near,
+
+    /// Each reference's global motion.
+    Global,
+
+    /// Explicit differences for every reference.
+    New,
+
+    /// First candidate for the first reference, difference for the second.
+    NearestNew,
+
+    /// Difference for the first reference, first candidate for the second.
+    NewNearest,
+
+    /// Later candidate for the first reference, difference for the second.
+    NearNew,
+
+    /// Difference for the first reference, later candidate for the second.
+    NewNear,
+}
+
+impl Selection {
+    /// In the order of the compound mode symbol.
+    pub(super) const PAIRS: [Self; 8] = [
+        Self::Nearest,
+        Self::Near,
+        Self::NearestNew,
+        Self::NewNearest,
+        Self::NearNew,
+        Self::NewNear,
+        Self::Global,
+        Self::New,
+    ];
+
+    /// How each list obtains its motion vector (`get_mode`).
+    pub(super) const fn methods(self) -> [Method; 2] {
+        match self {
+            Self::Nearest => [Method::Nearest; 2],
+            Self::Near => [Method::Near; 2],
+            Self::Global => [Method::Global; 2],
+            Self::New => [Method::New; 2],
+            Self::NearestNew => [Method::Nearest, Method::New],
+            Self::NewNearest => [Method::New, Method::Nearest],
+            Self::NearNew => [Method::Near, Method::New],
+            Self::NewNear => [Method::New, Method::Near],
+        }
+    }
+}
+
+/// How a pair was combined. Neighbors use both the group and the weighting choice as contexts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Blend {
+    /// Equal weights, or a single prediction.
+    Average,
+
+    /// Weights from the distances in display order.
+    Distance,
+
+    /// Weights from a wedge or sample differences.
+    Mask,
+}
+
+/// What later blocks and the loop filter need to know of a prediction by motion.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Motion {
+    /// Numbers 1 through 7 name the references, zero is this frame and [`NONE`] means absent.
+    pub(super) references: [u8; 2],
+
+    /// Displacement in each of them.
+    pub(super) vectors: [Vector; 2],
+
+    /// Methods used for the displacements, also needed by neighboring blocks.
+    pub(super) selection: Selection,
+
+    /// Vertical and horizontal interpolation.
+    pub(super) filters: [Filter; 2],
+
+    /// How this block combines two predictions.
+    pub(super) blend: Blend,
+}
+
+impl Motion {
+    /// The references of an intra block. A copy adds a displacement to this.
+    pub(super) const INTRA: Self = Self {
+        references: [0, NONE],
+        vectors: [Vector::ZERO; 2],
+        selection: Selection::Nearest,
+        filters: [Filter::Normal; 2],
+        blend: Blend::Average,
+    };
+
+    /// Whether two other frames contribute.
+    pub(super) fn is_pair(&self) -> bool {
+        (1..=7).contains(&self.references[1])
+    }
+}
 
 /// Motion in eighths of a luma sample, relative to the current block (`Mv`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Vector {
     /// Positive toward the bottom.
-    row: i16,
+    pub(super) row: i16,
 
     /// Positive to the right.
-    column: i16,
+    pub(super) column: i16,
 }
 
 impl Vector {
@@ -23,13 +159,18 @@ impl Vector {
     pub(super) const ZERO: Self = Self { row: 0, column: 0 };
 
     /// Adds the coded difference, rejecting components outside the permitted range before narrowing.
-    fn read(self, symbols: &mut Symbols<'_>, cdfs: &mut Vectors) -> Result<Self, Error> {
+    pub(super) fn read(
+        self,
+        symbols: &mut Symbols<'_>,
+        cdfs: &mut Vectors,
+        precision: Precision,
+    ) -> Result<Self, Error> {
         let joint = symbols.next(&mut cdfs.joint);
         let mut component = |index: usize, predicted: i16, changes: bool| {
             if !changes {
                 return Ok(predicted);
             }
-            let difference = cdfs.difference(symbols, index);
+            let difference = cdfs.difference(symbols, index, precision);
             let value = i32::from(predicted) + difference;
             if value.abs() >= 16_384 {
                 return Err(Error::Value("mv"));
@@ -43,7 +184,7 @@ impl Vector {
     }
 
     /// Bounds a candidate to the frame plus a margin of one block and 16 samples (`clamp_mv_row`, `clamp_mv_col`).
-    fn clamped(self, block: &Block, rows: u32, columns: u32) -> Self {
+    pub(super) fn clamped(self, block: &Block, rows: u32, columns: u32) -> Self {
         let (width, height) = block.size.units();
         let limit = |value: i16, at: u32, length: u32, total: u32| {
             let low = -32 * (at + length).cast_signed() - 128;
@@ -55,11 +196,27 @@ impl Vector {
             column: limit(self.column, block.column, width, columns),
         }
     }
+
+    /// Whole samples round to nearest with ties toward zero. Quarters truncate (`lower_mv_precision`).
+    pub(super) fn lowered(self, precision: Precision) -> Self {
+        let lower = |value: i16| match precision {
+            Precision::Whole => {
+                let a = i32::from(value);
+                i16::try_from(a.signum() * ((a.abs() + 3) / 8) * 8).unwrap_or(value)
+            }
+            Precision::Quarter => value / 2 * 2,
+            Precision::Eighth => value,
+        };
+        Self {
+            row: lower(self.row),
+            column: lower(self.column),
+        }
+    }
 }
 
 impl Vectors {
-    /// One component of a whole-sample displacement (`read_mv_component`).
-    fn difference(&mut self, symbols: &mut Symbols<'_>, index: usize) -> i32 {
+    /// One component, including the fractional bits allowed by this frame (`read_mv_component`).
+    fn difference(&mut self, symbols: &mut Symbols<'_>, index: usize, precision: Precision) -> i32 {
         let negative = symbols.is(&mut self.sign[index]);
         let class = symbols.next(&mut self.class[index]);
         let whole = if class == 0 {
@@ -71,123 +228,28 @@ impl Vectors {
             }
             value
         };
-        let magnitude = 8 * (whole + 1);
+        let fraction = match (precision, class) {
+            (Precision::Whole, _) => 3,
+            (_, 0) => symbols.next(&mut self.small_fraction[index][whole.cast_unsigned() as usize]),
+            _ => symbols.next(&mut self.fraction[index]),
+        };
+        let last = if precision != Precision::Eighth {
+            true
+        } else if class == 0 {
+            symbols.is(&mut self.small_precise[index])
+        } else {
+            symbols.is(&mut self.precise[index])
+        };
+        let magnitude = 8 * whole + 2 * i32::from(fraction.to_le_bytes()[0]) + i32::from(last) + 1;
         if negative { -magnitude } else { magnitude }
     }
 }
 
-/// Distinct displacements in scan order. Matching blocks increase the weight of an existing entry.
-struct Candidates {
-    /// Motion and accumulated weight (`RefStackMv`, `WeightStack`).
-    entries: [(Vector, u32); 8],
-
-    /// How many entries are occupied.
-    count: usize,
-}
-
-impl Candidates {
-    fn add(&mut self, block: &Block, weight: u32) {
-        if !block.is_inter() {
-            return;
-        }
-        let mut used = self.entries[..self.count].iter_mut();
-        if let Some(entry) = used.find(|entry| entry.0 == block.copy) {
-            entry.1 += weight;
-        } else if let Some(entry) = self.entries.get_mut(self.count) {
-            *entry = (block.copy, weight);
-            self.count += 1;
-        }
-    }
-
-    /// The nearest group takes precedence. Ties go to the first candidate in scan order.
-    fn first(&self, nearest: usize) -> Option<Vector> {
-        let count = if nearest == 0 { self.count } else { nearest };
-        self.entries[..count]
-            .iter()
-            .copied()
-            .reduce(|a, b| if b.1 > a.1 { b } else { a })
-            .map(|entry| entry.0)
-    }
-}
-
 impl<S: Pixel> Tile<'_, S> {
-    /// Looks along a row above or a column to the left (`scan_row` and `scan_col`).
-    fn scan(&self, block: &Block, above: bool, distance: u32, candidates: &mut Candidates) {
-        let (width, height) = block.size.units();
-        let (across, along, length) = if above {
-            (block.row, block.column, width)
-        } else {
-            (block.column, block.row, height)
-        };
-        let far = distance > 1;
-        let offset = if far { distance - across % 2 } else { 1 };
-        let Some(line) = across.checked_sub(offset) else {
-            return;
-        };
-        let start = if far { along | 1 } else { along };
-        let step = if length >= 16 {
-            4
-        } else if far {
-            2
-        } else {
-            1
-        };
-        let mut i = 0;
-        while i < length.min(16) {
-            let (row, column) = if above {
-                (line, start + i)
-            } else {
-                (start + i, line)
-            };
-            if !self.rows.contains(&row) || !self.columns.contains(&column) {
-                break;
-            }
-            let Some(neighbor) = self.state.blocks.written(row, column) else {
-                break;
-            };
-            let (w, h) = neighbor.size.units();
-            let size = if above { w } else { h };
-            let count = size.min(length).max(step);
-            candidates.add(neighbor, count * 2);
-            i += count;
-        }
-    }
-
-    /// Candidate for a copy. Only other copies have motion in an intra frame (`find_mv_stack`, `assign_mv`).
+    /// A copy uses the first displacement from nearby copies (`assign_mv`).
     fn predicted_copy(&self, block: &Block) -> Vector {
-        let mut candidates = Candidates {
-            entries: [(Vector::ZERO, 0); 8],
-            count: 0,
-        };
-        let blocks = &self.state.blocks;
-        let (width, height) = block.size.units();
-        let corner = |column, candidates: &mut Candidates| {
-            if block.row > self.rows.start
-                && self.columns.contains(&column)
-                && let Some(neighbor) = blocks.written(block.row - 1, column)
-            {
-                candidates.add(neighbor, 4);
-            }
-        };
-        self.scan(block, true, 1, &mut candidates);
-        self.scan(block, false, 1, &mut candidates);
-        if width.max(height) <= 16 {
-            corner(block.column + width, &mut candidates);
-        }
-        let nearest = candidates.count;
-        if block.column > self.columns.start {
-            corner(block.column - 1, &mut candidates);
-        }
-        self.scan(block, true, 3, &mut candidates);
-        self.scan(block, false, 3, &mut candidates);
-        if height > 1 {
-            self.scan(block, true, 5, &mut candidates);
-        }
-        if width > 1 {
-            self.scan(block, false, 5, &mut candidates);
-        }
-        if let Some(vector) = candidates.first(nearest) {
-            return vector.clamped(block, blocks.rows, blocks.columns);
+        if let Some(vector) = self.nearby_copy(block) {
+            return vector;
         }
 
         // The first superblock row has nothing above it to copy.
@@ -211,13 +273,15 @@ impl<S: Pixel> Tile<'_, S> {
 
     /// Reads and checks the displacement before any of its samples are used (`is_mv_valid`).
     pub(super) fn read_copy(&mut self, block: &Block) -> Result<Vector, Error> {
-        let vector = self
-            .predicted_copy(block)
-            .read(&mut self.symbols, &mut self.cdfs.copies)?;
+        let vector = self.predicted_copy(block).read(
+            &mut self.symbols,
+            &mut self.cdfs.copies,
+            Precision::Whole,
+        )?;
         self.symbols.check()?;
         let sequence = &self.frame.sequence;
         let (mut x, mut y) = sequence.layout.step(1);
-        if block.chroma.is_none() {
+        if !self.has_color(block) {
             (x, y) = (1, 1);
         }
         let (width, height) = block.size.units();
@@ -237,7 +301,8 @@ impl<S: Pixel> Tile<'_, S> {
     /// Uses the luma displacement for each plane. An odd component can fall halfway between color samples.
     pub(super) fn copy_block(&mut self, block: &Block) -> Result<(), Error> {
         let layout = self.frame.sequence.layout;
-        for plane in 0..if block.chroma.is_some() { 3 } else { 1 } {
+        let vector = block.motion().vectors[0];
+        for plane in 0..if self.has_color(block) { 3 } else { 1 } {
             let size = block
                 .size
                 .in_plane(layout, plane)
@@ -255,8 +320,8 @@ impl<S: Pixel> Tile<'_, S> {
                     (from % step) as usize,
                 ))
             };
-            let (x, left, extra_x) = axis(block.column, across, block.copy.column)?;
-            let (y, top, extra_y) = axis(block.row, down, block.copy.row)?;
+            let (x, left, extra_x) = axis(block.column, across, vector.column)?;
+            let (y, top, extra_y) = axis(block.row, down, vector.row)?;
             let dest = self.state.picture.stored_mut(plane);
             let stride = dest.stride();
             let samples = dest.into_samples();

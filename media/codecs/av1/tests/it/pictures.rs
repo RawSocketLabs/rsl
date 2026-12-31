@@ -14,6 +14,9 @@ const STILL: &[u8] = include_bytes!("../clips/still.obu");
 /// Screen patterns with copies of blocks from the same tile.
 const COPIES: &[u8] = include_bytes!("../clips/copies.obu");
 
+/// Eleven streams that refer to earlier pictures.
+pub(crate) const INTER: &[u8] = include_bytes!("../clips/inter.obu");
+
 /// Random headers and tiles with upscaling, every filter and all three depths.
 pub(crate) const FILTERED: &[u8] = include_bytes!("../clips/filtered.obu");
 
@@ -66,6 +69,7 @@ fn pictures_of_an_encoder_are_exact() {
         (PLAIN, 46, 0xF5CC_5A4B),
         (STILL, 32, 0x36EF_DD94),
         (COPIES, 10, 0x5D0B_2090),
+        (INTER, 109, 0xAA4E_A0C9),
     ] {
         let (pictures, errors) = decode(stream, 1 << 24);
         assert_eq!(errors, []);

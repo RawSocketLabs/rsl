@@ -87,11 +87,15 @@ and images.
   Where the header itself is lost, all pictures before it are doubtful to those after it.
   FFmpeg differs from the standard in some places, which `h264pictures.py` names and steers clear of.
 - `codecs/av1/` (`media-av1`) — takes AV1 apart into units (`unit.rs`), and reads the headers of sequences (`sequence.rs`)
-  and frames (`frame/`). `Decoder` (`decoder.rs`) makes pictures of keyframes and independent intra-only frames.
+  and frames (`frame/`). `Decoder` (`decoder.rs`) makes pictures in display order. It still refuses film grain.
   `tile/` decodes a tile block by block. `block.rs` and those next to it read what a block says, `coefficients.rs` the
   values of its transforms, `around.rs` and `predict.rs` predict its samples, and `steps.rs` and `inverse.rs` turn the values
   into what is added to them. `motion.rs` predicts where a block is copied from and checks the source against the tile
-  boundaries and decoding order. `tile/filters/` smooths edges, reduces ringing, widens the picture and restores detail.
+  boundaries and decoding order. `tile/reference.rs` keeps pictures, probabilities, segments and motion in eight slots.
+  `select.rs` reads the references of each block, `stack.rs` finds candidates among its neighbors and `temporal.rs`
+  projects motion from earlier frames. `inter.rs` makes predictions with `interpolate.rs`, `warp.rs` and `overlap.rs`
+  and combines them with weights from `mask.rs`.
+  `tile/filters/` smooths edges, reduces ringing, widens the picture and restores detail.
   It keeps rows around stripe boundaries as they were before CDEF. A frame with missing blocks still gets widened,
   with gray for the lost parts, and skips the filters that need those blocks. `Headers` (`headers.rs`) keeps the header
   of the frame in each of the 8 slots, as later headers build on it. A header that can't be read empties the slots that its

@@ -8,24 +8,34 @@ mod cdfs;
 mod coefficients;
 mod filters;
 mod info;
+mod inter;
+mod interpolate;
 mod inverse;
 mod known;
+mod mask;
 mod motion;
+mod overlap;
 mod palette;
 mod partition;
 mod predict;
+mod reference;
 mod residual;
 mod restoration;
+mod select;
 mod size;
+mod stack;
 mod starts;
 mod steps;
 mod symbols;
 mod tables;
+mod temporal;
 #[cfg(test)]
 mod tests;
 mod transform;
+mod warp;
 
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::array;
 use core::ops::{Range, Shl, Shr};
@@ -42,6 +52,8 @@ use crate::tile::coefficients::{Edge, Values};
 use crate::tile::filters::Work;
 use crate::tile::known::Known;
 use crate::tile::palette::Indexes;
+pub(crate) use crate::tile::reference::Kept;
+use crate::tile::reference::References;
 use crate::tile::restoration::{Last, Units};
 use crate::tile::size::{BlockSize, TransformSize, halvings};
 use crate::tile::symbols::Symbols;
@@ -56,6 +68,12 @@ pub(crate) struct State<S> {
 
     /// Its blocks.
     blocks: Blocks,
+
+    /// The inputs from previous frames and what will pass to later ones.
+    references: References,
+
+    /// Scratch space for predictions from one or two references.
+    predictions: inter::Predictions,
 
     /// Which strengths of the directional filter each square of 64x64 samples has, row by row (`cdef_idx`). `None` stands
     /// for those without any values, which aren't filtered.
@@ -89,7 +107,11 @@ fn buffer<T: Clone>(length: usize, value: T, left: &mut u64) -> Result<Vec<T>, E
 impl<S: Pixel> State<S> {
     /// That of a frame before its first tile, which can take `most` bytes, with all that its blocks can need later. Only
     /// small parts of a fixed size are not counted.
-    pub(crate) fn new(frame: &Frame, most: u64) -> Result<Self, Error> {
+    pub(crate) fn start(
+        frame: &Frame,
+        slots: &[Option<Arc<Kept>>; 8],
+        most: u64,
+    ) -> Result<Self, Error> {
         let size = &frame.size;
         let squares = if frame.cdef.is_some() {
             size.columns().div_ceil(16) * size.rows().div_ceil(16)
@@ -98,7 +120,11 @@ impl<S: Pixel> State<S> {
         };
         let tables = Blocks::most(size) + Edge::bytes(size.columns());
         let mut left = most.checked_sub(tables).ok_or(Error::OverLimit(most))?;
-        let splits = if frame.has_block_copy && frame.transforms == Transforms::Any {
+        let references = References::new(frame, slots, &mut left)?;
+        let predictions = inter::Predictions::new(frame, &mut left)?;
+        let splits = if (frame.has_block_copy || frame.inter.is_some())
+            && frame.transforms == Transforms::Any
+        {
             let count = size.rows() as usize * size.columns() as usize;
             buffer(count, TransformSize::T4x4, &mut left)?
         } else {
@@ -126,6 +152,8 @@ impl<S: Pixel> State<S> {
         let blocks = Blocks::new(&frame.size, splits)?;
         Ok(Self {
             picture,
+            references,
+            predictions,
             cdef,
             units,
             work,
@@ -136,6 +164,12 @@ impl<S: Pixel> State<S> {
             ),
             blocks,
         })
+    }
+
+    /// Starts an independent picture.
+    #[cfg(test)]
+    pub(crate) fn new(frame: &Frame, most: u64) -> Result<Self, Error> {
+        Self::start(frame, &Default::default(), most)
     }
 
     /// Makes a tile gray.
@@ -222,6 +256,9 @@ pub(crate) struct Tile<'a, S> {
 
     cdfs: Box<Cdfs>,
 
+    /// Tile index in row order.
+    number: u32,
+
     /// The rows of the frame that it has, in units of 4 samples.
     rows: Range<u32>,
 
@@ -278,9 +315,10 @@ impl<'a, S: Pixel> Tile<'a, S> {
             .clear(3, &(columns.start as usize..columns.end as usize));
         Self {
             segments: Segments::of(frame),
+            cdfs: state.references.probabilities(),
             state,
             symbols: Symbols::new(bytes, frame.is_adaptive),
-            cdfs: Box::new(Cdfs::new(frame.quantizer.base)),
+            number,
             top: (rows.start, columns.start),
             rows,
             columns,
@@ -316,7 +354,9 @@ impl<'a, S: Pixel> Tile<'a, S> {
             self.state
                 .blank(self.frame, below..self.rows.end, self.columns.clone());
         })?;
-        self.symbols.finish()
+        self.symbols.finish()?;
+        self.state.references.save(self.number, self.cdfs);
+        Ok(())
     }
 
     /// Decodes all its blocks.

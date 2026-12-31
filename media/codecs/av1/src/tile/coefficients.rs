@@ -350,15 +350,23 @@ impl Values {
         } else {
             Choice::new(size, kinds.are_fewer, block.is_inter())
         };
-        let kind = if let Some(chroma) = block.chroma.filter(|_| plane > 0) {
-            let kind = kinds.luma.unwrap_or_else(|| TransformKind::of(chroma.mode));
+        let kind = if plane > 0 {
+            let kind = kinds.luma.unwrap_or_else(|| {
+                block
+                    .intra()
+                    .chroma
+                    .map_or(TransformKind::COSINES, |chroma| {
+                        TransformKind::of(chroma.mode)
+                    })
+            });
             if choice.kinds().contains(&kind) {
                 kind
             } else {
                 TransformKind::COSINES
             }
         } else if kinds.are_coded {
-            let mode = block.filter.map_or(block.mode, Filter::mode) as usize;
+            let intra = block.intra();
+            let mode = intra.filter.map_or(intra.mode, Filter::mode) as usize;
             let shortest = usize::from(size.shortest());
             let number = match choice {
                 Choice::One => 0,

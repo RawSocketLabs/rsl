@@ -54,6 +54,12 @@ What [`pictures.rs`](../it/pictures.rs) decodes has to be exactly what dav1d doe
   The clip includes both superblock sizes, two tiles, split transforms, gray and all three color layouts, and
   samples of 8, 10 and 12 bits. The last three pictures have copies corrected by nonzero coefficients with the
   largest transforms, lossless 4x4 transforms and the reduced set of transform types, respectively.
+- `inter.obu` joins eleven streams of ffmpeg test patterns from libaom, SVT-AV1 and rav1e. They include a rotating
+  pattern, changes in resolution, super-resolution, several tiles, hidden frames, inherited and predicted segments
+  and motion projected from other pictures. Between them they exercise all eight choices of compound motion,
+  distance weights, masks from wedges and differences, mixtures with intra predictions, overlapping blocks and
+  both local and global warping. There are gray pictures and all three color layouts, with 8, 10 and 12 bits.
+  The last stream is a moving 4:4:4 pattern with 10-bit samples and overlapping and warped predictions.
 - `filtered.obu` uses random tiles like `made.obu`. Its 28 pictures cover the 16 self-guided settings, Wiener filtering,
   all upscaling denominators and restoration stripes ending at or near the bottom of a picture. The clip has 8-, 10-
   and 12-bit samples. Both clips of random tiles have a wrong end mark, but no blocks are missing, so all filters run.

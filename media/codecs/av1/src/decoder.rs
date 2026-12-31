@@ -9,7 +9,7 @@ use core::ops::Shr;
 use media_picture::{Frame as Canvas, Picture, Sample};
 
 use crate::frame::Group;
-use crate::tile::{State, Tile};
+use crate::tile::{Kept, State, Tile};
 use crate::{Error, Frame, Header, Headers, Kind, Unit};
 
 /// Includes a picture that waits for a better layer and one whose tiles are still coming.
@@ -17,8 +17,9 @@ const OUTPUTS: usize = 8;
 
 /// Decodes pictures from the units of a stream.
 ///
-/// Decodes keyframes and independent intra-only frames, including copies within a frame, deblocking, directional
-/// filtering, upscaling and restoration. Frames that need other frames or film grain give [`Error::Unsupported`].
+/// Give it all units from a keyframe on, including frames that are hidden or shown only later. It keeps up to
+/// eight pictures for prediction. Missing references give [`Error::NoReference`], and frames that call for film
+/// grain give [`Error::Unsupported`].
 ///
 /// ```no_run
 /// use media_av1::{Decoder, Units};
@@ -46,7 +47,7 @@ const OUTPUTS: usize = 8;
 pub struct Decoder {
     headers: Headers,
 
-    /// How many bytes the pictures and the blocks of the current frame may take.
+    /// Budget for pictures, saved tables and decoding buffers.
     most: u64,
 
     /// The frame of which some tiles are still missing.
@@ -54,7 +55,7 @@ pub struct Decoder {
 
     /// The frames that others can depend on. Each is in the same slot as its header is in `headers`, except while the frame
     /// after it is decoded: that is only stored once it is done, while its header is there from the start.
-    slots: [Option<Kept>; 8],
+    slots: [Option<Arc<Kept>>; 8],
 
     /// The best picture so far of those that show the same moment in several layers, and which layer it is.
     waiting: Option<(u8, Shown)>,
@@ -74,7 +75,7 @@ pub struct Shown {
     /// What came with the header of its frame, or with the unit that says that an earlier frame is shown.
     pub time: Option<i64>,
 
-    /// Whether a part of it is missing or broken. What could not be decoded is gray.
+    /// Whether a part of it or a reference it uses is missing or broken. Undecoded areas are gray.
     pub is_damaged: bool,
 }
 
@@ -101,20 +102,11 @@ enum Samples {
     Sixteen(Box<State<u16>>),
 }
 
-/// A frame that others can depend on.
-#[derive(Clone)]
-struct Kept {
-    frame: Arc<Frame>,
-
-    picture: Picture,
-
-    is_damaged: bool,
-}
-
 impl Decoder {
-    /// `most` limits the bytes held for pictures, block tables and the buffers used by the filters. It counts
-    /// shared samples once and allows for the largest tables the frame can need. It excludes headers, fixed scratch space
-    /// and allocator overhead, including temporary copies when a table grows.
+    /// `most` limits the bytes held for pictures, block tables, saved probabilities, motion, segments and buffers
+    /// for prediction and filtering. It counts shared tables and samples once and allows for the largest tables the
+    /// frame can need. It excludes headers, fixed scratch space and allocator overhead, including temporary copies
+    /// when a table grows.
     ///
     /// Take all pictures that are ready with [`next_picture`](Self::next_picture) after each unit. There is room for
     /// eight, including one waiting for a better layer and one still being decoded.
@@ -200,9 +192,9 @@ impl Decoder {
         frame.check_support()?;
         let left = self.most.saturating_sub(self.bytes());
         let samples = if frame.sequence.bits == 8 {
-            State::new(&frame, left).map(|state| Samples::Eight(Box::new(state)))
+            State::start(&frame, &self.slots, left).map(|state| Samples::Eight(Box::new(state)))
         } else {
-            State::new(&frame, left).map(|state| Samples::Sixteen(Box::new(state)))
+            State::start(&frame, &self.slots, left).map(|state| Samples::Sixteen(Box::new(state)))
         };
         let samples = samples.map_err(|error| match error {
             Error::OverLimit(_) => Error::OverLimit(self.most),
@@ -241,11 +233,7 @@ impl Decoder {
         for number in current.next..count {
             current.samples.blank(&current.frame, number);
         }
-        let kept = Kept {
-            picture: current.samples.finish(&current.frame),
-            frame: current.frame,
-            is_damaged: current.is_damaged,
-        };
+        let kept = Arc::new(current.samples.keep(current.frame, current.is_damaged));
         self.store(Some(&kept));
         if kept.frame.is_shown {
             self.show(&kept, current.time, kept.frame.layer.spatial);
@@ -253,10 +241,11 @@ impl Decoder {
     }
 
     /// Puts a frame into the slots where its header is, and drops those whose header is not there any more.
-    fn store(&mut self, new: Option<&Kept>) {
+    fn store(&mut self, new: Option<&Arc<Kept>>) {
         for (number, slot) in (0..).zip(&mut self.slots) {
             let header = self.headers.slot(number);
-            let is_there = |kept: &&Kept| header.is_some_and(|it| Arc::ptr_eq(it, &kept.frame));
+            let is_there =
+                |kept: &&Arc<Kept>| header.is_some_and(|it| Arc::ptr_eq(it, &kept.frame));
             let kept = new.filter(is_there).or(slot.as_ref().filter(is_there));
             *slot = kept.cloned();
         }
@@ -293,7 +282,7 @@ impl Decoder {
             .extend(self.waiting.take().map(|(_, shown)| shown));
     }
 
-    /// How many bytes the samples of its finished pictures take.
+    /// How many bytes the samples and saved tables of its finished pictures take.
     fn bytes(&self) -> u64 {
         let kept = self.slots.iter().flatten().map(|kept| &kept.picture);
         let waiting = self.waiting.iter().map(|(_, shown)| &shown.picture);
@@ -303,6 +292,11 @@ impl Decoder {
         let mut all = [None; 8 + OUTPUTS];
         let mut count = 0;
         let mut total = 0;
+        for (index, slot) in self.slots.iter().enumerate() {
+            if let Some(kept) = slot {
+                total += kept.bytes_before(&self.slots[..index]);
+            }
+        }
         for picture in kept.chain(waiting).chain(ready) {
             if !all[..count]
                 .iter()
@@ -368,11 +362,11 @@ impl Samples {
         }
     }
 
-    /// The picture after filtering and widening.
-    fn finish(self, frame: &Frame) -> Picture {
+    /// The picture after filtering and widening, and the state for later frames.
+    fn keep(self, frame: Arc<Frame>, damaged: bool) -> Kept {
         match self {
-            Self::Eight(state) => state.finish(frame).into(),
-            Self::Sixteen(state) => state.finish(frame).into(),
+            Self::Eight(state) => state.keep(frame, damaged),
+            Self::Sixteen(state) => state.keep(frame, damaged),
         }
     }
 }
@@ -387,13 +381,10 @@ impl Frame {
         {
             return Err(Error::Value("use_superres"));
         }
-        let missing = [
-            (self.inter.is_some(), "frames that depend on others"),
-            (self.primary.is_some(), "frames that depend on others"),
-            (self.grain.is_some(), "frames with film grain"),
-        ];
-        let missing = missing.iter().find(|(is_needed, _)| *is_needed);
-        missing.map_or(Ok(()), |(_, tool)| Err(Error::Unsupported(tool)))
+        if self.grain.is_some() {
+            return Err(Error::Unsupported("frames with film grain"));
+        }
+        Ok(())
     }
 }
 

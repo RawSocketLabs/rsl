@@ -54,7 +54,7 @@ impl<S: Pixel> Tile<'_, S> {
     pub(super) fn read_residual(&mut self, block: &Block) -> Result<(), Error> {
         let layout = self.frame.sequence.layout;
         let (width, height) = block.size.units();
-        let planes = if block.chroma.is_some() { 3 } else { 1 };
+        let planes = if self.has_color(block) { 3 } else { 1 };
         if block.is_empty {
             let row = block.row - self.top.0;
             let columns = block.column as usize..(block.column + width) as usize;
@@ -246,7 +246,7 @@ impl<S: Pixel> Tile<'_, S> {
                 &self.left.planes[plane][left],
             ),
         )?;
-        if plane == 0 && block.is_inter() && block.chroma.is_some() {
+        if plane == 0 && block.is_inter() && self.has_color(block) {
             // An all-zero transform resets the kind as well (`compute_tx_type`).
             let kind = coded.map_or(TransformKind::COSINES, |(value, _)| value.kind);
             let rows = self.luma_kinds.iter_mut().skip(row as usize % 16);

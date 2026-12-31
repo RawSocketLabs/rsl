@@ -2,7 +2,7 @@
 
 use core::ops::Shr;
 
-use super::starts::{COEFFICIENTS, MODES, PALETTES, VECTORS};
+use super::starts::{COEFFICIENTS, INTER, MODES, PALETTES, VECTORS};
 
 /// What a limit is that no value can be over.
 const WHOLE: u16 = 32768;
@@ -20,6 +20,25 @@ pub(super) struct Cdf<const N: usize> {
 /// One that no value has come for yet.
 pub(super) const fn cdf<const N: usize>(limits: [u16; N]) -> Cdf<N> {
     Cdf { limits, count: 0 }
+}
+
+/// Keeps the learned probabilities but starts adapting at full speed again (`load_cdfs`).
+pub(super) trait Reset {
+    fn reset_count(&mut self);
+}
+
+impl<const N: usize> Reset for Cdf<N> {
+    fn reset_count(&mut self) {
+        self.count = 0;
+    }
+}
+
+impl<T: Reset, const N: usize> Reset for [T; N] {
+    fn reset_count(&mut self) {
+        for part in self {
+            part.reset_count();
+        }
+    }
 }
 
 impl<const N: usize> Cdf<N> {
@@ -58,6 +77,12 @@ pub(super) struct Cdfs {
     /// Offsets for motion within this frame.
     pub(super) copies: Vectors,
 
+    /// Offsets in other frames.
+    pub(super) motion: Vectors,
+
+    /// The modes specific to frames with references.
+    pub(super) inter: InterModes,
+
     /// The same for blocks with palettes.
     pub(super) palettes: Palettes,
 
@@ -77,9 +102,36 @@ impl Cdfs {
         Self {
             modes: MODES,
             copies: VECTORS,
+            motion: VECTORS,
+            inter: INTER,
             palettes: PALETTES,
             coefficients: COEFFICIENTS[set].clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cdfs, MODES};
+
+    #[test]
+    fn a_reference_keeps_its_probabilities_but_no_counts_or_key_modes() {
+        let mut cdfs = Cdfs::new(31);
+        for _ in 0..20 {
+            cdfs.modes.key_mode[2][1].adapt(3);
+            cdfs.coefficients.level[3][1][12].adapt(1);
+            cdfs.copies.joint.adapt(2);
+        }
+        let learned = cdfs.coefficients.level[3][1][12].limits;
+        assert_ne!(learned, Cdfs::new(31).coefficients.level[3][1][12].limits);
+        cdfs.for_next_frame();
+        assert_eq!(
+            cdfs.modes.key_mode[2][1].limits,
+            MODES.key_mode[2][1].limits
+        );
+        assert_eq!(cdfs.coefficients.level[3][1][12].limits, learned);
+        assert_eq!(cdfs.coefficients.level[3][1][12].count, 0);
+        assert_eq!(cdfs.copies.joint.count, 0);
     }
 }
 
@@ -100,6 +152,97 @@ pub(super) struct Vectors {
 
     /// Bits for larger differences, lowest first.
     pub(super) bits: [[Cdf<2>; 10]; 2],
+
+    /// Quarter-sample fractions, for the two smallest whole parts.
+    pub(super) small_fraction: [[Cdf<4>; 2]; 2],
+
+    /// Quarter-sample fractions for all others.
+    pub(super) fraction: [Cdf<4>; 2],
+
+    /// Eighth-sample bit for the smallest offsets.
+    pub(super) small_precise: [Cdf<2>; 2],
+
+    /// Eighth-sample bit for all others.
+    pub(super) precise: [Cdf<2>; 2],
+}
+
+/// Symbols specific to frames that use other frames.
+#[derive(Clone, Debug)]
+pub(super) struct InterModes {
+    /// Luma mode of a block predicted within this frame.
+    pub(super) mode: [Cdf<13>; 4],
+
+    /// Whether to take the segment from the previous map.
+    pub(super) segment: [Cdf<2>; 3],
+
+    /// Whether the skip pair is used.
+    pub(super) skip: [Cdf<2>; 3],
+
+    /// Whether prediction uses another frame.
+    pub(super) is_inter: [Cdf<2>; 4],
+
+    /// Whether it uses two of them.
+    pub(super) is_pair: [Cdf<2>; 5],
+
+    /// Whether the two references are in opposite directions.
+    pub(super) is_opposite: [Cdf<2>; 5],
+
+    /// Two references in the same direction.
+    pub(super) same: [[Cdf<2>; 3]; 3],
+
+    /// The forward one of a pair in opposite directions.
+    pub(super) forward: [[Cdf<2>; 3]; 3],
+
+    /// The backward one of such a pair.
+    pub(super) backward: [[Cdf<2>; 2]; 3],
+
+    /// A single reference.
+    pub(super) single: [[Cdf<2>; 6]; 3],
+
+    /// Whether the vector needs no difference.
+    pub(super) not_new: [Cdf<2>; 6],
+
+    /// Whether it comes from a neighbor.
+    pub(super) not_global: [Cdf<2>; 2],
+
+    /// Whether the neighbor is other than the nearest.
+    pub(super) not_nearest: [Cdf<2>; 6],
+
+    /// How the vectors of a pair are predicted.
+    pub(super) pair: [Cdf<8>; 8],
+
+    /// Whether to use a candidate later in the list.
+    pub(super) later: [Cdf<2>; 3],
+
+    /// Whether to mix in an intra prediction.
+    pub(super) intra: [Cdf<2>; 3],
+
+    /// How to form the intra prediction.
+    pub(super) intra_mode: [Cdf<4>; 3],
+
+    /// Whether to mix it in with a wedge.
+    pub(super) intra_wedge: [Cdf<2>; 22],
+
+    /// Whether to overlap neighboring predictions when warping is unavailable.
+    pub(super) overlap: [Cdf<2>; 22],
+
+    /// Translation, overlap or local warp.
+    pub(super) motion: [Cdf<3>; 22],
+
+    /// Whether the samples of a pair have different weights at different places.
+    pub(super) mask: [Cdf<2>; 6],
+
+    /// Whether the weights are equal.
+    pub(super) average: [Cdf<2>; 6],
+
+    /// Whether the mask comes from sample differences.
+    pub(super) difference: [Cdf<2>; 22],
+
+    /// Which wedge to mix by.
+    pub(super) wedge: [Cdf<16>; 22],
+
+    /// Filter for samples between two others.
+    pub(super) filter: [Cdf<3>; 16],
 }
 
 /// How likely what blocks say about themselves is.
