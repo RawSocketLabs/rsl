@@ -12,6 +12,9 @@ and makes thumbnails of video and images.
 
 - `types/` (`media-types`) — packets and track timing as a container stored them: `Packet`,
   `Track`, `Edit`, `Clock`, `Grid`, `DecodeTimes`. Also `Pcm`: how values of uncompressed sound are stored.
+- `containers/mpegts/` (`media-mpegts`) — reads transport packets (H.222.0). `Packet` borrows exactly 188
+  bytes. Its adaptation field keeps the clock references, splice information and private data. `Continuity`
+  checks packet counters per PID and separates retransmissions from gaps. Neither one infers frame boundaries.
 - `containers/matroska/` (`media-matroska`) — reads Matroska and WebM, and copies blocks into new
   files. `Reader` takes bytes at known offsets and gives `Event`s; it asks for headers and never for
   frames. `Index` takes the blocks of a new file, all before the first byte of it, and gives a `Plan`: which

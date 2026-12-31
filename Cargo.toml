@@ -41,6 +41,7 @@ members = [
     "media/codecs/vp9",
     "media/containers/isobmff",
     "media/containers/matroska",
+    "media/containers/mpegts",
     "media/containers/ogg",
     "media/containers/wav",
     # RF parsing

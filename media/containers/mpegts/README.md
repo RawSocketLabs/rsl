@@ -1,0 +1,40 @@
+# MPEG transport packets
+
+To find a counter gap or inspect a clock in an aligned transport stream, run
+this from the workspace root.
+
+```sh
+cargo run -p media-mpegts --example list_ts -- recording.ts
+```
+
+```text
+offset pid counter sequence start payload_bytes pcr_27mhz
+0 0x0011 0 First 1 184 -
+188 0x0000 0 First 1 184 -
+376 0x1000 0 First 1 184 -
+564 0x0100 0 First 1 176 18900000
+752 0x0100 1 Next 0 184 -
+```
+
+Offsets count from the first byte of the file. The clock at byte 564 reads
+0.7 seconds. It is a program clock reference, independent of the presentation
+time of the picture. A dash means no clock in this packet.
+
+Use `Packet::read` on exactly 188 bytes and keep one `Continuity` for the
+stream. Pass it every packet in transmission order. It remembers one packet
+per PID. A permitted repeat has the same payload and can carry an updated
+clock. Skip its payload. After loss, discard the incomplete unit on that PID
+and wait for the next start, which may be in the very packet reporting the gap.
+
+The start flag has different meanings for tables and coded data. For example,
+a single AAC payload unit can carry several frames. Counting starts gives the
+wrong frame count. The reader exposes the original bytes even for damaged and
+scrambled packets. It neither decrypts them nor searches for sync in an
+unaligned input. Remove external prefixes and parity before calling it.
+
+## Specification
+
+The workspace pins the open August 2023 edition of ITU-T H.222.0. To read the
+packet and adaptation field definitions locally, use `stds show itu-t-h222-0
+2.4.3.2` through `2.4.3.5`. See the [standards catalog](../../../standards.toml)
+for the source and digest.

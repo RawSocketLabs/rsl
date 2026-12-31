@@ -2402,6 +2402,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-mpegts"
+version = "0.1.0"
+dependencies = [
+ "bitsandbytes",
+ "proptest",
+]
+
+[[package]]
 name = "media-ogg"
 version = "0.1.0"
 dependencies = [

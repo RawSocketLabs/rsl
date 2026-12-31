@@ -1,0 +1,137 @@
+//! Continuity is local to a PID. A clock-only packet leaves the counter
+//! alone, and a single retransmission can have a new PCR.
+
+use alloc::collections::BTreeMap;
+use alloc::collections::btree_map::Entry;
+
+use crate::Packet;
+
+/// The relation to the preceding packet on the same PID.
+//~ models itu-t-h222-0#2.4.3.3
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Sequence {
+    /// No earlier packet, or the packet following a transport error.
+    First,
+
+    /// The expected counter, including a wrap from fifteen to zero.
+    Next,
+
+    /// A permitted repeat. Do not consume its payload twice.
+    Duplicate,
+
+    /// The discontinuity indicator is set. The counter may jump.
+    Discontinuity,
+
+    /// A counter mismatch, changed retransmission, or a third copy.
+    Gap {
+        /// Counter expected if there was no duplicate.
+        expected: u8,
+
+        /// Counter received.
+        found: u8,
+    },
+
+    /// A transport error. This PID's history was discarded.
+    Damaged,
+
+    /// Null packets have no counter sequence.
+    Null,
+}
+
+/// The last packet received on one PID.
+#[derive(Debug)]
+struct Previous {
+    /// The bytes to compare, including header and stuffing.
+    bytes: [u8; Packet::SIZE],
+
+    /// A second copy of this payload has already been received.
+    repeated: bool,
+}
+
+impl Previous {
+    /// The PCR occupies six bytes immediately after the flags, if set.
+    /// All other bytes must agree, including any original clock reference.
+    fn matches(&self, packet: &Packet<'_>) -> bool {
+        let now = packet.bytes();
+        if packet.adaptation().is_some_and(|a| a.pcr.is_some()) {
+            self.bytes[..6] == now[..6] && self.bytes[12..] == now[12..]
+        } else {
+            self.bytes == *now
+        }
+    }
+
+    fn check(&mut self, packet: &Packet<'_>) -> Sequence {
+        let prior = self.bytes[3] & 15;
+        let payload = !packet.payload().is_empty();
+        let found = packet.counter();
+        let same = payload && found == prior && self.matches(packet);
+        let result = if same && !self.repeated {
+            Sequence::Duplicate
+        } else if !same
+            && packet
+                .adaptation()
+                .is_some_and(super::Adaptation::discontinuity)
+        {
+            Sequence::Discontinuity
+        } else {
+            let expected = (prior + u8::from(payload)) & 15;
+            if found == expected {
+                Sequence::Next
+            } else {
+                Sequence::Gap { expected, found }
+            }
+        };
+        self.bytes = *packet.bytes();
+        self.repeated = same;
+        result
+    }
+}
+
+/// One remembered packet per active PID, bounded by the 13-bit PID
+/// space. Reset at a new transport stream, not at an ordinary HLS segment
+/// boundary. This checks packet sequence, not clock accuracy.
+#[derive(Debug, Default)]
+pub struct Continuity {
+    /// Entries for non-null PIDs without a pending transport error.
+    previous: BTreeMap<u16, Previous>,
+}
+
+impl Continuity {
+    /// Compare and remember a packet. The packet after a gap is checked
+    /// against the received counter, so a single loss yields one gap.
+    /// A retransmission takes precedence over a repeated discontinuity flag.
+    #[must_use]
+    pub fn check(&mut self, packet: &Packet<'_>) -> Sequence {
+        let pid = packet.pid();
+        if pid == Packet::NULL {
+            return Sequence::Null;
+        }
+        if packet.damaged() {
+            self.previous.remove(&pid);
+            return Sequence::Damaged;
+        }
+        match self.previous.entry(pid) {
+            Entry::Occupied(mut entry) => entry.get_mut().check(packet),
+            Entry::Vacant(entry) => {
+                entry.insert(Previous {
+                    bytes: *packet.bytes(),
+                    repeated: false,
+                });
+                if packet
+                    .adaptation()
+                    .is_some_and(super::Adaptation::discontinuity)
+                {
+                    Sequence::Discontinuity
+                } else {
+                    Sequence::First
+                }
+            }
+        }
+    }
+
+    /// Forget the counters and duplicate history of all PIDs.
+    pub fn reset(&mut self) {
+        self.previous.clear();
+    }
+}

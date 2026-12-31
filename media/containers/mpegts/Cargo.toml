@@ -1,0 +1,18 @@
+[package]
+name = "media-mpegts"
+version = "0.1.0"
+description = "Reads MPEG transport stream packets and tracks continuity per PID"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+bnb = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true
