@@ -122,6 +122,9 @@ impl Camera<'_> {
     /// If the coordinates or anchor are invalid, the tile is broken, or allocation fails.
     pub fn decode(&mut self, entry: &TileEntry<'_>, anchors: &[Picture]) -> Result<Picture, Error> {
         let number = self.number(entry)?;
+        if !(1..=65_536).contains(&entry.data.len()) {
+            return Err(Error::Value("camera tile length"));
+        }
         if anchors.len() > 128 {
             return Err(Error::Value("anchor count"));
         }

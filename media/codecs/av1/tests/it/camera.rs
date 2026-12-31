@@ -96,6 +96,15 @@ fn tiles_can_be_read_in_any_order_and_again_after_an_error() {
     assert_tile(&camera.decode(&second, &anchors).unwrap(), 93);
 
     let mut broken = second;
+    let mut padded = vec![0; 65_537];
+    padded[..2].copy_from_slice(second.data);
+    broken.data = &padded;
+    assert!(matches!(
+        camera.decode(&broken, &anchors),
+        Err(Error::Value("camera tile length"))
+    ));
+    broken.data = &padded[..65_536];
+    assert_tile(&camera.decode(&broken, &anchors).unwrap(), 93);
     broken.data = &[0];
     assert!(camera.decode(&broken, &anchors).is_err());
     let Picture::Eight(frame) = &anchors[1] else {
