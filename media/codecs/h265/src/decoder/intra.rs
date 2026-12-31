@@ -148,6 +148,7 @@ impl Edge {
                 && ny < plane.height()
                 && current.same(*map.tree(nx * sx, ny * sy))
                 && map.cell(nx * sx, ny * sy).ready & (1 << c) != 0
+                && (!map.constrained || map.motion(nx * sx, ny * sy) == [None; 2])
             {
                 last = i32::from(Into::<u16>::into(plane.samples()[ny * plane.stride() + nx]));
                 first.get_or_insert(i);

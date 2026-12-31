@@ -2,7 +2,7 @@
 
 use media_picture::{Frame, Sample};
 
-use super::map::Map;
+use super::map::{Map, Motion, Vector};
 use super::quantizer::chroma_qp;
 use super::tree::sample;
 use crate::Resolved;
@@ -73,7 +73,11 @@ pub(super) fn apply<S: Sample>(frame: &mut Frame<S>, sets: &Resolved<'_>, map: &
                     let (px, py) = if vertical { (qx - 1, qy) } else { (qx, qy - 1) };
                     let after = map.cell(qx, qy);
                     let position = if vertical { qx } else { qy };
-                    if !position.is_multiple_of(1 << after.transform) {
+                    let boundary = position.is_multiple_of(1 << after.transform);
+                    let a = map.motion(px, py);
+                    let b = map.motion(qx, qy);
+                    let intra = a == [None; 2] || b == [None; 2];
+                    if (intra && !boundary) || (!intra && c != 0) {
                         continue;
                     }
                     let right = map.tree(qx, qy);
@@ -90,6 +94,12 @@ pub(super) fn apply<S: Sample>(frame: &mut Frame<S>, sets: &Resolved<'_>, map: &
                     if before.protected && after.protected {
                         continue;
                     }
+                    // Within a prediction block the motion is identical.
+                    // Only an edge between transforms can then contribute.
+                    if !(intra || (boundary && (after.coded || before.coded)) || motion_edge(a, b))
+                    {
+                        continue;
+                    }
                     let average = (after.qp + before.qp + 1) >> 1;
                     let qp = if c == 0 {
                         average
@@ -97,8 +107,10 @@ pub(super) fn apply<S: Sample>(frame: &mut Frame<S>, sets: &Resolved<'_>, map: &
                         chroma_qp(layout, average + sets.picture.chroma_qp[c - 1])
                     };
 
-                    // All edges next to an intra block have strength two.
-                    let index = (qp + 2 + 2 * tc_offset).clamp(0, 53).cast_unsigned();
+                    // Strength two adds two to the tC table index.
+                    let index = (qp + 2 * i8::from(intra) + 2 * tc_offset)
+                        .clamp(0, 53)
+                        .cast_unsigned();
                     let tc = i32::from(TC[usize::from(index)]) << (depth - 8);
                     if tc == 0 {
                         continue;
@@ -122,6 +134,21 @@ pub(super) fn apply<S: Sample>(frame: &mut Frame<S>, sets: &Resolved<'_>, map: &
             }
         }
     }
+}
+
+/// Compare reference pictures independently of list order. When both
+/// lists use the same picture, either pairing can avoid filtering.
+fn motion_edge([a, b]: Motion, [c, d]: Motion) -> bool {
+    fn close(left: Option<Vector>, right: Option<Vector>) -> bool {
+        match (left, right) {
+            (None, None) => true,
+            (Some(x), Some(y)) => {
+                x.slot == y.slot && x.mv[0].abs_diff(y.mv[0]) < 4 && x.mv[1].abs_diff(y.mv[1]) < 4
+            }
+            _ => false,
+        }
+    }
+    !((close(a, c) && close(b, d)) || (close(a, d) && close(b, c)))
 }
 
 impl Edge {
@@ -226,4 +253,27 @@ fn strong([a, b, c, d]: [i32; 4], other: i32, next: i32, tc: i32) -> [i32; 3] {
         clip((c + b + a + other + 2) >> 2, b),
         clip((2 * d + 3 * c + b + a + other + 4) >> 3, c),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn motion_strength_compares_picture_identity_and_both_list_pairings() {
+        let v = |slot, x| {
+            Some(Vector {
+                mv: [x, 0],
+                index: 0,
+                slot,
+            })
+        };
+        assert!(!motion_edge([v(0, 0), None], [None, v(0, 3)]));
+        assert!(motion_edge([v(0, 0), None], [None, v(0, 4)]));
+        assert!(motion_edge([v(0, 0), None], [v(1, 0), None]));
+        assert!(!motion_edge([v(0, 8), v(1, 1)], [v(1, 2), v(0, 7)]));
+        assert!(!motion_edge([v(0, 8), v(0, 1)], [v(0, 2), v(0, 7)]));
+        assert!(motion_edge([v(0, 8), v(0, 1)], [v(0, 2), v(0, 12)]));
+        assert!(motion_edge([v(0, 8), None], [v(0, 8), v(0, 8)]));
+    }
 }

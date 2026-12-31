@@ -3,6 +3,7 @@
 
 use media_picture::{Frame, Sample};
 
+use super::buffer::{Buffer, Lists, Order};
 use super::map::{Ctb, Map};
 use super::quantizer::Quantizer;
 use super::tree::{Scratch, Trees};
@@ -46,11 +47,17 @@ pub(super) struct Pending<S> {
     /// First segment's presentation time.
     pub(super) time: Option<i64>,
 
+    /// Reference marking and output limits from the first slice.
+    pub(super) order: Order,
+
     /// Per-picture fields.
     header: Header,
 
     /// Last independent slice header.
     pub(super) slice: Slice,
+
+    /// Buffer slot selected for temporal prediction by any inter slice.
+    collocated: Option<u8>,
 
     /// Raster address of the start of that slice.
     start: u32,
@@ -79,6 +86,7 @@ impl<S: Sample> Pending<S> {
         unit: &Unit<'_>,
         segment: &mut Segment<'_, '_>,
         time: Option<i64>,
+        order: Order,
         most: u64,
     ) -> Result<Self, Error> {
         let sets = &segment.sets;
@@ -89,9 +97,6 @@ impl<S: Sample> Pending<S> {
         // The slice reader rejects unsupported coding tools. Reserved
         // extension_data_flag values are ignored (7.4.3.2.1, 7.4.3.3.1).
         let slice = segment.slice.take().ok_or(Error::Value("first slice"))?;
-        if slice.kind != SliceKind::I {
-            return Err(Error::Unsupported("inter prediction"));
-        }
         let format = s.format().ok_or(Error::Value("conformance window"))?;
         let rows = if s.sao_enabled {
             2 * u64::from(s.width) * size_of::<S>() as u64
@@ -115,7 +120,9 @@ impl<S: Sample> Pending<S> {
         Ok(Self {
             frame,
             time,
+            order,
             header: Header::new(unit, segment),
+            collocated: None,
             start: 0,
             next: 0,
             qp: slice.qp,
@@ -133,6 +140,8 @@ impl<S: Sample> Pending<S> {
         &mut self,
         unit: &Unit<'_>,
         segment: &mut Segment<'_, '_>,
+        buffer: &Buffer,
+        available: u64,
     ) -> Result<bool, Error> {
         let sets = &segment.sets;
         let grid = &sets.grid;
@@ -149,9 +158,6 @@ impl<S: Sample> Pending<S> {
             {
                 return Err(Error::Value("inconsistent slice headers"));
             }
-            if slice.kind != SliceKind::I {
-                return Err(Error::Unsupported("inter prediction"));
-            }
             let previous = grid
                 .raster(self.next - 1)
                 .ok_or(Error::Value("slice start"))?;
@@ -166,6 +172,19 @@ impl<S: Sample> Pending<S> {
             self.row = None;
             self.state = Contexts::new(&slice);
             self.slice = slice;
+        }
+        if self.slice.kind != SliceKind::I {
+            self.bytes += self.map.enable_motion(available - self.bytes)?;
+        }
+        let lists = self.order.lists(buffer, self.slice.prediction.as_ref())?;
+
+        // A slice can switch lists or reorder them, but all inter slices
+        // must base temporal prediction on the same picture (7.4.7.1).
+        if let Some((list, index)) = self.slice.prediction.as_ref().and_then(|p| p.collocated) {
+            let slot = lists.slots[usize::from(list)][usize::from(index)];
+            if self.collocated.replace(slot).is_some_and(|old| old != slot) {
+                return Err(Error::Value("inconsistent collocated picture"));
+            }
         }
         if sets.picture.entropy_sync
             && segment.address / grid.width() != self.start / grid.width()
@@ -196,7 +215,17 @@ impl<S: Sample> Pending<S> {
             let rs = grid.raster(self.next).ok_or(Error::Value("extra subset"))?;
             let tile = Tile::new(sets, rs);
             let last = index + 1 == count;
-            self.subset(sets, bytes, &tile, last, scaling, &mut scratch)?;
+            self.subset(
+                sets,
+                Subset {
+                    bytes,
+                    tile: &tile,
+                    last,
+                },
+                &lists,
+                scaling,
+                &mut scratch,
+            )?;
 
             // A segment crossing a tile edge must cover every tile it enters.
             let first = self.map.trees[segment.address as usize].tile;
@@ -220,12 +249,12 @@ impl<S: Sample> Pending<S> {
     fn subset(
         &mut self,
         sets: &Resolved<'_>,
-        bytes: &[u8],
-        tile: &Tile,
-        last: bool,
+        subset: Subset<'_>,
+        lists: &Lists<'_>,
         scaling: Option<&ScalingLists>,
         scratch: &mut Scratch,
     ) -> Result<(), Error> {
+        let Subset { bytes, tile, last } = subset;
         let sync = sets.picture.entropy_sync;
         let width = sets.grid.width();
         let mut x = tile.x;
@@ -252,6 +281,7 @@ impl<S: Sample> Pending<S> {
             },
             sets,
             slice: &self.slice,
+            lists,
             scaling,
             qp: Quantizer::new(self.qp),
             frame: &mut self.frame,
@@ -297,6 +327,19 @@ impl<S: Sample> Pending<S> {
             }
         }
     }
+}
+
+/// One entropy-coded partition of a segment.
+#[derive(Clone, Copy)]
+struct Subset<'a> {
+    /// Entropy payload including the alignment bits.
+    bytes: &'a [u8],
+
+    /// Tile containing the start of the subset.
+    tile: &'a Tile,
+
+    /// Whether to expect a slice segment termination bin.
+    last: bool,
 }
 
 /// Address and bounds at the start of one subset.

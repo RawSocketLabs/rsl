@@ -83,9 +83,17 @@
 //! for each tile or wavefront row. [`EntryPoint::stored`] addresses the
 //! same subset in the original packet relative to the unit's first byte.
 //!
-//! Decode the first displayed intra picture from a byte stream. Each
-//! picture can span multiple units. With a track configuration, start
-//! with [`Sets::from_setup`] and feed the units from [`Units::sized`].
+//! Decode the first displayed picture from a byte stream. A picture can
+//! span multiple units, and B pictures can delay output. With a track
+//! configuration, start with [`Sets::from_setup`] and feed the units from
+//! [`Units::sized`]. Supply each packet's presentation timestamp to
+//! [`Decoder::push`]. [`Shown::time`] follows its picture into display order.
+//!
+//! For the full video, drain [`Decoder::next_picture`] after each unit
+//! and again after [`Decoder::finish`]. Keep the decoder across access
+//! unit delimiters and in-band parameter set replacements. An end of
+//! sequence NAL ends prediction. The next random access point decides
+//! whether to discard delayed output from that sequence.
 //!
 //! ```
 //! use media_h265::{Decoder, Error, Sets, Shown, Units};

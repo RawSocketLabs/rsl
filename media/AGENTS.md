@@ -101,12 +101,15 @@ and images.
   `Sets::slice` reads a slice segment header, including predictions and filters for independent segments.
   Entry points are byte positions in both the stored unit and the unescaped payload. Dependent segments
   leave inherited fields to the caller.
-  `Decoder` reconstructs intra pictures from NAL units, including dependent segments, wavefronts,
+  `Decoder` reconstructs base-layer I, P and B pictures, including dependent segments, wavefronts,
   tiles, PCM and range extension tools. `decoder/segments.rs` carries adaptive state across subsets.
-  `tree.rs` reads coding units and transform blocks. `intra.rs` predicts samples and `residual.rs`
-  and `inverse.rs` recover their corrections. `deblock.rs` runs before `sao.rs`. Only complete
-  pictures marked for output are returned, in decoding order. Inter prediction and separate colour
-  planes are unsupported.
+  `tree.rs` reads coding units and transform blocks. `intra.rs` predicts from neighbors. For inter
+  prediction, `inter.rs` reads partitions, `motion.rs` selects predictors and `interpolation.rs`
+  filters and weights reference samples. `residual.rs` and `inverse.rs` recover corrections.
+  `deblock.rs` runs before `sao.rs`. `buffer.rs` retains references and releases complete pictures
+  in display order. Drain `next_picture` after each unit and again after `finish`. An EOS ends
+  prediction, but the next random access point can still discard delayed output. Separate colour
+  planes, multilayer, 3D and screen content extensions are unsupported.
 - `codecs/av1/` (`media-av1`) — takes AV1 apart into units (`unit.rs`), and reads the headers of sequences (`sequence.rs`)
   and frames (`frame/`). `Units::new` reads low-overhead streams and `Units::annex_b` reads length-delimited ones.
   `Setup` reads the AV1 configuration in MP4 or Matroska. `Units::colors` reads through the first header's
@@ -320,6 +323,7 @@ cargo run -p media-h265 --example slices -- video.hevc
 cargo build --release -p media-h265 --example decode
 uv run media/scripts/h265pictures.py target/release/examples/decode --first video.hevc
 uv run media/scripts/h265pictures.py target/release/examples/decode --hm "$HM" --random 150
+uv run media/scripts/h265pictures.py target/release/examples/decode --hm "$HM" --random 300 --inter
 media/scripts/h264check.py video.h264          # media-h264 must read the numbers that ffmpeg does
 media/scripts/h264pictures.py --random 10000   # and decode streams that the script makes up to the samples that ffmpeg does
 media/scripts/av1check.py target/release/examples/headers "$TMPDIR/av1" --random 3000    # media-av1 must read what ffmpeg does

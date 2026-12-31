@@ -109,6 +109,7 @@ fn dependent_segments_keep_probabilities_and_the_first_timestamp() {
     assert_eq!(push(&mut decoder, &enhancement, 123), Err(Error::Layer(1)));
     push(&mut decoder, &[78, 9, 0x80], 124).unwrap(); // Layer 1 prefix SEI.
     push(&mut decoder, &second, 998).unwrap();
+    decoder.finish().unwrap();
     flat(decoder.next_picture().unwrap(), 32, 16, 8, 997);
 
     // Neither a gap nor a failed segment can seed a later continuation.
@@ -119,6 +120,7 @@ fn dependent_segments_keep_probabilities_and_the_first_timestamp() {
     push(&mut decoder, &first, 1003).unwrap();
     assert_eq!(decoder.finish(), Err(Error::Short));
     push(&mut decoder, &unit(idr(), TWO), 1004).unwrap();
+    decoder.finish().unwrap();
     flat(decoder.next_picture().unwrap(), 32, 16, 8, 1004);
 }
 
@@ -137,6 +139,7 @@ fn tile_boundaries_reset_but_wavefront_rows_synchronize_after_two_trees() {
     let header = idr().ue(1).ue(0).u(1, 1);
     let body = [0x06, 0x75, 0x06, 0x77];
     push(&mut decoder, &unit(header.clone(), &body), 1).unwrap();
+    decoder.finish().unwrap();
     flat(decoder.next_picture().unwrap(), 32, 16, 8, 1);
     let mut wrong = body;
     wrong[1] = 0x77;
@@ -145,11 +148,13 @@ fn tile_boundaries_reset_but_wavefront_rows_synchronize_after_two_trees() {
     let rows = pps().bits("0 1 0 0 0 0").ue(0).bits("0 0");
     let mut narrow = Decoder::new(sets(Put::sequence(0, 16, 32, 8), rows.clone()), 4096);
     push(&mut narrow, &unit(header, &body), 3).unwrap();
+    narrow.finish().unwrap();
     flat(narrow.next_picture().unwrap(), 16, 32, 8, 3);
     let mut wide = Decoder::new(sets(Put::sequence(0, 32, 32, 8), rows), 4096);
     let header = idr().ue(1).ue(1).u(2, 2);
     let body = [0x05, 0x08, 0x1a, 0x06, 0xb3, 0x38];
     push(&mut wide, &unit(header, &body), 4).unwrap();
+    wide.finish().unwrap();
     flat(wide.next_picture().unwrap(), 32, 32, 8, 4);
 }
 
@@ -178,10 +183,9 @@ fn rasl_output_depends_on_the_associated_irap_and_sequence_boundary() {
         push(&mut decoder, &[70, 1, 0x10], -1).unwrap();
     }
     decoder.finish().unwrap();
-    let mut times: Vec<_> = core::iter::from_fn(|| decoder.next_picture())
+    let times: Vec<_> = core::iter::from_fn(|| decoder.next_picture())
         .map(|s| s.time.unwrap())
         .collect();
-    times.sort_unstable();
     assert_eq!(times, [2, 3]);
 
     // An enhancement-layer EOS must not reset base-layer random access.
@@ -197,11 +201,37 @@ fn rasl_output_depends_on_the_associated_irap_and_sequence_boundary() {
     push(&mut decoder, &intra(21, 5), 5).unwrap();
     push(&mut decoder, &intra(8, 4), 4).unwrap();
     decoder.finish().unwrap();
-    let mut times: Vec<_> = core::iter::from_fn(|| decoder.next_picture())
+    let times: Vec<_> = core::iter::from_fn(|| decoder.next_picture())
         .map(|s| s.time.unwrap())
         .collect();
-    times.sort_unstable();
-    assert_eq!(times, [0, 1, 3, 5]);
+    // The post-EOS CRA discards the old delayed CRA at time 3.
+    assert_eq!(times, [0, 1, 5]);
+}
+
+#[test]
+fn display_order_cannot_cross_the_access_point_or_revisit_a_released_picture() {
+    for (kind, poc) in [(6, 4), (7, 3), (1, 2), (1, 3)] {
+        let mut decoder = Decoder::new(simple(16, 16, 8), 4096);
+        push(&mut decoder, &intra(21, 3), 3).unwrap();
+        assert_eq!(
+            push(&mut decoder, &intra(kind, poc), 4),
+            Err(Error::Value("picture order count"))
+        );
+    }
+
+    // This SPS permits one delayed picture. By the time 7 arrives,
+    // picture 5 has left both the reference set and the output queue.
+    let mut decoder = Decoder::new(simple(16, 16, 8), 4096);
+    for poc in [3, 5, 7] {
+        let kind = if poc == 3 { 21 } else { 1 };
+        push(&mut decoder, &intra(kind, poc), i64::from(poc)).unwrap();
+    }
+    assert_eq!(decoder.next_picture().unwrap().time, Some(3));
+    assert_eq!(decoder.next_picture().unwrap().time, Some(5));
+    assert_eq!(
+        push(&mut decoder, &intra(1, 4), 4),
+        Err(Error::Value("picture output order"))
+    );
 }
 
 #[test]
@@ -337,6 +367,7 @@ fn stopping_inside_a_code_or_its_padding_never_yields_a_picture() {
     let mut padded = unit(idr(), TWO);
     padded.extend([0, 0, 3]);
     push(&mut decoder, &padded, 1234).unwrap();
+    decoder.finish().unwrap();
     flat(decoder.next_picture().unwrap(), 32, 16, 8, 1234);
 }
 
@@ -349,6 +380,7 @@ fn queued_pictures_and_unescaped_payloads_share_the_limit() {
     assert!(matches!(push(&mut decoder, &data, 2), Err(Error::Limit(_))));
     flat(decoder.next_picture().unwrap(), 16, 16, 8, 1);
     push(&mut decoder, &data, 3).unwrap();
+    decoder.finish().unwrap();
     flat(decoder.next_picture().unwrap(), 16, 16, 8, 3);
     let mut escaped = data.clone();
     for _ in 0..150 {
@@ -385,6 +417,7 @@ fn pcm_restarts_the_arithmetic_registers_after_raw_samples() {
     raw.extend([0xfe, 0x80]);
     let bytes = unit(idr(), &raw);
     push(&mut decoder, &bytes, -9).unwrap();
+    decoder.finish().unwrap();
     let Picture::Sixteen(frame) = decoder.next_picture().unwrap().picture else {
         panic!()
     };
@@ -412,11 +445,12 @@ fn reserved_extension_data_does_not_change_the_picture() {
         .bits("1 1 0 1");
     let mut decoder = Decoder::new(sets(sequence, Put::picture(0, 0)), 4096);
     push(&mut decoder, &unit(idr(), FLAT), 7).unwrap();
+    decoder.finish().unwrap();
     flat(decoder.next_picture().unwrap(), 16, 16, 8, 7);
 }
 
 /// CRC of visible samples, in plane order, high depths little endian.
-fn checksum(frame: &Picture) -> u32 {
+pub(super) fn checksum(frame: &Picture) -> u32 {
     let mut crc = !0u32;
     let mut update = |byte: u8| {
         crc ^= u32::from(byte);
@@ -485,8 +519,10 @@ proptest! {
     ){
         let mut decoder=Decoder::new(simple(16,16,u32::from(depth)),4096);
         let _=push(&mut decoder,&unit(idr(),&body),1);
+        let _=decoder.finish();
         let _=decoder.next_picture();
         push(&mut decoder,&unit(idr(),FLAT),2).unwrap();
+        decoder.finish().unwrap();
         flat(decoder.next_picture().unwrap(),16,16,depth,2);
     }
 
@@ -506,9 +542,11 @@ proptest! {
             }
         }
         let _=decoder.finish();
+        while decoder.next_picture().is_some(){}
         for u in Units::after_start_codes(RAMP).unwrap(){
             decoder.push(&u.unwrap(),None).unwrap();
         }
+        decoder.finish().unwrap();
         prop_assert_eq!(checksum(&decoder.next_picture().unwrap().picture),0x699a_c749);
     }
 }

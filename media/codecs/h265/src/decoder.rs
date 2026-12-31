@@ -2,11 +2,15 @@
 
 mod access;
 mod arithmetic;
+mod buffer;
 mod contexts;
 mod deblock;
+mod inter;
+mod interpolation;
 mod intra;
 mod inverse;
 mod map;
+mod motion;
 mod quantizer;
 mod residual;
 mod sao;
@@ -14,12 +18,11 @@ mod segments;
 mod tree;
 
 use access::Access;
-use alloc::collections::VecDeque;
-use alloc::sync::Arc;
 use arithmetic::Arithmetic;
+use buffer::Buffer;
 use contexts::Contexts;
 
-use media_picture::{Picture, Sample};
+use media_picture::Picture;
 use segments::Pending;
 
 use crate::{Error, Kind, Sets, Unit};
@@ -27,8 +30,8 @@ use crate::{Error, Kind, Sets, Unit};
 /// Decodes base-layer H.265 pictures, one NAL unit at a time.
 ///
 /// Supply parameter sets from the track configuration or let the stream
-/// supply them. Take all available pictures after each unit. Only complete
-/// intra-coded pictures are supported.
+/// supply them. Take all available pictures after each unit, and again
+/// after calling [`Self::finish`] to release delayed output.
 pub struct Decoder {
     /// Active parameter sets, including replacements in the byte stream.
     sets: Sets,
@@ -36,17 +39,11 @@ pub struct Decoder {
     /// Limit on picture storage and input-sized slice allocations.
     most: u64,
 
-    /// Bytes in pictures that have not been taken yet.
-    queued: u64,
-
-    /// Leading-picture rule of the associated random access point.
-    access: Access,
+    /// Completed pictures retained for reference or output.
+    buffer: Buffer,
 
     /// The picture that the next segment can continue.
     current: Option<Current>,
-
-    /// Completed pictures for the caller.
-    ready: VecDeque<Shown>,
 }
 
 /// A reconstructed picture marked for output.
@@ -70,18 +67,16 @@ enum Current {
 }
 
 impl Decoder {
-    /// `most` limits decoded samples (including queued pictures), per-block
-    /// metadata, the unescaped slice copy and the entry point table together,
+    /// `most` limits stored samples (including reference and queued pictures),
+    /// block and motion data, the unescaped slice and the entry point table,
     /// in bytes. Fixed scratch space and parameter sets are additional.
     #[must_use]
     pub fn new(sets: Sets, most: u64) -> Self {
         Self {
             sets,
             most,
-            queued: 0,
-            access: Access::Start,
+            buffer: Buffer::default(),
             current: None,
-            ready: VecDeque::new(),
         }
     }
 
@@ -104,10 +99,11 @@ impl Decoder {
             };
         }
         match unit.kind {
+            Kind::Slice(8 | 9) if self.buffer.access == Access::Suppress => self.boundary(),
             Kind::Slice(number) => {
                 let result = self.slice(number, unit, time);
                 if result.is_err() {
-                    self.access = Access::Start;
+                    self.buffer.end();
                 }
                 result
             }
@@ -117,36 +113,39 @@ impl Decoder {
                 boundary
             }
             Kind::Delimiter | Kind::PrefixSei => self.boundary(),
-            Kind::EndOfSequence | Kind::EndOfStream => self.finish(),
+            Kind::EndOfSequence => {
+                self.buffer.end();
+                self.boundary()
+            }
+            Kind::EndOfStream => self.finish(),
             _ => Ok(()),
         }
     }
 
-    /// End a stream. Completed pictures stay available.
+    /// End a sequence. Release delayed pictures in display order and
+    /// discard the reference state. Parameter sets remain available.
     ///
     /// # Errors
     ///
     /// Reports and discards an incomplete picture.
     pub fn finish(&mut self) -> Result<(), Error> {
-        self.access = Access::Start;
+        self.buffer.flush()?;
         self.boundary()
     }
 
     fn boundary(&mut self) -> Result<(), Error> {
         if self.current.take().is_some() {
-            self.access = Access::Start;
+            self.buffer.end();
             Err(Error::Short)
         } else {
             Ok(())
         }
     }
 
-    /// Take a complete picture in decoding order. Omit pictures marked
-    /// for no output and RASL pictures suppressed at random access.
+    /// Take a complete picture in display order. Hidden pictures remain
+    /// available for prediction. A random access start omits RASL pictures.
     pub fn next_picture(&mut self) -> Option<Shown> {
-        let shown = self.ready.pop_front()?;
-        self.queued -= shown.picture.sample_bytes();
-        Some(shown)
+        self.buffer.take()
     }
 
     fn slice(&mut self, number: u8, unit: &Unit<'_>, time: Option<i64>) -> Result<(), Error> {
@@ -156,53 +155,40 @@ impl Decoder {
             Some(Current::Sixteen(p)) => p.bytes,
             None => 0,
         };
-        let left = self.most - self.queued - used;
+        let left = self.most - self.buffer.bytes() - used;
         let mut segment = self.sets.slice_limited(unit, left)?;
-        let available = left
-            .checked_sub(segment.bytes())
-            .ok_or(Error::Limit("slice storage"))?;
+        if segment.bytes() > left {
+            return Err(Error::Limit("slice storage"));
+        }
+        let budget = self.most - segment.bytes();
         let mut current = match (segment.first, previous) {
             (true, None) => {
+                let order = self.buffer.begin(number, unit, &segment)?;
+                let available = budget - self.buffer.bytes();
                 let s = segment.sets.sequence;
                 if s.luma_bits <= 8 && (s.layout.planes() == 1 || s.chroma_bits <= 8) {
-                    Current::Eight(Pending::new(unit, &mut segment, time, available)?)
+                    Current::Eight(Pending::new(unit, &mut segment, time, order, available)?)
                 } else {
-                    Current::Sixteen(Pending::new(unit, &mut segment, time, available)?)
+                    Current::Sixteen(Pending::new(unit, &mut segment, time, order, available)?)
                 }
             }
             (false, Some(current)) => current,
             (true, Some(_)) => return Err(Error::Short),
             (false, None) => return Err(Error::Value("missing first slice")),
         };
+        let available = budget - self.buffer.bytes();
         let complete = match &mut current {
-            Current::Eight(p) => p.read(unit, &mut segment)?,
-            Current::Sixteen(p) => p.read(unit, &mut segment)?,
+            Current::Eight(p) => p.read(unit, &mut segment, &self.buffer, available)?,
+            Current::Sixteen(p) => p.read(unit, &mut segment, &self.buffer, available)?,
         };
         if !complete {
             self.current = Some(current);
             return Ok(());
         }
-        self.access = self.access.after(number)?;
-        if matches!(number, 8 | 9) && self.access == Access::Suppress {
-            return Ok(());
+        match current {
+            Current::Eight(p) => self.buffer.complete(p),
+            Current::Sixteen(p) => self.buffer.complete(p),
         }
-        let shown = match current {
-            Current::Eight(p) => Self::output(p),
-            Current::Sixteen(p) => Self::output(p),
-        };
-        if let Some(shown) = shown {
-            self.ready.try_reserve(1).map_err(|_| Error::Allocation)?;
-            self.queued += shown.picture.sample_bytes();
-            self.ready.push_back(shown);
-        }
-        Ok(())
-    }
-
-    fn output<S: Sample>(picture: Pending<S>) -> Option<Shown> {
-        picture.slice.output.then(|| Shown {
-            picture: S::picture(Arc::new(picture.frame)),
-            time: picture.time,
-        })
     }
 }
 

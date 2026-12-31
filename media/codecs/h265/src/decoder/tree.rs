@@ -2,6 +2,8 @@
 
 use media_picture::{Frame, Layout, Sample};
 
+use super::buffer::Lists;
+use super::interpolation::Samples;
 use super::intra::Modes;
 use super::map::Map;
 use super::quantizer::Quantizer;
@@ -17,7 +19,10 @@ pub(super) struct Scratch {
     /// Residual of one chroma component.
     chroma: [i32; 1024],
 
-    /// Predicted sample values.
+    /// Reusable filtered samples for inter prediction.
+    pub(super) samples: Samples,
+
+    /// Predicted intra sample values.
     prediction: [i32; 1024],
 }
 
@@ -26,6 +31,7 @@ impl Scratch {
         Self {
             luma: [0; 1024],
             chroma: [0; 1024],
+            samples: Samples::new(),
             prediction: [0; 1024],
         }
     }
@@ -42,6 +48,9 @@ pub(super) struct Trees<'a, 'data, 'sets, S> {
 
     /// Inherited or explicit slice header.
     pub(super) slice: &'a Slice,
+
+    /// Slice-local reference lists in the decoded picture buffer.
+    pub(super) lists: &'a Lists<'a>,
 
     /// Scaling lists after applying picture overrides and defaults.
     pub(super) scaling: Option<&'a ScalingLists>,
@@ -61,14 +70,14 @@ pub(super) struct Trees<'a, 'data, 'sets, S> {
 
 /// One coding unit, shared by all descendant transform units.
 struct Coding {
-    /// The four partitions have separate intra modes.
+    /// The coding unit has more than one prediction partition.
     split: bool,
 
     /// Bypass scaling and inverse transforms.
     bypass: bool,
 
-    /// Per-partition prediction modes, in quadrant order.
-    modes: [Modes; 4],
+    /// Intra directions in quadrant order. Inter blocks predict directly into the frame.
+    modes: Option<[Modes; 4]>,
 }
 
 /// A pair of flags per chroma component. Only 4:2:2 has a second,
@@ -109,23 +118,55 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
             cell.coding = area.log;
             cell.protected = bypass;
         });
-        let split = area.log == s.blocks.min_cb
-            && !self.cabac.bins.bin(&mut self.cabac.ctx.partition[0])?;
-        if !split
-            && let Some(pcm) = s.pcm
-            && (pcm.min_cb..=pcm.max_cb).contains(&area.log)
-            && self.cabac.bins.terminate()?
-        {
-            self.pcm(area, pcm)?;
+        let chroma = [[s.layout != Layout::Gray, false]; 2];
+        let inter = self.slice.prediction.as_ref();
+        let skipped = if inter.is_some() {
+            let ctx = self
+                .map
+                .neighbors(area)
+                .into_iter()
+                .flatten()
+                .filter(|c| c.skipped)
+                .count();
+            self.cabac.bins.bin(&mut self.cabac.ctx.skip[ctx])?
         } else {
-            let modes = self.cabac.modes(area, split, s.layout, self.map)?;
-            let coding = Coding {
-                split,
-                bypass,
-                modes,
-            };
-            let chroma = [[s.layout != Layout::Gray, false]; 2];
-            self.transform(&coding, area, 0, 0, chroma)?;
+            false
+        };
+        if let Some(prediction) = inter
+            && (skipped || !self.cabac.bins.bin(&mut self.cabac.ctx.intra)?)
+        {
+            let (split, root) = self.inter(area, skipped, prediction)?;
+            if root {
+                self.transform(
+                    &Coding {
+                        split,
+                        bypass,
+                        modes: None,
+                    },
+                    area,
+                    0,
+                    0,
+                    chroma,
+                )?;
+            }
+        } else {
+            let split = area.log == s.blocks.min_cb
+                && !self.cabac.bins.bin(&mut self.cabac.ctx.partition[0])?;
+            if !split
+                && let Some(pcm) = s.pcm
+                && (pcm.min_cb..=pcm.max_cb).contains(&area.log)
+                && self.cabac.bins.terminate()?
+            {
+                self.pcm(area, pcm)?;
+            } else {
+                let modes = self.cabac.modes(area, split, s.layout, self.map)?;
+                let coding = Coding {
+                    split,
+                    bypass,
+                    modes: Some(modes),
+                };
+                self.transform(&coding, area, 0, 0, chroma)?;
+            }
         }
         self.map.update(area, |cell| cell.qp = self.qp.value);
         Ok(())
@@ -171,9 +212,16 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
     ) -> Result<(), Error> {
         let s = self.sets.sequence;
         let blocks = s.blocks;
-        let split = if area.log > blocks.max_tb || (cu.split && depth == 0) {
+        let intra = cu.modes.is_some();
+        let max_depth = if intra {
+            blocks.intra_depth + u8::from(cu.split)
+        } else {
+            blocks.inter_depth
+        };
+        let inferred = cu.split && depth == 0 && (intra || max_depth == 0);
+        let split = if area.log > blocks.max_tb || inferred {
             true
-        } else if area.log > blocks.min_tb && depth < blocks.intra_depth + u8::from(cu.split) {
+        } else if area.log > blocks.min_tb && depth < max_depth {
             self.cabac
                 .bins
                 .bin(&mut self.cabac.ctx.split_transform[usize::from(5 - area.log)])?
@@ -198,27 +246,31 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
             }
             return Ok(());
         }
-        let luma = self
-            .cabac
-            .bins
-            .bin(&mut self.cabac.ctx.luma[usize::from(depth == 0)])?;
         let chroma = flags.iter().flatten().any(|&f| f);
+        let luma = (!intra && depth == 0 && !chroma)
+            || self
+                .cabac
+                .bins
+                .bin(&mut self.cabac.ctx.luma[usize::from(depth == 0)])?;
         if luma || chroma {
             self.qp
                 .update(&mut self.cabac, self.sets, chroma && !cu.bypass)?;
         }
-        let modes = cu.modes[part];
+        let modes = cu.modes.map(|m| m[part]);
         self.component(
             Transform {
                 area,
                 component: 0,
-                mode: Some(modes.luma),
+                mode: modes.map(|m| m.luma),
                 bypass: cu.bypass,
             },
             luma,
             0,
         )?;
-        self.map.update(area, |cell| cell.transform = area.log);
+        self.map.update(area, |cell| {
+            cell.transform = area.log;
+            cell.coded = luma;
+        });
         if s.layout == Layout::Gray {
             return Ok(());
         }
@@ -234,7 +286,7 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
         let x = (area.x & if small { !7 } else { usize::MAX }) / sx as usize;
         let y = (area.y & if small { !7 } else { usize::MAX }) / sy as usize;
         let cross = luma
-            && modes.derived
+            && modes.is_none_or(|m| m.derived)
             && self
                 .sets
                 .picture
@@ -253,7 +305,7 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
                 let block = Transform {
                     area,
                     component: plane + 1,
-                    mode: Some(modes.chroma),
+                    mode: modes.map(|m| m.chroma),
                     bypass: cu.bypass,
                 };
                 self.component(block, coded, scale)?;
@@ -281,7 +333,9 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
         if scale != 0 {
             block.cross(s, scale, &self.scratch.luma, &mut self.scratch.chroma);
         }
-        block.intra(s, self.frame, self.map, &mut self.scratch.prediction);
+        if block.mode.is_some() {
+            block.intra(s, self.frame, self.map, &mut self.scratch.prediction);
+        }
         let residual = if c == 0 {
             &self.scratch.luma
         } else {
@@ -296,7 +350,12 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
             let start = (area.y + y) * stride + area.x;
             for (x, dst) in data[start..start + n].iter_mut().enumerate() {
                 let i = y * n + x;
-                let value = (self.scratch.prediction[i] + residual[i]).clamp(0, limit);
+                let predicted = if block.mode.is_some() {
+                    self.scratch.prediction[i]
+                } else {
+                    i32::from(Into::<u16>::into(*dst))
+                };
+                let value = (predicted + residual[i]).clamp(0, limit);
                 *dst = sample(value.cast_unsigned());
             }
         }

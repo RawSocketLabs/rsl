@@ -6,6 +6,22 @@ use super::Block;
 use super::sao::Sao;
 use crate::{Error, Resolved};
 
+/// One prediction from an active reference list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Vector {
+    /// Displacement in quarter luma samples, horizontal then vertical.
+    pub(super) mv: [i16; 2],
+
+    /// Reference index local to this slice, used for merge and weights.
+    pub(super) index: u8,
+
+    /// Picture identity across independent slices in this picture.
+    pub(super) slot: u8,
+}
+
+/// Contributions from lists zero and one. Two absent vectors mean intra.
+pub(super) type Motion = [Option<Vector>; 2];
+
 /// A 4×4 region of the luma grid. The smallest intra prediction and
 /// transform blocks can each be one quarter of a minimum coding block.
 #[derive(Clone, Copy, Default)]
@@ -16,7 +32,7 @@ pub(super) struct Cell {
     /// Base-two logarithm of the luma transform side.
     pub(super) transform: u8,
 
-    /// Luma prediction direction, with DC for PCM.
+    /// Luma prediction direction, with DC for PCM and inter.
     pub(super) mode: u8,
 
     /// Bit per reconstructed plane.
@@ -24,6 +40,12 @@ pub(super) struct Cell {
 
     /// Quantizer before the bit depth offset.
     pub(super) qp: i8,
+
+    /// Whether this coding unit uses skip mode.
+    pub(super) skipped: bool,
+
+    /// Whether this luma transform has nonzero coefficients.
+    pub(super) coded: bool,
 
     /// Whether loop filters must preserve the original samples.
     pub(super) protected: bool,
@@ -63,6 +85,15 @@ pub(super) struct Map {
     /// Coding and prediction information at 4×4 resolution.
     cells: Vec<Cell>,
 
+    /// Predictions on the same grid, allocated on the first inter slice.
+    motion: Vec<Motion>,
+
+    /// Collocated predictors retained after in-loop filtering.
+    pub(super) field: Vec<Motion>,
+
+    /// Whether inter blocks are excluded from intra prediction.
+    pub(super) constrained: bool,
+
     /// Number of coding trees in a row.
     pub(super) columns: usize,
 
@@ -86,6 +117,9 @@ impl Map {
         Ok(Self {
             width: s.width as usize / 4,
             cells: allocate(count)?,
+            motion: Vec::new(),
+            field: Vec::new(),
+            constrained: sets.picture.constrained_intra,
             columns: sets.grid.width() as usize,
             log: s.blocks.ctb,
             trees: allocate(ctbs as usize)?,
@@ -95,6 +129,41 @@ impl Map {
     pub(super) fn bytes(&self) -> u64 {
         self.cells.len() as u64 * size_of::<Cell>() as u64
             + self.trees.len() as u64 * size_of::<Ctb>() as u64
+    }
+
+    /// Reserve both grids at once so that completing the picture never
+    /// requires an unaccounted copy of the motion information.
+    pub(super) fn enable_motion(&mut self, available: u64) -> Result<u64, Error> {
+        if !self.motion.is_empty() {
+            return Ok(0);
+        }
+        let count = self.cells.len();
+        let small = self.width.div_ceil(4) * (count / self.width).div_ceil(4);
+        let bytes = (count as u64 + small as u64) * size_of::<Motion>() as u64;
+        if bytes > available {
+            return Err(Error::Limit("motion storage"));
+        }
+        self.motion = allocate(count)?;
+        self.field = allocate(small)?;
+        Ok(bytes)
+    }
+
+    pub(super) fn motion(&self, x: usize, y: usize) -> Motion {
+        if self.motion.is_empty() {
+            return [None; 2];
+        }
+        self.motion[(y >> 2) * self.width + (x >> 2)]
+    }
+
+    pub(super) fn set_motion(&mut self, x: usize, y: usize, w: usize, h: usize, motion: Motion) {
+        for j in (y..y + h).step_by(4) {
+            let start = (j >> 2) * self.width + (x >> 2);
+            self.motion[start..start + (w >> 2)].fill(motion);
+        }
+        for j in y.div_ceil(16)..(y + h).div_ceil(16) {
+            let start = j * self.width.div_ceil(4);
+            self.field[start + x.div_ceil(16)..start + (x + w).div_ceil(16)].fill(motion);
+        }
     }
 
     pub(super) fn tree(&self, x: usize, y: usize) -> &Ctb {

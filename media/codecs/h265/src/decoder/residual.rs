@@ -339,6 +339,40 @@ impl Levels<'_> {
 }
 
 impl Cabac<'_, '_> {
+    /// Differential residual coding runs horizontally or vertically on
+    /// samples that bypass the transform. Only inter signals the axis.
+    fn rdpcm(
+        &mut self,
+        block: Transform,
+        direct: bool,
+        range: Option<crate::RangeExtension>,
+    ) -> Result<Option<usize>, Error> {
+        let side = block.area.side();
+        let chroma = block.component != 0;
+        let predictor = if direct
+            && block.mode.is_none()
+            && range.is_some_and(|r| r.explicit_rdpcm)
+            && self.bins.bin(&mut self.ctx.rdpcm[usize::from(chroma)])?
+        {
+            Some(
+                if self.bins.bin(&mut self.ctx.vertical[usize::from(chroma)])? {
+                    side
+                } else {
+                    1
+                },
+            )
+        } else if direct && range.is_some_and(|r| r.implicit_rdpcm) {
+            match block.mode {
+                Some(10) => Some(1),
+                Some(26) => Some(side),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Ok(predictor)
+    }
+
     /// Decodes one coded block. Both zero groups and omitted coefficients
     /// overwrite any samples left in the reusable scratch space.
     pub(super) fn residual(
@@ -361,15 +395,7 @@ impl Cabac<'_, '_> {
                 .bins
                 .bin(&mut self.ctx.transform_skip[usize::from(chroma)])?;
         let direct = skip || block.bypass;
-        let predictor = if direct && range.is_some_and(|r| r.implicit_rdpcm) {
-            match block.mode {
-                Some(10) => Some(1),
-                Some(26) => Some(side),
-                _ => None,
-            }
-        } else {
-            None
-        };
+        let predictor = self.rdpcm(block, direct, range)?;
         let scan = block.scan(sps.layout);
         let groups = &SCANS[scan][log - 2];
         let inner = &SCANS[scan][2];

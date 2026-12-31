@@ -4,9 +4,10 @@
 use crate::Error;
 
 /// State of the current coded video sequence.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Access {
     /// Stream start, after a sequence boundary or after a lost picture.
+    #[default]
     Start,
 
     /// Leading pictures are forbidden or a trailing picture was decoded.
