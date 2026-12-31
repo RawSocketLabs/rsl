@@ -33,13 +33,14 @@ fn inter(shown: bool, slot: u32, refreshes: u32) -> Put {
 
 #[test]
 fn profiles_control_depth_subsampling_and_the_extra_reserved_bit() {
-    for (profile, colors, depth, layout, range) in [
-        (0, "010 0", 8, Layout::Yuv420, Range::Limited),
-        (1, "001 1 01 0", 8, Layout::Yuv440, Range::Full),
-        (1, "111 0", 8, Layout::Yuv444, Range::Full),
-        (2, "1 101 0", 12, Layout::Yuv420, Range::Limited),
-        (3, "0 001 0 10 0", 10, Layout::Yuv422, Range::Limited),
-        (3, "1 111 0", 12, Layout::Yuv444, Range::Full),
+    for (profile, colors, space, depth, layout, range) in [
+        (0, "010 0", 2, 8, Layout::Yuv420, Range::Limited),
+        (1, "001 1 01 0", 1, 8, Layout::Yuv440, Range::Full),
+        (1, "010 0 00 0", 2, 8, Layout::Yuv444, Range::Limited),
+        (1, "111 0", 7, 8, Layout::Yuv444, Range::Full),
+        (2, "1 101 0", 5, 12, Layout::Yuv420, Range::Limited),
+        (3, "0 001 0 10 0", 1, 10, Layout::Yuv422, Range::Limited),
+        (3, "1 111 0", 7, 12, Layout::Yuv444, Range::Full),
     ] {
         let data = Put::key(profile, colors)
             .size(73, 41)
@@ -52,14 +53,11 @@ fn profiles_control_depth_subsampling_and_the_extra_reserved_bit() {
         let prefix = &data[..Image::KEYFRAME_PREFIX];
         assert_eq!(Image::keyframe(prefix), Ok(Some(image)));
         assert_eq!(Image::keyframe(&data), Ok(Some(image)));
-        let end = if profile == 3 && image.color_space != 7 {
-            6
-        } else {
-            5
-        };
+        let end = if profile == 3 && space != 7 { 6 } else { 5 };
         let config = ColorConfig::keyframe(&data[..end]).unwrap().unwrap();
         assert_eq!(config.profile, image.profile);
-        assert_eq!(config.color_space, image.color_space);
+        assert_eq!(config.color_space, space);
+        assert_eq!(image.color_space, space);
         assert_eq!(
             (config.depth, config.layout, config.range),
             (depth, layout, range)
@@ -76,7 +74,7 @@ fn profiles_control_depth_subsampling_and_the_extra_reserved_bit() {
             (73, 41, depth, layout, range)
         );
         if layout == Layout::Yuv444 {
-            assert_eq!(f.color.matrix, 0);
+            assert_eq!(f.color.matrix, u8::from(space != 7));
         }
         if matches!(layout, Layout::Yuv420 | Layout::Yuv422) {
             assert_eq!(f.siting, Siting::TopLeft);
