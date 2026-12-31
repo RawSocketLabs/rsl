@@ -63,6 +63,11 @@ Only an explicit `#[contract]` gives a nested type its own version and compatibi
 history. With `#[derive(Schema)]` alone, each published parent records the nested
 definition as it stood at that release. Sharing a type does not require publishing it.
 
+Fields of nested types in published contracts require stable IDs, even when the
+nested type has no version of its own. Declare `#[field(id = 1)]` once on `Source.id`.
+Every parent uses that assignment. The ID belongs to `Source`, so each parent can
+still use ID 1 for a field of its own.
+
 For example, if `BatchEvent` v2 and `AlertEvent` v1 both contain `Source`, narrowing
 `Source.id` from `u64` to `u32` breaks both readers for an old ID of 4,294,967,296.
 CI checks both parents. If `Source` is also published, CI checks its own history too.
