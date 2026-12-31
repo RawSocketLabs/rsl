@@ -230,7 +230,7 @@ impl Source {
         self.all().convert_as(container)
     }
 
-    /// Encode one video track into a new, video-only file.
+    /// Encode one video track. Add [sound](crate::H264::copy_audio) for MP4 output.
     /// Use [`Self::keep`] to choose among several video tracks.
     pub fn h264(&self) -> crate::H264<'_> {
         self.all().h264()
@@ -316,7 +316,7 @@ impl<'a> Selection<'a> {
         Conversion::new(self, container)
     }
 
-    /// Encode the selected video as H.264. The output contains only this video.
+    /// Encode the selected video as H.264. Use [`copy_audio`](crate::H264::copy_audio) to keep the selected audio.
     pub fn h264(&self) -> crate::H264<'a> {
         crate::H264::new(self.clone())
     }

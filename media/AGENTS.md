@@ -190,6 +190,9 @@ and makes thumbnails of video and images.
   times of a `Splice` to map packet numbers to new timestamps. `h264/decode.rs` carries those numbers through
   picture reordering. `h264/output.rs` indexes the encoded samples in temporary storage. The `Plan` reads
   from there and checks the original source again before publishing the result.
+  `H264::copy_audio` uses the same selections and edits as MP4 remux. `splice/audio.rs` orders
+  audio packets by decode time across tracks. The driver interleaves them with the encoded
+  pictures in the same temporary file. A missing selected track or a timing gap stops planning.
   A `Thumbnail` is a picture of a video. A `Shot` says which, and planning it makes the whole PNG or JPEG file, so that what is
   printed is what will be written. `thumbnail/reel.rs` says, without I/O, which picture is on at a time, given the packets
   and edits of a `Splice`. FFmpeg moves the start of an edit to the next picture and everything else with it, but here

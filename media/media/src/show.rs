@@ -315,21 +315,29 @@ impl Caveat {
 impl<To> Plan<To> {
     /// One line on what is taken of which file.
     fn write_origin(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(if self.encoded.is_some() {
-            "encodes "
+        let tracks = self.tracks();
+        let mixed = self.encoded.is_some() && tracks.len() > 1;
+        let tracks = if mixed {
+            write!(f, "encodes track {} and copies ", tracks[0])?;
+            &tracks[1..]
         } else {
-            "copies "
-        })?;
-        if self.tracks().len() < self.of_tracks {
-            f.write_str(if self.tracks().len() == 1 {
+            f.write_str(if self.encoded.is_some() {
+                "encodes "
+            } else {
+                "copies "
+            })?;
+            tracks
+        };
+        if mixed || tracks.len() < self.of_tracks {
+            f.write_str(if tracks.len() == 1 {
                 "track "
             } else {
                 "tracks "
             })?;
-            for (place, track) in self.tracks().iter().enumerate() {
+            for (place, track) in tracks.iter().enumerate() {
                 let before = match place {
                     0 => "",
-                    _ if place + 1 == self.tracks().len() => " and ",
+                    _ if place + 1 == tracks.len() => " and ",
                     _ => ", ",
                 };
                 write!(f, "{before}{track}")?;

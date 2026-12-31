@@ -104,7 +104,9 @@
 //! ```
 //!
 //! [`H264::plan_as`] describes the supported pictures and containers. Planning writes the encoded
-//! samples to temporary storage. [`Plan::write`] can then send the complete file to a pipe.
+//! samples to temporary storage. To keep the selected sound in an MP4 file,
+//! add [`H264::copy_audio`] before calling `plan` or `plan_as`.
+//! [`Plan::write`] can then send the complete file to a pipe.
 //!
 //! # Thumbnails
 //!

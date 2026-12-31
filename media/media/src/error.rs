@@ -265,6 +265,10 @@ pub enum ErrorKind {
     #[error(".wav and .flac files can't be made by copying yet, only by converting")]
     NeedsConversion,
 
+    /// Interleaving compressed audio with a newly encoded track needs MP4 edits.
+    #[error("copying sound with H.264 needs an MP4 file without fragments")]
+    AudioContainer,
+
     /// An H.264 video needs an MP4 or Matroska destination.
     #[error("H.264 video needs MP4 or Matroska output")]
     VideoContainer,
@@ -308,6 +312,10 @@ pub enum Refusal {
         "video conversion needs upright, progressive, flat, monoscopic pictures with square pixels and no extra cropping or transparency"
     )]
     VideoDisplay,
+
+    /// Missing, overlapping or damaged packets cannot be copied in sync.
+    #[error("the sound cannot be copied with its original timing")]
+    AudioTiming,
 
     /// The video has per-block data that could change the decoded picture.
     #[error("video conversion cannot preserve Matroska block additions")]

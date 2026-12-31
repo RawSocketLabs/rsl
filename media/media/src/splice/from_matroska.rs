@@ -70,6 +70,9 @@ struct Strip<'a> {
 
     /// How much of the last one, and the offset of its block, if that is any.
     cut_after: Option<(u64, u64)>,
+
+    /// A trim or an extension that a copied audio track would lose.
+    loses_sound: bool,
 }
 
 /// All that was found.
@@ -151,29 +154,13 @@ impl<'a> FromMatroska<'a> {
             }
         }
         let mut laid_out = found.lay_out()?;
-        let LaidOut {
-            timelines,
-            strips,
-            notes,
-            ..
-        } = &mut laid_out;
-
         let mut caveats = Vec::new();
-        let mut tracks = vec![None; timelines.len()];
-        let has_frames = |&index: &u32| !timelines[index as usize].made.is_empty();
+        let has_frames = |&index: &u32| !laid_out.timelines[index as usize].made.is_empty();
         let (kept, empty): (Vec<_>, Vec<_>) = indices.iter().copied().partition(has_frames);
         if kept.is_empty() {
             return Err(ErrorKind::NoFrames);
         }
-        for &index in &kept {
-            let strip = &strips[index as usize];
-            let clock = timelines[index as usize].timing.clock;
-            let new = strip.describe(clock, notes, &mut caveats);
-            let mut new = new.map_err(|reason| ErrorKind::refused(Some(index), reason))?;
-            new.enabled = strip.track.enabled && self.is_chosen(index, &kept);
-            tracks[index as usize] = Some(new);
-        }
-
+        let header = self.header(&mut laid_out, &kept, &mut caveats)?;
         let splice = laid_out.splice(self.source);
         let cut = splice.asked(range)?;
         let Spliced {
@@ -183,7 +170,7 @@ impl<'a> FromMatroska<'a> {
             hidden,
             caveats: of_splice,
             ..
-        } = splice.run(&kept, cut, &Header::Made(tracks), fragments)?;
+        } = splice.run(&kept, cut, &header, fragments)?;
         let range = cut.map(|cut| splice.range(cut, &tracks)).transpose()?;
         let (range, to_end) = range.unzip();
 
@@ -211,6 +198,51 @@ impl<'a> FromMatroska<'a> {
             hidden,
             caveats: all,
         })
+    }
+
+    /// Build only the headers that are to be copied. The new video track
+    /// supplies its own header when encoding.
+    fn header(
+        &self,
+        layout: &mut LaidOut<'_>,
+        kept: &[u32],
+        caveats: &mut Vec<Caveat>,
+    ) -> Result<Header<'static>, ErrorKind> {
+        let mut tracks = vec![None; layout.timelines.len()];
+        for &index in kept {
+            let strip = &layout.strips[index as usize];
+            let clock = layout.timelines[index as usize].timing.clock;
+            let new = strip.describe(clock, &mut layout.notes, caveats);
+            let mut new = new.map_err(|reason| ErrorKind::refused(Some(index), reason))?;
+            new.enabled = strip.track.enabled && self.is_chosen(index, kept);
+            tracks[index as usize] = Some(new);
+        }
+        Ok(Header::Made(tracks))
+    }
+
+    /// With new video the audible part of every requested track must survive.
+    pub(crate) fn audio_header(
+        &self,
+        layout: &mut LaidOut<'_>,
+        kept: &[u32],
+        caveats: &mut Vec<Caveat>,
+    ) -> Result<Header<'static>, ErrorKind> {
+        for &index in kept {
+            let strip = &layout.strips[index as usize];
+            Strip::check(strip.track).map_err(|reason| ErrorKind::refused(Some(index), reason))?;
+            if strip.loses_sound {
+                return Err(ErrorKind::refused(Some(index), Refusal::AudioTiming));
+            }
+        }
+        let header = self.header(layout, kept, caveats)?;
+        caveats.extend(layout.trailing.map(|at| Caveat::Trailing { at }));
+        caveats.extend(
+            mem::take(&mut layout.notes)
+                .finish()
+                .into_iter()
+                .filter_map(Note::lost),
+        );
+        Ok(header)
     }
 
     /// Goes through all of the source, and works out when each frame is on. The tracks with these indices are to be
@@ -370,6 +402,8 @@ impl<'a> Found<'a> {
                     _ => self.notes.element(element),
                 }
             }
+            strip.loses_sound |=
+                block.invisible || block.other.iter().any(|e| e.id == Id::BLOCK_ADDITIONS);
             if block.invisible {
                 self.notes.not_read("marks of invisible frames".into(), at);
             }
@@ -394,6 +428,7 @@ impl<'a> Found<'a> {
                 odd = Some(at);
             }
             if let Some(at) = odd.filter(|_| strip.is_wanted) {
+                strip.loses_sound = true;
                 self.notes.not_read(Id::DISCARD_PADDING.to_string(), at);
             }
 
@@ -443,6 +478,7 @@ impl<'a> Strip<'a> {
             sets_at: Vec::new(),
             cut_before: 0,
             cut_after: None,
+            loses_sound: false,
         }
     }
 

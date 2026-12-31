@@ -45,8 +45,8 @@ struct Pictures {
 }
 
 /// The packets of a track on their way into fragments.
-struct Queue<I: Iterator<Item = Packet>> {
-    packets: Peekable<I>,
+pub(super) struct Queue<I: Iterator<Item = Packet>> {
+    pub(super) packets: Peekable<I>,
 
     clock: Clock,
 
@@ -429,7 +429,7 @@ impl<'a> Splice<'a> {
 }
 
 impl<'a> Queue<Box<dyn Iterator<Item = Packet> + 'a>> {
-    fn new(take: &Take<'a>) -> Self {
+    pub(super) fn new(take: &Take<'a>) -> Self {
         let wait = Lane::wait(&take.edits);
         let wait = wait.and_then(|wait| wait.ticks_of(Clock::NANOSECONDS));
         let packets: Box<dyn Iterator<Item = Packet>> = Box::new(take.packets());
@@ -446,7 +446,7 @@ impl<'a> Queue<Box<dyn Iterator<Item = Packet> + 'a>> {
 impl<I: Iterator<Item = Packet>> Queue<I> {
     /// When the next packet is decoded in the new file, in nanoseconds. Of one that is not to be heard it is when
     /// the first is that is, so that all of those stay together.
-    fn next_time(&mut self) -> Option<i128> {
+    pub(super) fn next_time(&mut self) -> Option<i128> {
         let next = self.packets.peek()?;
         // One without a time is refused when it is added.
         let decoded = next.dts.unwrap_or(self.start);

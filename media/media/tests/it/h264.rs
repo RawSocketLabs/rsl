@@ -617,3 +617,221 @@ fn preserve_the_wait_before_the_first_picture_even_when_cut() {
         );
     }
 }
+
+/// Read every byte, then remove file offsets and track order from the comparison.
+fn audio_packets(
+    movie: &media::Mp4,
+    track: usize,
+    file: &[u8],
+) -> Vec<(media_types::Packet, Vec<u8>)> {
+    let sample = &movie.samples[track];
+    sample
+        .packets()
+        .map(|mut packet| {
+            let data = packet
+                .payload
+                .ranges()
+                .flat_map(|r| {
+                    &file[usize::try_from(r.start).unwrap()..usize::try_from(r.end).unwrap()]
+                })
+                .copied()
+                .collect::<Vec<_>>();
+            packet.track = 0;
+            packet.payload = media_types::Payload::contiguous(0, data.len() as u64).unwrap();
+            (packet, data)
+        })
+        .collect()
+}
+
+#[test]
+fn copied_audio_matches_a_separate_remux_including_preroll_and_edits() {
+    for name in [
+        "talk.mp4",
+        "talk.frag.mp4",
+        "talk.mkv",
+        "talk.webm",
+        "voices.mkv",
+    ] {
+        let input = media::open(Clip::path(name)).unwrap();
+        let part = Duration::from_millis(107)..Duration::from_millis(791);
+        for cut in [false, true] {
+            let video = input.h264();
+            let audio = input.only(Kind::Audio);
+            let (selected, sound) = if cut {
+                (input.range(part.clone()).h264(), audio.range(part.clone()))
+            } else {
+                (video, audio)
+            };
+            let reference = sound.plan_as(MP4).unwrap();
+            let mut expected = Vec::new();
+            reference.write(&mut expected).unwrap();
+            let plan = selected
+                .copy_audio()
+                .plan_as(MP4)
+                .unwrap_or_else(|e| panic!("{name}, cut {cut}: {e:?}"));
+            assert!(
+                plan.to_string()
+                    .contains("encodes track 0 and copies track")
+            );
+            assert_eq!(plan.tracks()[0], 0);
+            assert_eq!(&plan.tracks()[1..], reference.tracks());
+            assert_eq!(plan.hidden(), reference.hidden());
+            assert_eq!(plan.range(), cut.then_some(&part));
+            let mut bytes = Vec::new();
+            plan.write(&mut bytes).unwrap();
+            let mut again = Vec::new();
+            plan.clone().write(&mut again).unwrap();
+            assert_eq!(again, bytes);
+            let reopened = media::spool(&bytes[..]).unwrap();
+            assert_eq!(reopened.tracks(), plan.result().tracks());
+            let (Stored::Mp4(made), Stored::Mp4(sound)) =
+                (reopened.stored(), reference.result().stored())
+            else {
+                panic!()
+            };
+            assert_eq!(made.tracks.len(), sound.tracks.len() + 1);
+            for (i, track) in sound.tracks.iter().enumerate() {
+                let kept = &made.tracks[i + 1];
+                assert_eq!(kept.id, track.id);
+                assert_eq!(kept.enabled, track.enabled);
+                assert_eq!(kept.timing.clock, track.timing.clock);
+                // Movies can use different timescales for the same exact edits.
+                assert_eq!(kept.timing.edits.len(), track.timing.edits.len());
+                for (a, b) in kept.timing.edits.iter().zip(&track.timing.edits) {
+                    assert_eq!(std::mem::discriminant(a), std::mem::discriminant(b));
+                    assert_eq!(a.start(), b.start());
+                    match (a.length(), b.length()) {
+                        (Some(a), Some(b)) => assert_eq!(
+                            u128::from(a.ticks) * u128::from(b.clock.ticks_per_second()),
+                            u128::from(b.ticks) * u128::from(a.clock.ticks_per_second()),
+                            "{name} track {i}, cut {cut}"
+                        ),
+                        (None, None) => {}
+                        _ => panic!("different lengths {a:?} {b:?}"),
+                    }
+                }
+                assert_eq!(
+                    audio_packets(made, i + 1, &bytes),
+                    audio_packets(sound, i, &expected)
+                );
+            }
+            let video = &made.samples[0];
+            let file_at = |p: media_types::Packet| p.payload.ranges().next().unwrap().start;
+            let first = file_at(video.packets().next().unwrap());
+            let last = file_at(video.packets().last().unwrap());
+            assert!(
+                made.samples[1]
+                    .packets()
+                    .map(file_at)
+                    .any(|at| first < at && at < last)
+            );
+        }
+    }
+}
+
+#[test]
+fn audio_first_and_selected_tracks_keep_distinct_ids_and_delays() {
+    let video = variable().with_edits(&[[50, u32::MAX, 0x1_0000], [160, 0, 0x1_0000]]);
+    let clip = Movie::new(1000, [Strip::pcm(12_000), video, Strip::pcm(11_000)]).clip();
+    let source = media::spool(&clip.0[..]).unwrap();
+    let plan = source
+        .keep([0, 1])
+        .h264()
+        .copy_audio()
+        .plan_as(MP4)
+        .unwrap();
+    assert_eq!(plan.tracks(), [1, 0]);
+    let Stored::Mp4(made) = plan.result().stored() else {
+        panic!()
+    };
+    assert_eq!((made.tracks[0].id, made.tracks[1].id), (2, 1));
+    let wait = plan.result().tracks()[0].start.unwrap();
+    assert_eq!(wait.ticks * 20, i64::from(wait.clock.ticks_per_second()));
+    assert_eq!(plan.result().tracks()[1].start.unwrap().ticks, 0);
+    let sound = made.samples[1].packets().next().unwrap();
+    let picture = made.samples[0].packets().next().unwrap();
+    assert!(
+        sound.payload.ranges().next().unwrap().start
+            < picture.payload.ranges().next().unwrap().start
+    );
+}
+
+#[test]
+fn copying_sound_is_explicit_and_requires_every_selected_track() {
+    let input = media::open(Clip::path("talk.webm")).unwrap();
+    let video = input.keep([0]).h264().copy_audio();
+    assert!(matches!(
+        video.plan_as(MP4).unwrap_err().kind,
+        ErrorKind::NoSound
+    ));
+    for to in [
+        Container::Matroska,
+        Container::Mp4 {
+            fragments: Some(Duration::ZERO),
+        },
+    ] {
+        assert!(matches!(
+            input.h264().copy_audio().plan_as(to).unwrap_err().kind,
+            ErrorKind::AudioContainer
+        ));
+    }
+    let source = media::open(Clip::path("voices.mkv")).unwrap();
+    let plan = source
+        .keep([0, 2])
+        .h264()
+        .copy_audio()
+        .plan_as(MP4)
+        .unwrap();
+    assert_eq!(plan.tracks(), [0, 2]);
+    let start = plan.result().tracks()[1].start.unwrap();
+    assert_eq!(start.ticks * 4, i64::from(start.clock.ticks_per_second()));
+    let too_early = source
+        .range(..Duration::from_millis(150))
+        .h264()
+        .copy_audio();
+    assert!(matches!(
+        too_early.plan_as(MP4).unwrap_err().kind,
+        ErrorKind::NoSound
+    ));
+}
+
+#[test]
+fn a_track_with_only_a_wait_is_not_sound() {
+    let sound = Strip::pcm(4_800).with_edits(&[[100, u32::MAX, 0x1_0000]]);
+    let clip = Movie::new(1000, [variable(), sound]).clip();
+    let source = media::spool(&clip.0[..]).unwrap();
+    assert!(matches!(
+        source.h264().copy_audio().plan_as(MP4).unwrap_err().kind,
+        ErrorKind::NoSound
+    ));
+}
+
+#[test]
+fn a_delayed_video_and_its_audio_share_one_cut_origin() {
+    let video = variable().with_edits(&[[50, u32::MAX, 0x1_0000], [160, 0, 0x1_0000]]);
+    let clip = Movie::new(1000, [video, Strip::pcm(12_000)]).clip();
+    let source = media::spool(&clip.0[..]).unwrap();
+    let cut = Duration::from_millis(20)..Duration::from_millis(230);
+    let plan = source
+        .range(cut.clone())
+        .h264()
+        .copy_audio()
+        .plan_as(MP4)
+        .unwrap();
+    assert_eq!(plan.range(), Some(&cut));
+    let tracks = plan.result().tracks();
+    let start = tracks[0].start.unwrap();
+    assert_eq!(
+        start.ticks * 100,
+        3 * i64::from(start.clock.ticks_per_second())
+    );
+    assert_eq!(tracks[1].start.unwrap().ticks, 0);
+    assert_eq!(
+        tracks[0].length.unwrap().span().to_duration(),
+        Duration::from_millis(160)
+    );
+    assert_eq!(
+        tracks[1].length.unwrap().span().to_duration(),
+        Duration::from_millis(210)
+    );
+}

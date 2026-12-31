@@ -36,7 +36,7 @@ pub struct Plan<To = PathBuf> {
 
     pub(crate) from: Origin,
 
-    /// Encoded samples, if the output pieces refer to them instead of the input.
+    /// Encoded samples and any interleaved sound, if the output pieces refer to a temporary file.
     pub(crate) encoded: Option<Spool>,
 
     output: Output,
@@ -474,7 +474,7 @@ impl Plan<Container> {
     }
 
     /// Opens an MP4 file again, and reads its `moov`.
-    fn moov(source: &Source, stored: &Mp4) -> Result<(Reading, Vec<u8>), ErrorKind> {
+    pub(crate) fn moov(source: &Source, stored: &Mp4) -> Result<(Reading, Vec<u8>), ErrorKind> {
         let mut file = source.origin().open()?;
         let moov = stored.movie.atom.range();
         let mut bytes = Vec::new();
@@ -487,7 +487,7 @@ impl Plan<Container> {
     }
 
     /// What an MP4 file has outside `moov` and is not copied.
-    fn outside(source: &Source, stored: &Mp4) -> impl Iterator<Item = Caveat> {
+    pub(crate) fn outside(source: &Source, stored: &Mp4) -> impl Iterator<Item = Caveat> {
         let trailing = source.notes().iter().filter_map(|note| match *note {
             Note::Trailing { at } => Some(Caveat::Trailing { at }),
             _ => None,
