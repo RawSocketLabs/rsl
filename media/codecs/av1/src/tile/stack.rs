@@ -45,13 +45,13 @@ pub(super) struct Stack {
     has_new: bool,
 
     /// Context for coding a difference, derived before supplemental candidates.
-    new: usize,
+    pub(super) new: usize,
 
     /// Context for using global motion.
     pub(super) zero: usize,
 
     /// Context for choosing between the first and later spatial matches.
-    near: usize,
+    pub(super) near: usize,
 }
 
 impl Stack {
@@ -140,6 +140,49 @@ impl Stack {
         self.has_new |= motion.selection.methods().contains(&Method::New);
         self.add(vectors, weight);
         true
+    }
+
+    /// The encoder uses 8×8 blocks with a single LAST reference. The
+    /// first three matches are above, left and above-right. Every match
+    /// spans two 4×4 units and contributes the same weight.
+    pub(super) fn for_last(
+        close: [Option<(Vector, bool)>; 3],
+        further: [Option<Vector>; 5],
+    ) -> Self {
+        let mut stack = Self::new([1, NONE], Precision::Quarter);
+        let mut new = false;
+        for (vector, explicit) in close.into_iter().flatten() {
+            stack.add([vector, Vector::ZERO], 4);
+            new |= explicit;
+        }
+        let nearest = stack.promote();
+        for vector in further.into_iter().flatten() {
+            stack.add([vector, Vector::ZERO], 4);
+        }
+
+        // Every available side already matched at distance one.
+        let sides = usize::from(close[0].is_some()) + usize::from(close[1].is_some());
+        stack.rank(nearest, sides, sides, new);
+        stack
+    }
+
+    /// With only LAST and identity global motion, a missing candidate
+    /// defaults to zero. The encoder stays within the 16-sample margin.
+    pub(super) fn first(&self) -> Vector {
+        self.entries[0].vectors[0]
+    }
+
+    /// Context for declining a second candidate, when one is available.
+    pub(super) fn second_context(&self) -> Option<usize> {
+        (self.count > 1).then(|| self.later(0))
+    }
+
+    /// Extra support for neighbors touching the current block.
+    fn promote(&mut self) -> usize {
+        for entry in &mut self.entries[..self.count] {
+            entry.weight += CLOSE;
+        }
+        self.count
     }
 
     /// Both groups are stable on ties, and the nearer group always comes first.
@@ -242,11 +285,8 @@ impl<S: Pixel> Tile<'_, S> {
             above |= corner(block.column + width, stack);
         }
         let close = usize::from(above) + usize::from(left);
-        let nearest = stack.count;
+        let nearest = stack.promote();
         let new = stack.has_new;
-        for entry in &mut stack.entries[..nearest] {
-            entry.weight += CLOSE;
-        }
         if let Some(inter) = self
             .frame
             .inter

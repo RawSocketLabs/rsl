@@ -2,6 +2,7 @@
 
 mod coefficients;
 mod cosine;
+mod motion;
 mod range;
 
 use alloc::collections::TryReserveError;
@@ -34,8 +35,8 @@ struct Tile<'a> {
     /// One plane of luma and two subsampled chroma planes.
     planes: [Plane<'a, u8>; 3],
 
-    /// The previous decoded picture for inter prediction.
-    reference: Option<&'a Frame<u8>>,
+    /// Reference picture and spatial candidates for inter prediction.
+    history: Option<motion::History<'a>>,
 
     /// Prediction edges as the decoder sees them after quantization.
     reconstructed: Option<&'a mut Frame<u8>>,
@@ -81,7 +82,9 @@ pub(crate) fn picture(
         rows,
         above,
         left: [Edge::default(); SIDE],
-        reference,
+        history: reference
+            .map(|last| motion::History::new(last, frame.plane(0), columns.clone(), quantizer))
+            .transpose()?,
         cdfs: Cdfs::new(quantizer),
         reconstructed,
         quantizer,
@@ -89,6 +92,11 @@ pub(crate) fn picture(
     };
     for y in (0..rows).step_by(SIDE) {
         tile.left.fill(Edge::default());
+        if y != 0
+            && let Some(history) = &mut tile.history
+        {
+            history.advance();
+        }
         for x in columns.clone().step_by(SIDE) {
             tile.square(x, y, SIDE)?;
         }
@@ -134,16 +142,20 @@ impl Tile<'_> {
     /// Prepare all three planes before writing the skip bit. An inter
     /// block with no residual needs neither transforms nor their traces.
     fn block(&mut self, x: usize, y: usize) -> Result<(), TryReserveError> {
-        let inter = self.reference.is_some();
+        let motion = self
+            .history
+            .as_mut()
+            .map(|history| history.select(x, y, self.planes[0], self.quantizer));
+        let inter = motion.is_some();
         let mut values = [[0; 64]; 3];
         for (plane, &source) in self.planes.iter().enumerate() {
-            let reference = self.reference.map(|frame| frame.plane(plane));
+            let reference = motion.as_ref().map(|prediction| prediction.samples(plane));
             if let Some(reconstructed) = self.reconstructed.as_deref_mut() {
                 let output = reconstructed.stored_mut(plane);
                 values[plane] = cosine::encode(
                     source,
                     output,
-                    reference,
+                    reference.as_ref(),
                     plane,
                     (x, y),
                     x != self.columns.start,
@@ -158,7 +170,9 @@ impl Tile<'_> {
                         let at = 16 * (row * count + column);
                         values[plane][at..at + 16].copy_from_slice(&transform(
                             source,
-                            reference,
+                            reference
+                                .as_ref()
+                                .map(|pixels| &pixels.as_flattened()[row * 32 + column * 4..]),
                             left,
                             top,
                             x != self.columns.start || column != 0,
@@ -173,9 +187,8 @@ impl Tile<'_> {
         let context = usize::from(above.empty) + usize::from(left.empty);
         self.writer
             .put(&mut self.cdfs.modes.is_empty[context], usize::from(empty))?;
-        if inter {
-            self.writer
-                .previous(&mut self.cdfs, x - self.columns.start, y)?;
+        if let Some(prediction) = motion {
+            prediction.write(&mut self.writer, &mut self.cdfs)?;
         } else {
             self.writer.put(&mut self.cdfs.modes.key_mode[0][0], 0)?;
             self.writer
@@ -219,27 +232,11 @@ impl Tile<'_> {
     }
 }
 
-impl Writer<'_> {
-    /// All neighboring blocks also use a single LAST reference with
-    /// identity global motion. At most two sides supply close matches.
-    fn previous(&mut self, cdfs: &mut Cdfs, x: usize, y: usize) -> Result<(), TryReserveError> {
-        let modes = &mut cdfs.inter;
-        self.put(&mut modes.is_inter[0], 1)?;
-        let neighbors = usize::from(x > 0) + usize::from(y > 0);
-        let context = if neighbors == 0 { 1 } else { 2 };
-        for step in [0, 2, 3] {
-            self.put(&mut modes.single[context][step], 0)?;
-        }
-        self.put(&mut modes.not_new[[0, 3, 5][neighbors]], 1)?;
-        self.put(&mut modes.not_global[0], 0)
-    }
-}
-
 /// Lossless neighbors are exactly the input samples. Extend the last
 /// visible row and column through the padded part of the frame.
 fn transform(
     source: Plane<'_, u8>,
-    reference: Option<Plane<'_, u8>>,
+    reference: Option<&[u8]>,
     x: usize,
     y: usize,
     has_left: bool,
@@ -250,8 +247,8 @@ fn transform(
     } else {
         0
     };
-    let residual = |i, j| {
-        let expected = reference.map_or(prediction, |plane| padded(plane, x + i, y + j));
+    let residual = |i: usize, j: usize| {
+        let expected = reference.map_or(prediction, |pixels| i32::from(pixels[j * 8 + i]));
         sample(x + i, y + j) - expected
     };
     let columns: [[i32; 4]; 4] = array::from_fn(|i| forward(array::from_fn(|j| residual(i, j))));

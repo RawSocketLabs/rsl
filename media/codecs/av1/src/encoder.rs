@@ -171,7 +171,9 @@ impl Encoder {
     /// Start a new group every `pictures` pictures, beginning with the
     /// next successful encode. Zero and one give independent keyframes.
     /// Higher values enable prediction from the previous picture and
-    /// require storage for one additional frame.
+    /// require storage for one additional frame. The encoder searches up
+    /// to 16 whole luma samples in each direction and interpolates chroma
+    /// at half-sample positions for odd displacements.
     #[must_use]
     pub fn key_interval(mut self, pictures: u32) -> Self {
         self.interval = pictures.max(1);

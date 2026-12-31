@@ -150,8 +150,11 @@ and makes thumbnails of video and images.
   `Encoder::new` writes 8-bit 4:2:0 video at a fixed quantizer index. `encoder/header.rs` writes the AV1
   configuration and the sequence and frame OBUs. `tile/encode/` uses the decoder's probability tables,
   scan order and contexts to write one tile, or two columns at the width or area limit. An 8×8 block predicts from the mean of its neighbors
-  in a keyframe. With `key_interval` above one, intervening frames predict from the same place
-  in the preceding reconstruction and skip blocks with no residual. The encoder stores reversible 4×4 transforms at index zero (`Encoder::lossless`). At higher indices,
+  in a keyframe. With `key_interval` above one, `tile/encode/motion.rs` predicts each intervening block
+  from the preceding reconstruction. It searches up to 16 luma samples along each axis, uses the
+  decoder's interpolation for chroma, and writes a vector only when neither zero nor the first spatial
+  candidate fits. Blocks with no residual skip all transforms. The encoder stores reversible 4×4
+  transforms at index zero (`Encoder::lossless`). At higher indices,
   `tile/encode/cosine.rs` quantizes an 8×8 luma transform and 4×4 chroma transforms, then uses the
   decoder's inverse transform to reconstruct the prediction edges. The container supplies timestamps.
   The `av1_encode` example adds temporal delimiters for a raw OBU stream.

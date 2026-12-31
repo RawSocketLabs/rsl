@@ -288,3 +288,61 @@ fn key_interval_and_requests_count_only_successful_pictures() {
         }
     }
 }
+
+#[test]
+fn lossless_pan_copies_texture_between_superblocks() {
+    let format = Format::new(177, 131, Layout::Yuv420, 8);
+    let Picture::Eight(texture) = picture(format, Edges::default(), 144) else {
+        unreachable!()
+    };
+    let mut encoder = Encoder::lossless(format).expect("encoder").key_interval(10);
+    let mut sample = Vec::new();
+    let mut key_size = 0;
+    let mut decoder = Decoder::new(64 << 20);
+    for (n, (dx, dy)) in [(0, 0), (16, 2), (6, 8), (1, 1), (4, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut moved = Frame::<u8>::new(format, Edges::default(), 65536).expect("frame");
+        for p in 0..3 {
+            let shift = usize::from(p != 0);
+            let plane = texture.plane(p);
+            for (y, row) in moved.stored_mut(p).rows_mut().enumerate() {
+                let from = plane.row((y + (dy >> shift)) % plane.height());
+                row.copy_from_slice(from);
+                row.rotate_left(dx >> shift);
+            }
+        }
+        let input = Picture::from(moved);
+        let kind = encoder.encode(&input, &mut sample).expect("encode");
+        if n == 0 {
+            key_size = sample.len();
+            assert_eq!(kind, FrameKind::Key);
+        } else {
+            assert_eq!(kind, FrameKind::Inter);
+
+            // With even displacements all three planes move by whole samples.
+            if n <= 2 {
+                assert!(
+                    sample.len() * 3 < key_size,
+                    "pan {n} took {} bytes",
+                    sample.len()
+                );
+            }
+        }
+        for unit in Units::new(&sample) {
+            decoder.push(&unit.expect("unit"), None).expect("decode");
+        }
+        let shown = decoder.next_picture().expect("picture");
+        let (Picture::Eight(a), Picture::Eight(b)) = (input, shown.picture) else {
+            unreachable!()
+        };
+        assert!(!shown.is_damaged);
+        for p in 0..3 {
+            assert!(
+                a.plane(p).rows().eq(b.plane(p).rows()),
+                "pan {n}, plane {p}"
+            );
+        }
+    }
+}

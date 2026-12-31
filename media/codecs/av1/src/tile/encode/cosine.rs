@@ -15,7 +15,7 @@ use crate::tile::transform::TransformKind;
 pub(super) fn encode(
     source: Plane<'_, u8>,
     output: PlaneMut<'_, u8>,
-    reference: Option<Plane<'_, u8>>,
+    reference: Option<&[[u8; 8]; 8]>,
     plane: usize,
     (x, y): (usize, usize),
     has_left: bool,
@@ -46,9 +46,7 @@ pub(super) fn encode(
     };
     for (j, row) in area.rows().enumerate() {
         if let Some(reference) = reference {
-            for (i, sample) in row.iter_mut().enumerate() {
-                *sample = padded(reference, x + i, y + j).to_le_bytes()[0];
-            }
+            row.copy_from_slice(&reference[j][..width]);
         } else {
             row.fill(mean.to_le_bytes()[0]);
         }

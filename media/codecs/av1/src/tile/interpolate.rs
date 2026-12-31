@@ -180,6 +180,34 @@ impl Region {
             motion.filters[0],
             height,
         );
+        self.filter(samples, &x, &y, output);
+    }
+
+    /// Regular interpolation on an unscaled 4:2:0 reference. The encoder
+    /// uses the decoder's two rounding steps for half-sample chroma.
+    pub(super) fn unscaled(self, samples: Plane<'_, u8>, vector: Vector, output: &mut [i32]) {
+        let sampling = if self.plane == 0 { 1 } else { 2 };
+        let x = Axis::new(
+            self.at.column,
+            vector.column,
+            sampling,
+            16384,
+            Filter::Normal,
+            self.at.width,
+        );
+        let y = Axis::new(
+            self.at.row,
+            vector.row,
+            sampling,
+            16384,
+            Filter::Normal,
+            self.at.height,
+        );
+        self.filter(samples, &x, &y, output);
+    }
+
+    fn filter<S: Pixel>(self, samples: Plane<'_, S>, x: &Axis, y: &Axis, output: &mut [i32]) {
+        let Place { width, height, .. } = self.at;
         let last = coordinate(samples.height() - 1);
         let r = self.rounding;
         if x.whole() && y.whole() {
