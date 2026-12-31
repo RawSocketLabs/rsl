@@ -176,7 +176,7 @@ To download a file or keep it, use one without fragments: it is what you get if 
 ## Serve a video on demand with HLS
 
 ```console
-$ rmedia hls talk.mp4 stream --segment-duration 1
+$ rmedia hls talk.mp4 stream --segment-duration 1 --plan
 index.m3u8  HLS on demand, 2 segments in media.mp4
 stream/media.mp4  MP4, fragmented  0:02.002  13.3 kB  53 kb/s
   0  video  H.264  160x90, 29.97 fps    0:02.002
@@ -188,7 +188,7 @@ Point the player at `stream/index.m3u8`. Serve both files from the same director
 enabled. The playlist tells the player which part of `media.mp4` to fetch. Use `application/vnd.apple.mpegurl`
 for the playlist and `video/mp4` for a movie with video.
 
-The directory has to be new. Add `--plan` to see the result before creating it. The command prepares both
+The directory has to be new. Drop `--plan` to create it. The command prepares both
 files in a private temporary directory and moves the finished package into place in one operation.
 Choose a parent directory you control on a filesystem that supports renaming without replacement.
 You can pipe the source in with `-`. If that input is damaged, the command refuses to publish it.
@@ -205,7 +205,7 @@ and zero asks for a second at a time. A cut can start early, as for `remux` with
 Choose a single primary video and soundtrack, or either alone. With several soundtracks, repeat `--track`
 to keep the video and the audio you want. A player such as GStreamer can reject two soundtracks in
 a single HLS media playlist as ambiguous. The player has to support the original codecs. MP4, Matroska and WebM
-inputs have the same track restrictions as a copy to fragmented MP4. This makes one on-demand playlist
+inputs have the same codec restrictions as a copy to fragmented MP4. This makes one on-demand playlist
 without alternate bitrates or a guarantee that every segment decodes independently.
 
 ## Read from a pipe, or write into one

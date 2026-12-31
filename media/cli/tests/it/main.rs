@@ -1943,6 +1943,9 @@ fn errors_that_can_not_be_printed_are_no_crash() {
 
 #[test]
 fn hls_plans_and_writes_one_playlist_and_its_mp4() {
+    if !media::HlsPlan::DIRECTORY_OUTPUT {
+        return;
+    }
     let folder = folder(&["talk.mp4"]);
     let mut args = vec![
         "hls",
@@ -1974,6 +1977,9 @@ fn hls_plans_and_writes_one_playlist_and_its_mp4() {
 
 #[test]
 fn hls_accepts_pipes_cuts_and_selected_tracks() {
+    if !media::HlsPlan::DIRECTORY_OUTPUT {
+        return;
+    }
     let folder = folder(&["talk.mp4", "talk.mkv"]);
     let input = fs::read(folder.path().join("talk.mp4")).unwrap();
     let args = [
@@ -2005,6 +2011,13 @@ fn hls_checks_options_and_the_directory_before_reading() {
     let folder = folder(&["talk.mp4"]);
     for (args, error, code) in [
         (
+            vec![
+                "hls", "-", "stream", "--track", "1", "--track", "2", "--track", "0",
+            ],
+            "error: choose at most one video and one audio track for HLS\n",
+            2,
+        ),
+        (
             vec!["hls", "-", "-"],
             "error: HLS needs a new directory for index.m3u8 and media.mp4\n",
             2,
@@ -2030,7 +2043,12 @@ fn hls_checks_options_and_the_directory_before_reading() {
 #[test]
 fn hls_names_the_available_soundtracks_without_selecting_one_silently() {
     let folder = folder(&["voices.mkv"]);
-    let (out, error, code) = run_in(&folder, &["hls", "voices.mkv", "comments"]);
+    let audio_only = ["hls", "voices.mkv", "comments", "--audio", "--plan"];
+    let (out, error, code) = run_in(&folder, &audio_only);
+    assert_eq!(out, "");
+    assert_eq!(code, Some(1));
+    assert!(error.contains("Replace --audio with --track"), "{error}");
+    let (out, error, code) = run_in(&folder, &["hls", "voices.mkv", "comments", "--plan"]);
     assert_eq!(out, "");
     assert_eq!(code, Some(1));
     assert!(error.contains("1, 2. Use --track"), "{error}");
@@ -2043,6 +2061,9 @@ fn hls_names_the_available_soundtracks_without_selecting_one_silently() {
         "0",
         "--track",
         "2",
+        "--track",
+        "2",
+        "--plan",
     ];
     let (text, error, code) = run_in(&folder, &args);
     assert_eq!((&error[..], code), ("", Some(0)));

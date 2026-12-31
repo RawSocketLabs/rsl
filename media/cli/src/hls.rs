@@ -1,5 +1,6 @@
 //! Package a single on-demand HLS presentation.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::io::Write;
 use std::time::Duration;
@@ -58,7 +59,17 @@ impl Hls {
                 "HLS needs a new directory for index.m3u8 and media.mp4",
             ));
         };
+        if self.track.iter().collect::<BTreeSet<_>>().len() > 2 {
+            return Err(Files::wrong(
+                "choose at most one video and one audio track for HLS",
+            ));
+        }
         HlsPlan::check_directory(directory)?;
+        if !self.plan && !HlsPlan::DIRECTORY_OUTPUT {
+            return Err(
+                "this platform cannot publish an HLS directory. Use --plan to inspect it".into(),
+            );
+        }
         let source = self.file.open_tracks(self.directory.folder())?;
         let part = source.range(range);
         let selection = if self.audio {
@@ -74,7 +85,7 @@ impl Hls {
         if let Some(length) = self.segment_duration {
             hls = hls.segment_duration(length);
         }
-        let plan = hls.plan(directory).map_err(Self::advice)?;
+        let plan = hls.plan(directory).map_err(|error| self.advice(error))?;
         if !self.plan {
             if matches!(self.file, Place::Pipe) && plan.media().caveats().contains(&Caveat::Damaged)
             {
@@ -88,10 +99,18 @@ impl Hls {
         Ok(())
     }
 
-    fn advice(error: media::Error) -> Box<dyn Error> {
+    fn advice(&self, error: media::Error) -> Box<dyn Error> {
         match error.kind {
+            ErrorKind::SeveralTracks(_) if self.audio => format!(
+                "{}. Replace --audio with --track and the number of one audio track",
+                with_causes(&error)
+            ).into(),
+            ErrorKind::HlsVideos(_) if self.video => format!(
+                "{}. Replace --video with --track and the number of one video track",
+                with_causes(&error)
+            ).into(),
             ErrorKind::SeveralTracks(_) => format!(
-                "{}. Use --track for the audio you want and repeat --track for the video",
+                "{}. Use --track for the audio you want. To include video, repeat --track with its number",
                 with_causes(&error)
             )
             .into(),
