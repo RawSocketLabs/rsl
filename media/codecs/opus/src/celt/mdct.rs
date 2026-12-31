@@ -1,4 +1,4 @@
-//! The inverse MDCT, which makes sound from the coefficients of a block (RFC 6716 section 4.3.7).
+//! The MDCT and its inverse (RFC 6716 sections 4.3.7 and 5.3.2).
 //!
 //! A block of N coefficients gives 2 N samples, of which half overlap with the block before, and half with that after
 //! it. Where two do, a window makes the first fade out and the second fade in, but only for [`OVERLAP`] samples in the
@@ -98,6 +98,44 @@ impl Complex {
     /// Turned by a right angle.
     fn turned(self) -> Self {
         Self::new(-self.imaginary, self.real)
+    }
+}
+
+/// Analyze one block plus the overlap it shares with the next one.
+/// The window and folding here are the transpose of [`invert`]. Conjugating
+/// before and after the two turns lets both directions use the same FFT.
+pub(super) fn forward(input: &[f32], coefficients: &mut [f32]) {
+    let size = coefficients.len();
+    let count = size / 2;
+    let half = OVERLAP / 2;
+    debug_assert_eq!(input.len(), size + OVERLAP);
+    let folded = |index: usize| {
+        if index < half {
+            let near = half - 1 - index;
+            let far = half + index;
+            WINDOW[far] * input[far] - WINDOW[near] * input[near]
+        } else if index < size - half {
+            input[index + half]
+        } else {
+            let near = index + half - size;
+            let far = OVERLAP - 1 - near;
+            WINDOW[far] * input[size + near] + WINDOW[near] * input[size + far]
+        }
+    };
+
+    let turns = &TURNS[count - 60..][..count];
+    let mut values = [Complex::ZERO; MOST];
+    let values = &mut values[..count];
+    for (index, (value, &turn)) in values.iter_mut().zip(turns).enumerate() {
+        let time = Complex::new(-folded(2 * index), -folded(size - 1 - 2 * index));
+        *value = time.times(turn);
+    }
+    transform(values);
+    let scale = 1.0 / single(double(count));
+    for (index, (&value, &turn)) in values.iter().zip(turns).enumerate() {
+        let pair = value.times(turn).scaled(scale);
+        coefficients[2 * index] = pair.imaginary;
+        coefficients[size - 1 - 2 * index] = -pair.real;
     }
 }
 
@@ -267,4 +305,32 @@ fn five([zero, one, two, three, four]: [Complex; 5]) -> [Complex; 5] {
         second.minus(second_side),
         first.minus(first_side),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OVERLAP, forward, invert};
+    use alloc::vec;
+
+    #[test]
+    fn all_block_sizes_cancel_the_overlap() {
+        for size in [120, 240, 480, 960] {
+            let mut input = vec![0.0; size * 4 + OVERLAP];
+            let mut state = 1_u16;
+            for sample in &mut input[OVERLAP..3 * size + OVERLAP] {
+                state = state.wrapping_mul(25173).wrapping_add(13849);
+                *sample = f32::from(state) / 32768.0 - 1.0;
+            }
+            let mut tail = [0.0; OVERLAP];
+            let mut spectrum = vec![0.0; size];
+            let mut out = vec![0.0; size];
+            for block in input.windows(size + OVERLAP).step_by(size) {
+                forward(block, &mut spectrum);
+                invert(&spectrum, 0, 1, &mut out, &mut tail);
+                for (&have, &want) in out.iter().zip(block) {
+                    assert!((have - want).abs() < 2e-6, "{size}: {have} vs {want}");
+                }
+            }
+        }
+    }
 }

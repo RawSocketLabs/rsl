@@ -60,6 +60,11 @@ and makes thumbnails of video and images.
   from one that `celt/period.rs` looks for in CELT, with noise after a while. `Block::concealed` says how much of a
   packet was made up. In SILK that is the same as in libopus, too. In CELT it depends on the last digits of the
   samples before, so two builds of libopus don't agree on it either.
+  `celt/encoder.rs` takes 960 mono or stereo samples per channel at 48 kHz and writes a full-band CELT
+  packet at a constant bit rate. It keeps the last 120 samples for the next transform, including at
+  the end. Save `Encoder::head().write()` and the padding from `Encoder::finish`. The range encoder
+  writes symbols from one end and raw bits from the other. The forward MDCT shares the FFT with the
+  inverse. Both directions use the same level predictors, band allocation and pulse costs.
 - `picture/` (`media-picture`) — a decoded `Frame`: planes of `u8` or `u16`, and a `Format` that says what they are.
   The filters of a video decoder were measured up to three times as fast on `u8`, so there are two types, and `Picture` is either.
   A frame knows which part of it is shown. Colors are the numbers of H.273, as files store them, and only

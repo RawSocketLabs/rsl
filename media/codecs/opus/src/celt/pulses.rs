@@ -6,7 +6,7 @@ use core::ops::{BitOr, Shl};
 use super::bands::{MOST_VALUES, Spread};
 use super::tables::{COST_STARTS, COSTS};
 use crate::math::{cos, double, float, normalise, sin, single};
-use crate::range::RangeDecoder;
+use crate::range::{RangeDecoder, RangeEncoder};
 
 /// What numbers of pulses cost in a band of some width.
 #[derive(Clone, Copy, Debug)]
@@ -21,6 +21,21 @@ impl Costs {
         let row = usize::try_from(doubled + 1).unwrap_or(0);
         let costs = &COSTS[COST_STARTS[row][band].into()..];
         Self(&costs[..=costs[0].into()])
+    }
+
+    /// With more bits than one codebook can spend, code two halves.
+    pub(super) fn split(self, doubled: i32, bits: i32, width: usize) -> bool {
+        doubled >= 0 && bits > self.of_most() + 11 && width > 2
+    }
+
+    /// Charge the nearest affordable codebook to the remaining budget.
+    pub(super) fn take(self, bits: i32, left: &mut i32) -> Choice {
+        let mut choice = self.nearest(bits);
+        while choice > 0 && self.of(choice) > *left {
+            choice -= 1;
+        }
+        *left -= self.of(choice);
+        choice
     }
 
     /// What the most pulses cost.
@@ -64,6 +79,59 @@ pub(super) fn pulses(choice: Choice) -> usize {
     } else {
         (8 + choice % 8).shl(choice / 8 - 1)
     }
+}
+
+/// Choose a point on the pulse pyramid by normalized correlation, then
+/// send its index (RFC 6716 sections 5.3.8.1 and 5.3.8.2).
+pub(super) fn write(range: &mut RangeEncoder, values: &[f32], pulses: usize) {
+    let mut heights = [0_i32; MOST_VALUES];
+    let heights = &mut heights[..values.len()];
+    let mut dot = 0.0;
+    let mut square = 0.0;
+
+    // In every codebook at least one of the two dimensions (number of
+    // values, number of pulses) is small. Searching one pulse at a time
+    // also works when a whole band is zero.
+    for _ in 0..pulses {
+        let mut best = 0;
+        let mut numerator = -1.0;
+        let mut denominator = 1.0;
+        for (i, (&value, &height)) in values.iter().zip(&*heights).enumerate() {
+            let next = dot + value.abs();
+            let energy = square + float(2 * height + 1);
+            if next * next * denominator > numerator * energy {
+                numerator = next * next;
+                denominator = energy;
+                best = i;
+            }
+        }
+        dot += values[best].abs();
+        square = denominator;
+        heights[best] += 1;
+    }
+    for (height, &value) in heights.iter_mut().zip(values) {
+        if value < 0.0 {
+            *height = -*height;
+        }
+    }
+    write_heights(range, heights, pulses);
+}
+
+/// Walk the same intervals as [`read_heights`], adding their starting
+/// positions instead of subtracting them from the transmitted number.
+fn write_heights(range: &mut RangeEncoder, heights: &[i32], pulses: usize) {
+    let count = heights.len();
+    let mut number = 0;
+    let mut left = pulses;
+    for (&height, values) in heights.iter().zip((1..=count).rev()) {
+        if height < 0 {
+            number += ways(values, left + 1);
+        }
+        left -= height.unsigned_abs() as usize;
+        number += ways(values, left);
+    }
+    debug_assert_eq!(left, 0);
+    range.number(number, ways(count, pulses) + ways(count, pulses + 1));
 }
 
 /// Reads a shape with this many pulses into `values`, with a total energy of `gain` squared. Returns in which of
@@ -178,6 +246,38 @@ fn rotate_pairs(values: &mut [f32], far: usize, cosine: f32, sine: f32) {
 mod tests {
     use super::super::tables::{BANDS, EDGES};
     use super::*;
+
+    #[test]
+    fn every_codebook_round_trips_signed_pulses() {
+        for band in 0..BANDS {
+            for doubled in -1..=3 {
+                let width = EDGES[band + 1] - EDGES[band];
+                let count = usize::from(width) << (doubled + 1) >> 1;
+                if count < 2 {
+                    continue;
+                }
+                let costs = Costs::new(band, doubled);
+                for choice in 1..=costs.0[0] {
+                    let k = pulses(choice);
+                    let mut source = [0_i32; MOST_VALUES];
+                    for i in 0..k {
+                        let at = (i * 13 + k) % count;
+                        source[at] += if at.is_multiple_of(2) { -1 } else { 1 };
+                    }
+                    let mut buf = [0; 6];
+                    let mut enc = RangeEncoder::new(&mut buf);
+                    let values = source.map(float);
+                    write(&mut enc, &values[..count], k);
+                    let state = enc.finish().unwrap();
+                    let mut dec = RangeDecoder::new(&buf);
+                    let mut got = [0_i32; MOST_VALUES];
+                    read_heights(&mut dec, &mut got[..count], k);
+                    assert_eq!(dec.state(), state);
+                    assert_eq!(got, source, "{count} values with {k} pulses");
+                }
+            }
+        }
+    }
 
     /// The tables of costs and of ways are from different places, and have to agree: a number of pulses costs as many
     /// eighths of a bit as it takes to tell all ways to place them apart.

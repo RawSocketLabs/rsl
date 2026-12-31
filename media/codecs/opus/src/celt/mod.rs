@@ -6,6 +6,7 @@
 
 mod allocation;
 mod bands;
+pub(crate) mod encoder;
 mod energy;
 mod filter;
 mod loss;
@@ -34,8 +35,11 @@ pub(crate) const MOST_CHANNELS: usize = 2;
 /// The most samples of a frame, for each channel.
 pub(crate) const MOST_SAMPLES: usize = 960;
 
+/// Lookahead of the full-band transform in samples at 48 kHz.
+const DELAY: u16 = 120;
+
 /// How many samples a block and the one before it both have a part in.
-pub(crate) const OVERLAP: usize = 120;
+pub(crate) const OVERLAP: usize = DELAY as usize;
 
 /// What has to be known of a frame to read it.
 #[derive(Clone, Debug)]
@@ -265,7 +269,7 @@ impl Decoder {
         let size = i32::from(shape.size);
         let has_flag = blocks > 1 && size >= 2 && bits >= (size + 2) * BIT;
         let kept = if has_flag { BIT } else { 0 };
-        let allocation = Allocation::read(range, shape, &wishes, bits - kept);
+        let allocation = Allocation::new(range, shape, &wishes, bits - kept);
         self.levels.refine(range, shape, &allocation.precision);
 
         let end = range.len() * BIT - kept;

@@ -1,5 +1,8 @@
-//! **media-opus** — decodes Opus, the audio codec (RFC 6716, with the changes of RFC 8251), and reads the header that
-//! containers have for it (RFC 7845). It does no I/O itself.
+//! **media-opus** encodes and decodes Opus packets (RFC 6716 with the changes of RFC 8251)
+//! and reads and writes the identification header (RFC 7845). It does no I/O itself.
+//!
+//! Use [`Encoder`] to make full-band CELT packets of 20 ms from mono or stereo samples
+//! at 48 kHz. See [`Encoder::finish`] for the last block. [`Decoder`] accepts all three modes.
 //!
 //! The codec has two parts: CELT, which is made for music and short delays, and SILK, which is for speech. A stream can
 //! go from one to the other with any packet, or use both at once, which is called hybrid mode.
@@ -73,6 +76,7 @@ mod silk;
 mod stream;
 
 pub use block::Block;
+pub use celt::encoder::{EncodeError, Encoder};
 pub use decoder::Decoder;
 pub use error::Error;
 pub use head::{Family, Head, Output};

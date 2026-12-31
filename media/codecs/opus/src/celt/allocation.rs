@@ -4,9 +4,11 @@ use core::ops::Range;
 use core::{array, mem};
 
 use super::Shape;
-use super::energy::Precision;
-use super::tables::{ALLOCATIONS, BANDS, CAPS, EDGES, LOG_WIDTHS, LOGS};
-use crate::range::RangeDecoder;
+use super::energy::{Levels, Precision};
+use super::filter::KEPT;
+use super::tables::{ALLOCATIONS, BANDS, CAPS, EDGES, LOG_WIDTHS, LOGS, MEANS};
+use crate::math::float;
+use crate::range::{RangeDecoder, RangeEncoder};
 
 /// What each band gets. All numbers of bits here are in eighths of one.
 #[derive(Clone, Debug, Default)]
@@ -79,25 +81,102 @@ const FINE_OFFSET: i32 = 21;
 const STEPS: i32 = 64;
 
 impl Wishes {
-    /// Reads them.
-    pub(super) fn read(range: &mut RangeDecoder, shape: &Shape) -> Self {
+    const TRIMS: [u8; 11] = [126, 124, 119, 109, 87, 41, 19, 9, 4, 2, 0];
+
+    fn baseline(shape: &Shape) -> Self {
         let caps = &CAPS[usize::from(shape.size)][usize::from(shape.channels - 1)];
-        let mut wishes = Self {
+        Self {
             caps: array::from_fn(|band| (i32::from(caps[band]) + 64) * shape.values(band) / 4),
             boosts: [0; BANDS],
             trim: 5,
+        }
+    }
+
+    /// Request extra bits where the signal is concentrated. The receiver
+    /// spends exactly the same steps as it reads their flags.
+    pub(super) fn write(range: &mut RangeEncoder, shape: &Shape, target: &Levels) -> Self {
+        let available = range.len() * BIT - range.used_eighths();
+        let requested = Self::priorities(shape, target, available);
+        let mut wishes = Self::baseline(shape);
+        let left = wishes.boost(shape, range.len() * BIT, |band, boost, rarity, total| {
+            if range.used_eighths() + rarity * BIT >= total {
+                return false;
+            }
+            let more = float(boost) < requested[band];
+            range.bit(more, rarity.cast_unsigned());
+            more
+        });
+        if range.used_eighths() + 6 * BIT <= left {
+            range.symbol(5, &Self::TRIMS, 7);
+        }
+        wishes
+    }
+
+    /// Equalize the expected error of the loudest bands. An extra bit per
+    /// coefficient can roughly halve the error. Keep at least half the
+    /// budget for the normal allocation and the cost of the flags.
+    fn priorities(shape: &Shape, target: &Levels, available: i32) -> [f32; BANDS] {
+        let mut peaks = target.0[0];
+        if shape.channels == 2 {
+            peaks = target.highest();
+        }
+        let mut mean = 0.0;
+        let mut count = 0.0;
+        let mut highest = f32::NEG_INFINITY;
+        for band in shape.bands.clone() {
+            // Average log amplitude per coefficient, undoing pre-emphasis
+            // at the center frequency of the band.
+            let mid = f32::from(EDGES[band] + EDGES[band + 1]);
+            let angle = mid * core::f32::consts::PI / (2.0 * f32::from(super::DELAY));
+            let power = 1.0 + KEPT * KEPT - 2.0 * KEPT * libm::cosf(angle);
+            let width = float(shape.width(band));
+            peaks[band] += MEANS[band] - 0.5 * libm::log2f(width * power);
+            highest = highest.max(peaks[band]);
+            mean += peaks[band] * width;
+            count += width;
+        }
+        let request = |band: usize, threshold: f32| {
+            (peaks[band] - threshold).max(0.0) * float(shape.values(band) * BIT)
         };
-        let mut total = range.len() * BIT;
+        let mut low = (highest - 7.0).max(mean / count + 0.75);
+        let mut high = highest;
+        for _ in 0..8 {
+            let middle = f32::midpoint(low, high);
+            let bits: f32 = shape.bands.clone().map(|i| request(i, middle)).sum();
+            if bits > float(available) * 0.5 {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        array::from_fn(|i| request(i, high))
+    }
+
+    /// Reads them.
+    pub(super) fn read(range: &mut RangeDecoder, shape: &Shape) -> Self {
+        let mut wishes = Self::baseline(shape);
+        let left = wishes.boost(shape, range.len() * BIT, |_, _, rarity, total| {
+            range.used_eighths() + rarity * BIT < total && range.bit(rarity.cast_unsigned())
+        });
+        if range.used_eighths() + 6 * BIT <= left {
+            wishes.trim = range.symbol(&Self::TRIMS, 7).into();
+        }
+        wishes
+    }
+
+    fn boost(
+        &mut self,
+        shape: &Shape,
+        mut total: i32,
+        mut more: impl FnMut(usize, i32, i32, i32) -> bool,
+    ) -> i32 {
         let mut first_rarity = 6;
         for band in shape.bands.clone() {
             let values = shape.values(band);
             let step = (values * BIT).min(values.max(6 * BIT));
-            let boost = &mut wishes.boosts[band];
+            let boost = &mut self.boosts[band];
             let mut rarity = first_rarity;
-            while range.used_eighths() + rarity * BIT < total && *boost < wishes.caps[band] {
-                if !range.bit(rarity.cast_unsigned()) {
-                    break;
-                }
+            while *boost < self.caps[band] && more(band, *boost, rarity, total) {
                 *boost += step;
                 total -= step;
                 rarity = 1;
@@ -106,11 +185,7 @@ impl Wishes {
                 first_rarity = (first_rarity - 1).max(2);
             }
         }
-        if range.used_eighths() + 6 * BIT <= total {
-            let odds = [126, 124, 119, 109, 87, 41, 19, 9, 4, 2, 0];
-            wishes.trim = range.symbol(&odds, 7).into();
-        }
-        wishes
+        total
     }
 }
 
@@ -236,10 +311,79 @@ impl Shape {
     }
 }
 
+/// The few choices signalled between stages of the integer allocation
+/// (sections 4.3.3 and 5.3.4). The budget calculation itself is identical.
+pub(super) trait Decisions {
+    /// Stop skipping high bands.
+    fn keep(&mut self) -> bool;
+
+    /// How many of the remaining bands get separate shapes for left and right.
+    fn separate(&mut self, bands: u32) -> u32;
+
+    /// Code them as left and right instead of mid and side.
+    fn dual(&mut self) -> bool;
+}
+
+impl Decisions for RangeDecoder<'_> {
+    fn keep(&mut self) -> bool {
+        self.bit(1)
+    }
+
+    fn separate(&mut self, bands: u32) -> u32 {
+        self.number(bands + 1)
+    }
+
+    fn dual(&mut self) -> bool {
+        self.bit(1)
+    }
+}
+
+impl Decisions for RangeEncoder<'_> {
+    fn keep(&mut self) -> bool {
+        self.bit(true, 1);
+        true
+    }
+
+    fn separate(&mut self, bands: u32) -> u32 {
+        self.number(bands, bands + 1);
+        bands
+    }
+
+    fn dual(&mut self) -> bool {
+        self.bit(true, 1);
+        true
+    }
+}
+
 impl Allocation {
+    /// The frame budget just before a band, in eighths of a bit.
+    /// Use the actual cost of earlier bands to rebalance the next three.
+    pub(super) fn budget(
+        &self,
+        shape: &Shape,
+        band: usize,
+        end: i32,
+        used: i32,
+        balance: &mut i32,
+    ) -> (i32, i32) {
+        if band != shape.bands.start {
+            *balance -= used;
+        }
+        let left = end - used - 1;
+        let mut bits = 0;
+        if band < self.coded {
+            // What bands did not use is for the next three.
+            let sharers = i32::try_from(self.coded - band).unwrap_or(3).min(3);
+            let bits_here = self.shapes[band] + *balance / sharers;
+            bits = bits_here.min(left + 1).clamp(0, 16383);
+        }
+        *balance += self.shapes[band] + used;
+        (left, bits)
+    }
+
     /// Works it out from what is left of the frame, and from a few flags.
-    pub(super) fn read(
-        range: &mut RangeDecoder,
+    pub(super) fn new(
+        range: &mut impl Decisions,
         shape: &Shape,
         wishes: &Wishes,
         total: i32,
@@ -257,13 +401,13 @@ impl Allocation {
         allocation.skip(range, &rates, &mut reserved, &mut left);
 
         if reserved.shared > 0 {
-            let count = u32::try_from(allocation.coded - first + 1).unwrap_or(u32::MAX);
-            allocation.shared = first + range.number(count) as usize;
+            let count = u32::try_from(allocation.coded - first).unwrap_or(0);
+            allocation.shared = first + range.separate(count) as usize;
         }
         if allocation.shared <= first {
             left += reserved.dual;
         } else if reserved.dual > 0 {
-            allocation.is_dual = range.bit(1);
+            allocation.is_dual = range.dual();
         }
 
         // The rest is for all values alike, and what is left of that for the first ones.
@@ -286,7 +430,7 @@ impl Allocation {
     /// yet.
     fn skip(
         &mut self,
-        range: &mut RangeDecoder,
+        range: &mut impl Decisions,
         rates: &Rates,
         reserved: &mut Reserved,
         left: &mut i32,
@@ -310,7 +454,7 @@ impl Allocation {
             let rest = (*left - each * coded - between(&(first..band))).max(0);
             let mut bits = self.shapes[band] + each * between(&(band..self.coded)) + rest;
             if bits >= least[band].max(floor + BIT) {
-                if range.bit(1) {
+                if range.keep() {
                     return;
                 }
                 *left -= BIT;

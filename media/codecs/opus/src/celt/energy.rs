@@ -4,9 +4,9 @@ use core::array;
 use core::ops::Range;
 
 use super::tables::{BANDS, LEVEL_ODDS, MEANS};
-use super::{MOST_CHANNELS, Shape};
-use crate::math::float;
-use crate::range::RangeDecoder;
+use super::{Coefficients, MOST_CHANNELS, Shape};
+use crate::math::{float, scale};
+use crate::range::{RangeDecoder, RangeEncoder};
 
 /// The level of each band of each channel: the base-2 logarithm of its amplitude, less the usual one.
 #[derive(Clone, Copy, Debug)]
@@ -34,9 +34,57 @@ impl Levels {
     /// For the usual loudness.
     pub(super) const USUAL: Self = Self([[0.0; BANDS]; MOST_CHANNELS]);
 
+    /// Log amplitudes of the unquantized bands (section 5.3.2). Scale
+    /// each nonempty band independently before the pulse search.
+    pub(super) fn measure(shape: &Shape, coefficients: &mut Coefficients) -> Self {
+        let mut target = Self::SILENCE;
+        for (levels, values) in target
+            .0
+            .iter_mut()
+            .zip(coefficients)
+            .take(shape.channels.into())
+        {
+            for band in shape.bands.clone() {
+                let part = &mut values[shape.place(band)];
+                let energy = part.iter().map(|v| v * v).sum();
+                let amplitude = libm::sqrtf(energy);
+                levels[band] = (libm::log2f(amplitude) - MEANS[band]).max(-28.0);
+                if amplitude > 0.0 {
+                    scale(part, 1.0 / amplitude);
+                }
+            }
+        }
+        target
+    }
+
+    /// Quantize the prediction error, remembering the level that a decoder
+    /// actually reconstructs when a large step has to be clipped.
+    pub(super) fn write(
+        &mut self,
+        range: &mut RangeEncoder,
+        shape: &Shape,
+        target: &Self,
+        alone: bool,
+    ) {
+        self.coarse(shape, alone, |ch, band, predicted, odds| {
+            let error = target.0[ch][band] - predicted;
+            write_step(range, odds, rounded(error))
+        });
+    }
+
     /// Reads by how many whole steps of 6 dB the levels differ from what those of the last frame, in `self`, and of
     /// the bands below make likely.
     pub(super) fn read(&mut self, range: &mut RangeDecoder, shape: &Shape, is_alone: bool) {
+        self.coarse(shape, is_alone, |_, _, _, odds| read_step(range, odds));
+    }
+
+    /// Both encoder and decoder predict each coarse level from reconstructed values.
+    fn coarse(
+        &mut self,
+        shape: &Shape,
+        is_alone: bool,
+        mut code: impl FnMut(usize, usize, f32, [u8; 2]) -> i32,
+    ) {
         let odds = &LEVEL_ODDS[usize::from(shape.size)][usize::from(is_alone)];
         let (from_last, from_below) = if is_alone {
             (0.0, 1.0 - 4915.0 / 32768.0)
@@ -48,18 +96,57 @@ impl Levels {
         };
         let mut below = [0.0; MOST_CHANNELS];
         for band in shape.bands.clone() {
-            for (levels, below) in self
+            for (ch, (levels, below)) in self
                 .0
                 .iter_mut()
                 .zip(&mut below)
                 .take(shape.channels.into())
+                .enumerate()
             {
-                let step = float(read_step(range, odds[band]));
                 let level = &mut levels[band];
-                *level = from_last * level.max(-9.0) + *below + step;
+                let predicted = from_last * level.max(-9.0) + *below;
+                let step = float(code(ch, band, predicted, odds[band]));
+                *level = predicted + step;
                 *below += from_below * step;
             }
         }
+    }
+
+    /// The nearest of the equally spaced subdivisions of the coarse level.
+    pub(super) fn write_fine(
+        &mut self,
+        range: &mut RangeEncoder,
+        shape: &Shape,
+        precision: &[Precision; BANDS],
+        target: &Self,
+    ) {
+        self.fine(shape, precision, |ch, band, level, bits| {
+            let count = 1 << bits;
+            let error = target.0[ch][band] - level;
+            let step = rounded((error + 0.5) * float(count) - 0.5).clamp(0, count - 1);
+            range.raw(step.cast_unsigned(), bits);
+            step
+        });
+    }
+
+    /// Fill the last bits in the same priority and channel order as the decoder.
+    pub(super) fn write_last(
+        &mut self,
+        range: &mut RangeEncoder,
+        shape: &Shape,
+        precision: &[Precision; BANDS],
+        target: &Self,
+    ) {
+        self.last(
+            shape,
+            precision,
+            range.len() - range.used(),
+            |ch, band, level| {
+                let high = target.0[ch][band] >= level;
+                range.raw(u32::from(high), 1);
+                high
+            },
+        );
     }
 
     /// Makes them more precise by the bits that each band has for that.
@@ -69,13 +156,24 @@ impl Levels {
         shape: &Shape,
         precision: &[Precision; BANDS],
     ) {
+        self.fine(shape, precision, |_, _, _, bits| {
+            range.raw(bits).cast_signed()
+        });
+    }
+
+    fn fine(
+        &mut self,
+        shape: &Shape,
+        precision: &[Precision; BANDS],
+        mut code: impl FnMut(usize, usize, f32, u32) -> i32,
+    ) {
         for band in shape.bands.clone() {
             let bits = precision[band].bits.cast_unsigned();
             if bits == 0 {
                 continue;
             }
-            for levels in &mut self.0[..shape.channels.into()] {
-                let steps = range.raw(bits).cast_signed();
+            for (ch, levels) in self.0[..shape.channels.into()].iter_mut().enumerate() {
+                let steps = code(ch, band, levels[band], bits);
                 levels[band] += (float(steps) + 0.5) / float(1 << bits) - 0.5;
             }
         }
@@ -88,7 +186,18 @@ impl Levels {
         shape: &Shape,
         precision: &[Precision; BANDS],
     ) {
-        let mut left = range.len() - range.used();
+        self.last(shape, precision, range.len() - range.used(), |_, _, _| {
+            range.raw(1) == 1
+        });
+    }
+
+    fn last(
+        &mut self,
+        shape: &Shape,
+        precision: &[Precision; BANDS],
+        mut left: i32,
+        mut high: impl FnMut(usize, usize, f32) -> bool,
+    ) {
         let needed = i32::from(shape.channels);
         for is_last in [false, true] {
             for band in shape.bands.clone() {
@@ -99,8 +208,12 @@ impl Levels {
                 if bits >= Precision::MOST || precision[band].is_last != is_last {
                     continue;
                 }
-                for levels in &mut self.0[..shape.channels.into()] {
-                    let step = if range.raw(1) == 1 { 0.5 } else { -0.5 };
+                for (ch, levels) in self.0[..shape.channels.into()].iter_mut().enumerate() {
+                    let step = if high(ch, band, levels[band]) {
+                        0.5
+                    } else {
+                        -0.5
+                    };
                     levels[band] += step / float(2 << bits);
                 }
                 left -= needed;
@@ -199,6 +312,59 @@ const FROM_BELOW: [f32; 4] = [
     1.0 - 6554.0 / 32768.0,
 ];
 
+/// Quantization steps are bounded by the measured levels and the eight
+/// refinement bits, well within the signed range.
+#[expect(clippy::cast_possible_truncation, reason = "rounded and bounded")]
+fn rounded(value: f32) -> i32 {
+    libm::floorf(value + 0.5) as i32
+}
+
+/// Write a signed Laplace variate using the decoder's intervals. The short
+/// fallbacks matter near the end of a very small packet.
+fn write_step(range: &mut RangeEncoder, [zero, decay]: [u8; 2], step: i32) -> i32 {
+    const ALL: u32 = 32768;
+
+    if !range.has(15) {
+        if range.has(2) {
+            let sent = step.clamp(-1, 1);
+            range.symbol(
+                match sent {
+                    -1 => 1,
+                    1 => 2,
+                    _ => 0,
+                },
+                &[2, 1, 0],
+                2,
+            );
+            return sent;
+        }
+        if range.has(1) {
+            range.bit(step < 0, 1);
+            return -i32::from(step < 0);
+        }
+        return -1;
+    }
+    let zero = u32::from(zero) * 128;
+    if step == 0 {
+        range.put(0, zero, ALL);
+        return 0;
+    }
+    let decay = u32::from(decay) * 64;
+    let mut start = zero;
+    let mut size = (ALL - 32 - zero) * (16384 - decay) / ALL + 1;
+    let mut number = 1;
+    while number < step.unsigned_abs() && start + 2 * size < ALL {
+        start += 2 * size;
+        size = 2 * (size - 1) * decay / ALL + 1;
+        number += 1;
+    }
+    if step > 0 {
+        start += size;
+    }
+    range.put(start, (start + size).min(ALL), ALL);
+    number.cast_signed() * step.signum()
+}
+
 /// A step, in whichever way there are bits left for.
 fn read_step(range: &mut RangeDecoder, [zero, decay]: [u8; 2]) -> i32 {
     if range.has(15) {
@@ -244,4 +410,29 @@ fn read_laplace(range: &mut RangeDecoder, zero: u32, decay: u32) -> i32 {
     }
     range.take(start, (start + size).min(ALL), ALL);
     if is_negative { -number } else { number }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_prediction_errors_saturate_at_the_last_interval() {
+        for odds in LEVEL_ODDS.iter().flatten().flatten() {
+            for step in -64..=64 {
+                let mut bytes = [0; 2];
+                let mut enc = RangeEncoder::new(&mut bytes);
+                let chosen = write_step(&mut enc, *odds, step);
+                let state = enc.finish().unwrap();
+                let mut dec = RangeDecoder::new(&bytes);
+                assert_eq!(read_step(&mut dec, *odds), chosen);
+                assert_eq!(dec.state(), state);
+                assert_eq!(chosen.signum(), step.signum());
+                assert!(chosen.abs() <= step.abs());
+                if step.abs() <= 8 {
+                    assert_eq!(chosen, step);
+                }
+            }
+        }
+    }
 }

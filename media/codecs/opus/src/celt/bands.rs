@@ -1,5 +1,9 @@
 //! The shape of each band (RFC 6716 section 4.3.4), and what stands in for one that has no bits.
 
+mod writer;
+
+pub(super) use writer::write;
+
 use core::f32::consts::{FRAC_1_SQRT_2, SQRT_2};
 use core::ops::{BitAnd, BitOr, BitOrAssign, Range, Shl, Shr, ShrAssign};
 
@@ -166,20 +170,8 @@ impl Shapes {
         let mut sources = Sources::new();
         let mut balance = allocation.balance;
         for band in shape.bands.clone() {
-            let used = range.used_eighths();
-            if band != shape.bands.start {
-                balance -= used;
-            }
-            let left = end - used - 1;
-            let mut bits = 0;
-            if band < allocation.coded {
-                // What bands did not use is for the next three.
-                let sharers = i32::try_from(allocation.coded - band).unwrap_or(3).min(3);
-                let bits_here = allocation.shapes[band] + balance / sharers;
-                bits = bits_here.min(left + 1).clamp(0, 16383);
-            }
-            balance += allocation.shapes[band] + used;
-
+            let (left, bits) =
+                allocation.budget(shape, band, end, range.used_eighths(), &mut balance);
             sources.advance(shape, band);
             let is_dual = allocation.is_dual && band < allocation.shared;
             if allocation.is_dual && band == allocation.shared {
@@ -548,7 +540,7 @@ impl Reader<'_, '_> {
     fn part(&mut self, values: &mut [f32], part: Part) -> u32 {
         let costs = Costs::new(self.band, part.doubled);
         // With more bits than a number of pulses can make use of, each half gets its own.
-        if part.doubled >= 0 && part.bits > costs.of_most() + 11 && values.len() > 2 {
+        if costs.split(part.doubled, part.bits, values.len()) {
             self.halves(values, part)
         } else {
             self.whole(values, part, costs)
@@ -632,11 +624,7 @@ impl Reader<'_, '_> {
 
     /// Reads a part that has one number of pulses.
     fn whole(&mut self, values: &mut [f32], part: Part, costs: Costs) -> u32 {
-        let mut choice = costs.nearest(part.bits);
-        while choice > 0 && costs.of(choice) > self.left {
-            choice -= 1;
-        }
-        self.left -= costs.of(choice);
+        let choice = costs.take(part.bits, &mut self.left);
         if choice > 0 {
             let pulses = pulses::pulses(choice);
             return pulses::read(
@@ -698,18 +686,7 @@ impl Reader<'_, '_> {
     /// Reads a share if there are bits for it, as precisely as is of use for this many `freedoms`, which are the
     /// numbers that the shapes are made of but for the share. `part` is one of those that share.
     fn share(&mut self, part: &Part, offset: i32, freedoms: usize, odds: Odds) -> Option<Share> {
-        /// 2 to the power of 14, and of each eighth more.
-        const POWERS: [i32; 8] = [16384, 17866, 19483, 21247, 23170, 25267, 27554, 30048];
-
-        let pulse = i32::from(LOG_WIDTHS[self.band]) + part.doubled * BIT;
-        let freedoms = i32::try_from(freedoms).unwrap_or(i32::MAX);
-        let fair = (part.bits + freedoms * (pulse / 2 - offset)) / freedoms;
-        let bits = fair.min(part.bits - pulse - 4 * BIT).min(8 * BIT);
-        if bits < BIT / 2 {
-            return None;
-        }
-        let power = POWERS[bits.bitand(7).cast_unsigned() as usize].shr(14 - bits / BIT);
-        let steps = (power + 1) / 2 * 2;
+        let steps = Share::steps(self.band, part.doubled, part.bits, offset, freedoms)?;
         let step = self.step(steps.cast_unsigned(), odds).cast_signed();
         Some(Share(step * Share::ALL / steps))
     }
@@ -755,6 +732,23 @@ impl Reader<'_, '_> {
 }
 
 impl Share {
+    /// Number of angular steps representable in the part's budget.
+    fn steps(band: usize, doubled: i32, budget: i32, offset: i32, freedoms: usize) -> Option<i32> {
+        /// 2 to the power of 14, and of each eighth more.
+        const POWERS: [i32; 8] = [16384, 17866, 19483, 21247, 23170, 25267, 27554, 30048];
+
+        let pulse = i32::from(LOG_WIDTHS[band]) + doubled * BIT;
+        let freedoms = i32::try_from(freedoms).unwrap_or(i32::MAX);
+        let fair = (budget + freedoms * (pulse / 2 - offset)) / freedoms;
+        let bits = fair.min(budget - pulse - 4 * BIT).min(8 * BIT);
+        if bits < BIT / 2 {
+            return None;
+        }
+        let power = POWERS[bits.bitand(7).cast_unsigned() as usize].shr(14 - bits / BIT);
+        let steps = (power + 1) / 2 * 2;
+        Some(steps)
+    }
+
     /// All for the first.
     const FIRST: Self = Self(0);
 

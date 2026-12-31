@@ -1,4 +1,8 @@
-//! Takes symbols out of a frame that share bits by how likely they are (RFC 6716 section 4.1).
+//! Symbols that share bits by how likely they are (RFC 6716 sections 4.1 and 5.1).
+
+mod encoder;
+
+pub(crate) use encoder::RangeEncoder;
 
 use core::ops::{BitAnd, BitOr, Shl, Shr};
 
@@ -74,15 +78,7 @@ impl<'a> RangeDecoder<'a> {
 
     /// How many eighths of a bit were used, rounded up.
     pub(crate) fn used_eighths(&self) -> i32 {
-        let mut length = bit_length(self.size);
-        let mut top = self.size.shr(length - 16);
-        for _ in 0..3 {
-            top = top.pow(2).shr(15_u32);
-            let is_more = top.shr(16_u32);
-            length = length * 2 + is_more.cast_signed();
-            top = top.shr(is_more);
-        }
-        self.used * 8 - length
+        eighths(self.used, self.size)
     }
 
     /// The state that an encoder is in at the same place, if both did the same.
@@ -195,6 +191,19 @@ impl<'a> RangeDecoder<'a> {
             self.used += 8;
         }
     }
+}
+
+/// Identical bit accounting drives both sides' band allocation (section 4.1.6).
+fn eighths(used: i32, size: u32) -> i32 {
+    let mut length = bit_length(size);
+    let mut top = size.shr(length - 16);
+    for _ in 0..3 {
+        top = top.pow(2).shr(15_u32);
+        let is_more = top.shr(16_u32);
+        length = length * 2 + is_more.cast_signed();
+        top = top.shr(is_more);
+    }
+    used * 8 - length
 }
 
 /// How many bits it takes to write the number.

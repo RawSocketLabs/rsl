@@ -1,7 +1,7 @@
 [package]
 name = "media-opus"
 version = "0.1.0"
-description = "Decodes Opus, the audio codec"
+description = "Encodes and decodes Opus audio"
 edition.workspace = true
 # The others are for what comes from the reference decoder, its changes and libopus; see LICENSE-RFC6716,
 # LICENSE-RFC8251 and LICENSE-LIBOPUS.

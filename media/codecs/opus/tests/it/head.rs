@@ -141,3 +141,17 @@ fn a_header_has_to_be_whole() {
     assert_eq!(Head::read(b"OpusTags"), Err(Error::NoStart));
     assert_eq!(Head::read(b"Ov"), Err(Error::NoStart));
 }
+
+#[test]
+fn the_version_one_header_keeps_the_channel_mapping_and_gain() {
+    for bytes in [
+        head(1, 1, 0, &[]),
+        head(1, 2, 0, &[]),
+        head(1, 3, 1, &[2, 1, 0, 2, 1]),
+        head(1, 4, 255, &[2, 1, 2, 1, 255, 0]),
+    ] {
+        assert_eq!(Head::read(&bytes).unwrap().write(), bytes);
+    }
+    let extended = head(2, 2, 0, &[1, 2, 3]);
+    assert_eq!(Head::read(&extended).unwrap().write(), head(1, 2, 0, &[]));
+}

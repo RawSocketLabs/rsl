@@ -123,6 +123,29 @@ impl Head {
         Ok(head)
     }
 
+    /// The version 1 identification packet for Ogg or Matroska (RFC 7845
+    /// section 5.1). This writes the fields understood by [`Self::read`].
+    /// To preserve extensions from a later version, keep the original bytes.
+    #[must_use]
+    pub fn write(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(21 + self.outputs.len());
+        bytes.extend(Self::MARKER);
+        bytes.extend([1, self.channels()]);
+        bytes.extend(self.skip.to_le_bytes());
+        bytes.extend(self.input_rate.to_le_bytes());
+        bytes.extend(self.gain.to_le_bytes());
+        bytes.push(match self.family {
+            Family::Stereo => 0,
+            Family::Surround => 1,
+            Family::Unknown(value) => value,
+        });
+        if self.family != Family::Stereo {
+            bytes.extend([self.streams, self.pairs]);
+            bytes.extend_from_slice(&self.outputs);
+        }
+        bytes
+    }
+
     /// How many channels are to be played: 1 to 255.
     #[must_use]
     pub fn channels(&self) -> u8 {
@@ -160,7 +183,7 @@ impl Head {
     ///
     /// # Errors
     ///
-    /// All that [`Packet::read`] has, for any of the streams, and [`Error::UnequalPackets`].
+    /// All that [`crate::Packet::read`] has, for any of the streams, and [`Error::UnequalPackets`].
     pub fn samples_of(&self, bytes: &[u8]) -> Result<u32, Error> {
         Packets::new(bytes, self.streams.into()).samples()
     }

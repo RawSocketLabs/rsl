@@ -6,6 +6,9 @@ use alloc::vec::Vec;
 use super::mdct::WINDOW;
 use super::{MOST_SAMPLES, OVERLAP};
 
+/// Feedback for de-emphasis and feedforward for pre-emphasis.
+pub(super) const KEPT: f32 = 0.850_006_1;
+
 /// The sound of one channel.
 #[derive(Clone, Debug)]
 pub(super) struct Lane {
@@ -125,8 +128,6 @@ impl Lane {
     /// Makes high sounds quieter again, which the encoder made louder, and adds the frame, scaled by `gain`, to `out`.
     /// Then there is room for the next.
     pub(super) fn finish(&mut self, out: &mut [f32], gain: f32) {
-        const KEPT: f32 = 0.850_006_1;
-
         /// Far below anything to hear. Less than this is made 0, as numbers that are much closer to it can take far
         /// longer to compute with.
         const LEAST: f32 = 1e-20;
