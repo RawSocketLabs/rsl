@@ -11,6 +11,31 @@ fn header(width: u8, arrays: u8) -> Vec<u8> {
 }
 
 #[test]
+fn the_profile_preserves_unknown_flags_and_needs_no_arrays() {
+    let mut record = header(4, 1);
+    record[1..13].copy_from_slice(&[0xa5, 0x80, 2, 0, 1, 0xb0, 0, 0x12, 3, 0, 0x85, 153]);
+    let general = Setup::profile(&record).unwrap();
+    assert_eq!((general.space, general.profile, general.level), (2, 5, 153));
+    assert!(general.high_tier);
+    assert_eq!(general.compatibility, 0x8002_0001);
+    assert_eq!(general.constraints, [0xb0, 0, 0x12, 3, 0, 0x85]);
+    for profile in 0..=255 {
+        assert_eq!(
+            general.compatible_with(profile),
+            matches!(profile, 0 | 14 | 31)
+        );
+    }
+    for end in 0..23 {
+        assert_eq!(Setup::profile(&record[..end]), Err(Error::Short));
+    }
+    assert_eq!(Setup::new(&record), Err(Error::Short));
+    record.extend([0xa1, 0, 0]);
+    assert_eq!(Setup::new(&record).unwrap().profile, general);
+    record[0] = 2;
+    assert_eq!(Setup::profile(&record), Err(Error::Version(2)));
+}
+
+#[test]
 fn packet_and_array_sizes_are_independent() {
     for width in [SizeLen::One, SizeLen::Two, SizeLen::Three, SizeLen::Four] {
         let mut record = header(width as u8, 3);

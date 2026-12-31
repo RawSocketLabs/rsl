@@ -2,13 +2,16 @@
 
 use alloc::vec::Vec;
 
-use crate::{Error, Kind, SizeLen, Unit, Units};
+use crate::{Error, Kind, ProfileTierLevel, SizeLen, Unit, Units};
 
 /// A version 1 `HEVCDecoderConfigurationRecord`, the body of `hvcC` in MP4 or
 /// `CodecPrivate` for HEVC in Matroska.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Setup<'a> {
+    /// The general profile, tier and level declared by the track.
+    pub profile: ProfileTierLevel,
+
     /// How many bytes give the length of each unit in a packet.
     pub size_len: SizeLen,
 
@@ -41,6 +44,26 @@ pub struct Array<'a> {
 }
 
 impl<'a> Setup<'a> {
+    /// Read just the general profile, tier and level for inspection or a
+    /// codec string. Only the 23-byte fixed header is needed, even if the
+    /// record lists arrays. Use [`Self::new`] to check those as well.
+    ///
+    /// # Errors
+    ///
+    /// If the version is unknown or the fixed header is truncated.
+    pub fn profile(bytes: &[u8]) -> Result<ProfileTierLevel, Error> {
+        let (header, _) = Self::prefix(bytes)?;
+        ProfileTierLevel::read(&header[1..])
+    }
+
+    fn prefix(bytes: &[u8]) -> Result<(&[u8; 23], &[u8]), Error> {
+        let &version = bytes.first().ok_or(Error::Short)?;
+        if version != 1 {
+            return Err(Error::Version(version));
+        }
+        bytes.split_first_chunk().ok_or(Error::Short)
+    }
+
     /// Reads one configuration. Checks the framing and header of every unit
     /// against its array. Parameter sets can refer to one another in any order,
     /// so this does not interpret their payloads.
@@ -50,11 +73,8 @@ impl<'a> Setup<'a> {
     /// If the version is unknown, a field or unit is cut short, or a unit has
     /// a bad header or does not belong in its array.
     pub fn new(bytes: &'a [u8]) -> Result<Self, Error> {
-        let &version = bytes.first().ok_or(Error::Short)?;
-        if version != 1 {
-            return Err(Error::Version(version));
-        }
-        let (header, mut rest) = bytes.split_first_chunk::<23>().ok_or(Error::Short)?;
+        let (header, mut rest) = Self::prefix(bytes)?;
+        let profile = ProfileTierLevel::read(&header[1..])?;
         let widths = [SizeLen::One, SizeLen::Two, SizeLen::Three, SizeLen::Four];
         let size_len = widths[usize::from(header[21] & 3)];
         let mut arrays = Vec::with_capacity(usize::from(header[22]));
@@ -83,6 +103,7 @@ impl<'a> Setup<'a> {
             });
         }
         Ok(Self {
+            profile,
             size_len,
             arrays,
             extra: rest,

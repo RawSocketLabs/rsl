@@ -42,11 +42,13 @@
 extern crate alloc;
 
 mod error;
+mod profile;
 mod setup;
 mod unit;
 mod units;
 
 pub use error::Error;
+pub use profile::ProfileTierLevel;
 pub use setup::{Array, Setup};
 pub use unit::{Kind, Unit};
 pub use units::{SizeLen, Units};
