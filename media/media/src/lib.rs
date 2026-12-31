@@ -160,9 +160,9 @@
 //! # Limits
 //!
 //! - What comes through a pipe is stored in full before it is read: see [`spool`].
-//! - MP4, Matroska and `WebM` files can become one another, except that a Matroska file can't become a `WebM`
-//!   one yet. A `QuickTime` file can become a Matroska one. Nothing else can become a `QuickTime` file. Only a new
-//!   MP4 file can have fragments.
+//! - Remuxing between MP4, Matroska and `WebM` is supported except from Matroska to `WebM`.
+//!   To encode a Matroska video as `WebM`, use [`Source::av1`]. A `QuickTime` file can become
+//!   Matroska. Only `QuickTime` input can produce `QuickTime` output. Only MP4 output can have fragments.
 //! - FLAC, Opus and integer PCM can become WAV, FLAC or Ogg Opus. Opus output accepts mono and
 //!   left/right stereo from 8 to 384 kHz, resampling to 48 kHz when needed.
 //!   There is no AAC or floating-point PCM conversion yet.

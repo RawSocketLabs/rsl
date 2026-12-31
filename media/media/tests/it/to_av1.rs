@@ -264,6 +264,11 @@ fn matroska_and_webm_keep_the_color_range_and_chroma_siting() {
     }
 }
 
+fn sequence_transfer(setup: &[u8]) -> u8 {
+    let header = Setup::new(setup).unwrap();
+    header.units.colors().unwrap().unwrap().numbers.unwrap()[1]
+}
+
 #[test]
 fn unspecified_chroma_position_requires_a_transfer_function_in_the_file() {
     let source = media::open(Clip::path("av1.webm")).unwrap();
@@ -288,10 +293,12 @@ fn unspecified_chroma_position_requires_a_transfer_function_in_the_file() {
             Stored::Mp4(movie) => {
                 let entry = &movie.tracks[0].entries[0];
                 assert_eq!(&entry.get(Code(*b"colr")).unwrap()[6..8], &[0, 1]);
+                assert_eq!(sequence_transfer(entry.get(Code::AV1C).unwrap()), 1);
             }
             Stored::Matroska(movie) => {
                 let video = movie.tracks[0].video.as_ref().unwrap();
                 assert_eq!(video.color.as_ref().unwrap().transfer, 1);
+                assert_eq!(sequence_transfer(&movie.tracks[0].setup().unwrap()), 1);
             }
             _ => panic!(),
         }
@@ -317,5 +324,6 @@ fn known_transfer_or_chroma_position_needs_no_assumption() {
         };
         let entry = &movie.tracks[0].entries[0];
         assert_eq!(entry.get(Code(*b"colr")).unwrap()[7], transfer);
+        assert_eq!(sequence_transfer(entry.get(Code::AV1C).unwrap()), transfer);
     }
 }
