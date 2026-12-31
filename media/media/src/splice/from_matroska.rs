@@ -131,7 +131,18 @@ impl<'a> FromMatroska<'a> {
             checked.map_err(|reason| ErrorKind::refused(Some(index), reason))?;
         }
 
-        let mut laid_out = self.lay_out(&indices, file)?;
+        let mut found = self.find(&indices, file, |_| Ok(()))?;
+
+        // A seek can replay earlier sets. A copied file must include
+        // the packets that carried them, even before the visible edit.
+        if range.is_some() {
+            for strip in &mut found.strips {
+                for frame in &mut strip.frames {
+                    frame.key &= !frame.hevc.needs_earlier;
+                }
+            }
+        }
+        let mut laid_out = found.lay_out()?;
         let LaidOut {
             timelines,
             strips,
@@ -139,15 +150,6 @@ impl<'a> FromMatroska<'a> {
             ..
         } = &mut laid_out;
 
-        // A seek can replay earlier sets. A copied file must include
-        // the packets that carried them, even before the visible edit.
-        if range.is_some() {
-            for (timeline, strip) in timelines.iter_mut().zip(strips.iter()) {
-                for (made, frame) in timeline.made.iter_mut().zip(&strip.frames) {
-                    made.key &= !frame.hevc.needs_earlier;
-                }
-            }
-        }
         let mut caveats = Vec::new();
         let mut tracks = vec![None; timelines.len()];
         let has_frames = |&index: &u32| !timelines[index as usize].made.is_empty();
@@ -220,24 +222,7 @@ impl<'a> FromMatroska<'a> {
         file: Input<'_>,
         visit: impl FnMut(&Block) -> Result<(), ErrorKind>,
     ) -> Result<LaidOut<'a>, ErrorKind> {
-        let mut found = self.find(wanted, file, visit)?;
-        let times = found.strips.iter().filter_map(Strip::earliest);
-        let zero = times.min().ok_or(ErrorKind::NoFrames)?;
-        let mut timelines = Vec::with_capacity(found.strips.len());
-        for strip in &mut found.strips {
-            let timeline = strip.timeline(zero);
-            timelines.push(if strip.is_wanted {
-                timeline.map_err(|kind| kind.of_track(strip.track.index))?
-            } else {
-                timeline.unwrap_or_else(|_| Timeline::empty())
-            });
-        }
-        Ok(LaidOut {
-            strips: found.strips,
-            timelines,
-            notes: found.notes,
-            trailing: found.trailing,
-        })
+        self.find(wanted, file, visit)?.lay_out()
     }
 
     fn kind(&self, index: u32) -> Kind {
@@ -293,7 +278,28 @@ impl<'a> FromMatroska<'a> {
     }
 }
 
-impl Found<'_> {
+impl<'a> Found<'a> {
+    /// Turn collected frames into track timelines, consuming the frame lists.
+    fn lay_out(mut self) -> Result<LaidOut<'a>, ErrorKind> {
+        let times = self.strips.iter().filter_map(Strip::earliest);
+        let zero = times.min().ok_or(ErrorKind::NoFrames)?;
+        let mut timelines = Vec::with_capacity(self.strips.len());
+        for strip in &mut self.strips {
+            let timeline = strip.timeline(zero);
+            timelines.push(if strip.is_wanted {
+                timeline.map_err(|kind| kind.of_track(strip.track.index))?
+            } else {
+                timeline.unwrap_or_else(|_| Timeline::empty())
+            });
+        }
+        Ok(LaidOut {
+            strips: self.strips,
+            timelines,
+            notes: self.notes,
+            trailing: self.trailing,
+        })
+    }
+
     /// Notes what the new file does not say of all of it.
     fn info(&mut self, info: &Info) {
         /// When the file was made.

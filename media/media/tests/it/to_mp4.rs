@@ -930,6 +930,47 @@ fn cuts_in_both_containers_start_at_the_first_displayable_picture() {
 }
 
 #[test]
+fn copying_from_an_idr_still_needs_earlier_in_band_sets() {
+    let pps = [0x44, 1, 0xc1, 0x71, 0xa1, 0x12];
+    for width in 1..=4 {
+        let setup = hevc(width, &[(0xA0, true), (0xA1, true), (0xA2, true)]);
+        let duration = element(&[0x23, 0xE3, 0x83], &100_000_000_u32.to_be_bytes());
+        let entry = video_as(HEVC, &setup, &[], &[duration]);
+        let frame = |time, with_set: bool| {
+            let mut body = Vec::new();
+            if with_set {
+                body.extend(sized(width.into(), &pps));
+            }
+            body.extend(sized(width.into(), &[0x26, 1, 0x80]));
+            Put {
+                key: true,
+                body,
+                ..Put::new(1, time, 0)
+            }
+        };
+        for (again, count) in [(false, 2), (true, 1)] {
+            let clip = film(
+                std::slice::from_ref(&entry),
+                &[frame(0, true), frame(100, again)],
+            );
+            for name in ["new.mp4", "new.mkv"] {
+                let cut = Made::try_to(name, &clip, |source| source.range(millis(100)..)).unwrap();
+                assert!(
+                    cut.bytes.windows(pps.len()).any(|part| part == pps),
+                    "{name}"
+                );
+                let back = if name == "new.mp4" {
+                    cut
+                } else {
+                    convert(&Clip(cut.bytes))
+                };
+                assert_eq!(back.frames(0).len(), count, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_cut_before_a_broken_link_omits_its_earlier_dated_leading_picture() {
     let setup = hevc(4, &[(0xA0, true), (0xA1, true), (0xA2, true)]);
     let duration = element(&[0x23, 0xE3, 0x83], &100_000_000_u32.to_be_bytes());
