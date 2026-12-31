@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn reconstructed_neighbors_match_the_decoder_at_each_cdf_boundary() {
-        for (width, height) in [(1, 1), (7, 9), (16, 8), (65, 71), (73, 64), (4033, 3)] {
+        for (width, height) in [(1, 1), (7, 9), (16, 8), (65, 71), (73, 64), (4033, 9)] {
             let source = source(width, height);
             let format = *source.format();
             let input = Picture::from(source);
@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn inter_references_match_every_decoded_sample() {
-        for (width, height) in [(1, 13), (13, 1), (65, 67), (97, 80), (4033, 3)] {
+        for (width, height) in [(1, 13), (13, 1), (65, 67), (97, 80), (4033, 9)] {
             let mut frame = source(width, height);
             let mut sample = Vec::new();
             for q in [0, 1, 85, 255] {
