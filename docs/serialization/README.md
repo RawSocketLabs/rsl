@@ -102,6 +102,26 @@ that incorrectly accepts zero.
 **Open.** A borrowed writer cannot move a non-`Copy` value out of a reference.
 Consider `From<&T>` for that case.
 
+### Reporting a failed conversion
+
+**Exploration.** For `{"users":[{"id":0}]}`, the JSON integer is valid.
+Conversion to `UserId` fails at `users[0].id` (zero-based byte 16). A generated
+conversion can report the inclusive minimum of 1. A handwritten one might
+return `IdError::Zero`. By contrast, a quoted `"zero"` where a number is
+required fails before conversion. An unfinished value can still need input.
+
+[bnb](../../codecs/bitsandbytes/bnb/src/bitstream/error.rs) keeps a bit offset
+and innermost field. Its boxed conversion detail holds a message and optional
+tag. [XML](../../codecs/xml/src/decode.rs) can add a byte offset and element
+path to its matchable decoder error. Keep those native locations independent.
+
+**Open.** For new codecs, separate the failure category and location from how
+callers recover a custom cause. A boxed source permits downcasting owned
+`Error + 'static` causes with allocation on failure. A generated enum allows
+direct matching but must represent each distinct nested cause. A tag and
+message alone lose the original error value. Decide what preservation means
+before choosing a public error type or an allocation-free strategy.
+
 ### Inspecting shared and recursive types
 
 Use borrowed handles by default. `batch.field("source")?.ty()` follows the reference
