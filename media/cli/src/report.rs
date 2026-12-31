@@ -6,10 +6,12 @@ use std::borrow::Cow;
 use std::fmt::Write;
 use std::path::Path;
 
+use media::media_mpegts::ProgramMap;
 use media::media_picture::Turn;
 use media::media_types::{Clock, Packing, Span};
 use media::{
-    Coverage, Fault, Format, FrameRate, Length, Moment, Note, Plain, Setup, Source, Still, Track,
+    Coverage, Fault, Format, FrameRate, Length, Moment, Note, Plain, Setup, Source, Still, Stored,
+    Track,
 };
 use serde::Serialize;
 
@@ -23,6 +25,10 @@ pub(crate) struct Report<'a> {
 
     /// `None` for containers that have no fragments.
     fragmented: Option<bool>,
+
+    /// Present only for an MPEG transport stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transport: Option<TransportReport>,
 
     size: u64,
     length: Option<Lasting>,
@@ -42,11 +48,12 @@ impl<'a> Report<'a> {
                 Format::Mp4 { fragmented } | Format::QuickTime { fragmented } => Some(fragmented),
                 _ => None,
             },
+            transport: TransportReport::new(source.stored()),
             size: source.size(),
             length: source.length().map(Lasting::new),
             tracks: source.tracks().iter().map(TrackReport::new).collect(),
             images: source.images().iter().map(ImageReport::new).collect(),
-            coverage: Reach::new(source.coverage()),
+            coverage: Reach::new(source),
             notes: source.notes().iter().map(Remark::new).collect(),
         }
     }
@@ -65,6 +72,91 @@ impl<'a> Report<'a> {
             }
         }
         Ok(safe)
+    }
+}
+
+/// The first program directory in an MPEG transport stream.
+#[derive(Serialize)]
+struct TransportReport {
+    /// Identity and version of the current program association table.
+    transport_stream_id: u16,
+
+    version: u8,
+
+    /// Network information is outside the program list.
+    network_pid: Option<u16>,
+
+    /// Program association table order, including programs whose maps are missing.
+    programs: Vec<Program>,
+}
+
+/// A program announced in the directory.
+#[derive(Serialize)]
+struct Program {
+    /// Program number, independent of track indices.
+    number: u16,
+
+    /// Packet identifier of the program map.
+    map_pid: u16,
+
+    /// Map version, or absent if the map was never received.
+    version: Option<u8>,
+
+    /// None for a program with no clock or no map.
+    pcr_pid: Option<u16>,
+
+    /// A present map can list zero streams.
+    streams: Option<Vec<Element>>,
+}
+
+/// One entry of a program map. A shared PID refers to the same track in each program.
+#[derive(Serialize)]
+struct Element {
+    /// Packet identifier of the elementary stream.
+    pid: u16,
+
+    /// Stored eight-bit stream type, including private values.
+    stream_type: u8,
+
+    /// Index in the top-level list of tracks.
+    track: u32,
+}
+
+impl TransportReport {
+    fn new(stored: &Stored) -> Option<Self> {
+        let Stored::MpegTs(ts) = stored else {
+            return None;
+        };
+        let directory = ts.associations().first()?;
+        let programs = ts
+            .entries()
+            .map(|entry| {
+                let map = ts.map(entry.number);
+                Program {
+                    number: entry.number,
+                    map_pid: entry.pid,
+                    version: map.map(ProgramMap::version),
+                    pcr_pid: map.and_then(ProgramMap::pcr_pid),
+                    streams: map.map(|map| {
+                        map.streams()
+                            .map(|stream| Element {
+                                pid: stream.pid,
+                                stream_type: stream.stream_type,
+                                track: ts
+                                    .track_index(stream.pid)
+                                    .expect("one track per elementary PID"),
+                            })
+                            .collect()
+                    }),
+                }
+            })
+            .collect();
+        Some(Self {
+            transport_stream_id: directory.transport_stream_id(),
+            version: directory.version(),
+            network_pid: ts.network_pid(),
+            programs,
+        })
     }
 }
 
@@ -251,6 +343,11 @@ impl ImageReport {
 enum Reach {
     Whole,
 
+    /// Offset after the last transport packet inspected.
+    Prefix {
+        at: u64,
+    },
+
     UpToFrames {
         at: u64,
     },
@@ -265,9 +362,10 @@ enum Reach {
 }
 
 impl Reach {
-    fn new(coverage: &Coverage) -> Self {
-        match coverage {
+    fn new(source: &Source) -> Self {
+        match source.coverage() {
             Coverage::Whole => Self::Whole,
+            Coverage::UpTo { at } if source.format() == Format::MpegTs => Self::Prefix { at: *at },
             Coverage::UpTo { at } => Self::UpToFrames { at: *at },
             Coverage::Stopped(fault) => Self::Stopped {
                 fault: Damage::new(fault),
@@ -290,7 +388,9 @@ impl Damage {
             at: match fault {
                 Fault::Mp4(error) => Some(error.at),
                 Fault::Matroska(error) => Some(error.at),
-                Fault::Flac { at, .. } | Fault::Ogg { at, .. } => Some(*at),
+                Fault::Flac { at, .. } | Fault::MpegTs { at, .. } | Fault::Ogg { at, .. } => {
+                    Some(*at)
+                }
                 Fault::Wav(error) => Some(error.at),
                 _ => None,
             },

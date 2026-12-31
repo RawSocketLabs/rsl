@@ -1593,6 +1593,70 @@ fn why_a_track_can_not_be_copied() {
     assert_eq!(refused, (String::new(), error.into(), Some(1)));
 }
 
+/// First PAT and PMT of `talk.mp4` copied to a transport stream by `FFmpeg`.
+fn transport_headers() -> Vec<u8> {
+    let mut bytes = vec![0xff; 376];
+    let pat = [
+        0x47, 0x40, 0, 0x10, 0, 0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0, 0x2a, 0xb1, 4, 0xb2,
+    ];
+    let pmt = [
+        0x47, 0x50, 0, 0x10, 0, 2, 0xb0, 29, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0, 0x1b, 0xe1, 0,
+        0xf0, 0, 0x0f, 0xe1, 1, 0xf0, 6, 10, 4, b'e', b'n', b'g', 0, 0x8d, 0x82, 0x9a, 7,
+    ];
+    bytes[..pat.len()].copy_from_slice(&pat);
+    bytes[188..188 + pmt.len()].copy_from_slice(&pmt);
+    bytes
+}
+
+#[test]
+fn transport_programs_refer_to_the_same_tracks_in_text_and_json() {
+    let folder = folder(&[]);
+    let mut bytes = transport_headers();
+    bytes.extend([0x47; 188]);
+    fs::write(folder.path().join("news.ts"), &bytes).unwrap();
+    let (text, error, code) = run_in(&folder, &["inspect", "news.ts"]);
+    assert_eq!((error, code), (String::new(), Some(0)));
+    assert!(
+        text.contains("program 1  map PID 4096, PCR PID 256, track 0 PID 256, track 1 PID 257")
+    );
+    let (out, error, code) = pipe(&folder, &["inspect", "-", "--json"], &bytes);
+    assert_eq!((error, code), (String::new(), Some(0)));
+    let file: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(file["format"], "MPEG-TS");
+    assert_eq!(file["coverage"], json!({"read": "prefix", "at": 376}));
+    assert_eq!(
+        file["transport"],
+        json!({
+            "transport_stream_id": 1, "version": 0, "network_pid": null,
+            "programs": [{
+                "number": 1, "map_pid": 4096, "version": 0, "pcr_pid": 256,
+                "streams": [
+                    {"pid": 256, "stream_type": 27, "track": 0},
+                    {"pid": 257, "stream_type": 15, "track": 1},
+                ],
+            }],
+        })
+    );
+    assert_eq!(file["tracks"][0]["setups"][0]["codec"], "H.264");
+    assert_eq!(file["tracks"][1]["language"], "eng");
+    assert_eq!(file["length"], Value::Null);
+    assert!(report("talk.mp4").get("transport").is_none());
+}
+
+#[test]
+fn damaged_transport_packets_have_byte_offsets() {
+    let folder = folder(&[]);
+    let mut bytes = transport_headers();
+    let mut bad = [0; 188];
+    bad[0] = 0x47;
+    bytes.splice(188..188, bad);
+    let (out, error, code) = pipe(&folder, &["inspect", "--json", "-"], &bytes);
+    assert_eq!((error, code), (String::new(), Some(0)));
+    let file: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(file["coverage"]["read"], "whole");
+    assert_eq!(file["notes"][0]["at"], 188);
+}
+
 #[test]
 fn a_matroska_file_as_json() {
     let report = report("talk.mkv");

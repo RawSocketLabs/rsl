@@ -1,6 +1,6 @@
 # rmedia
 
-Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, Ogg, FLAC,
+Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC,
 WAV, JPEG and PNG files, makes new files from parts of them without coding anything anew, turns FLAC, Opus and WAV into
 WAV, FLAC and Ogg Opus, encodes video as H.264 or AV1, packages HLS and makes thumbnails of video and images.
 
@@ -44,6 +44,23 @@ photo.jpg  JPEG  4.7 kB
 ```
 
 An image is read whole, but not decoded. So nothing is said here if it is damaged: only `rmedia thumbnail` finds that out.
+
+## Find a program in a transport stream
+
+```sh
+rmedia inspect news.ts
+rmedia inspect news.ts --json | jq '.transport.programs[] | select(.number == 1)'
+```
+
+A broadcast can carry several programs. Each line such as
+`program 1  map PID 4096, PCR PID 256, track 0 PID 256, track 1 PID 257` gives the program's
+map, clock and streams. The packet identifiers (PIDs) come from the file. Track numbers start
+at zero in program order. When two programs share a PID they share the track number too.
+
+Inspection follows 188-byte packets from byte zero through the first complete set of program maps.
+It searches at most 16 MiB. It can show a partial list when a map is missing. It leaves durations,
+rates and picture sizes unknown, and it won't notice a change or a damaged packet after that prefix.
+Use a file or a finite pipe. As with other formats, a pipe is stored in full before inspection.
 
 ## Cut out a part
 
@@ -847,14 +864,19 @@ and words where a field holds one of a few.
 | Of the file | |
 |---|---|
 | `path` | As given, with U+FFFD for what is not Unicode. `null` for what comes through a pipe. |
-| `format` | `MP4`, `QuickTime`, `Matroska`, `WebM`, `Ogg`, `FLAC`, `WAV`, `JPEG` or `PNG`, by its contents. |
+| `format` | `MP4`, `QuickTime`, `Matroska`, `WebM`, `MPEG-TS`, `Ogg`, `FLAC`, `WAV`, `JPEG` or `PNG`, by its contents. |
 | `fragmented` | Whether its samples may come in fragments. `null` for all but MP4 and QuickTime. |
 | `size` | In bytes. |
 | `length` | How long it plays. |
 | `tracks` | In the order of the file. Empty for an image. |
 | `images` | A list with the image of a JPEG or PNG file, and empty for any other. |
-| `coverage` | How far it was read, which says nothing of whether an image is damaged. `read` is `whole`, `up_to_frames` (Matroska, WebM, Ogg and FLAC, `at` where the first of them start, or in Ogg soon after) or `stopped` (`at` a fault, with the `reason`). |
+| `coverage` | How far it was read, which says nothing of whether an image is damaged. `read` is `whole`, `up_to_frames` (Matroska, WebM, Ogg and FLAC, `at` where the first of them start, or in Ogg soon after), `prefix` (MPEG-TS, `at` just after the last packet inspected) or `stopped` (`at` a fault, with the `reason`). |
 | `notes` | What else there is to know, below. |
+
+MPEG-TS adds `transport` with `transport_stream_id`, directory `version`, optional `network_pid`
+and `programs` in directory order. Each program has a `number`, `map_pid`, map `version`, optional
+`pcr_pid` and `streams`. For a missing map the last three fields are `null`. An empty map has
+`streams: []`. Each stream gives its `pid`, numeric `stream_type` and index `track` in `tracks`.
 
 | Of a track | |
 |---|---|
@@ -906,6 +928,7 @@ what the file only says from what was worked out from its frames.
 
 | | |
 |---|---|
+| `ffprobe -show_programs -of json news.ts` | `rmedia inspect news.ts --json` |
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.mp4 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 2:00` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -t 30 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 1:30` |
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.webm -map 0 -c copy clip.webm` | `rmedia cut talk.webm clip.webm --from 1:00 --to 2:00` |
