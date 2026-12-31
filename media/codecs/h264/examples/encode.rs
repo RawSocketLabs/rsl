@@ -1,7 +1,7 @@
 //! Encodes planar 8-bit YUV 4:2:0 from stdin as H.264 with Annex B start codes on stdout.
 //!
 //! ```console
-//! $ cargo run --release -p media-h264 --example encode -- 320 180 30000 1001 26 < clip.yuv > clip.h264
+//! $ cargo run --release -p media-h264 --example encode -- 320 180 30000 1001 26 60 < clip.yuv > clip.h264
 //! ```
 
 use std::env;
@@ -13,14 +13,18 @@ use media_picture::{Edges, Format, Frame, Layout, Picture};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
-    let [width, height, n, d, qp] = args.as_slice() else {
+    let (args, interval) = match args.as_slice() {
+        [rest @ .., value] if rest.len() == 5 => (rest, value.parse()?),
+        args => (args, 1),
+    };
+    let [width, height, n, d, qp] = args else {
         return Err(
-            "give width, height, frames per second as numerator and denominator, and quantizer"
-                .into(),
+            "give width height rate-numerator rate-denominator quantizer [key-interval]".into(),
         );
     };
     let format = Format::new(width.parse()?, height.parse()?, Layout::Yuv420, 8);
-    let mut encoder = Encoder::new(format, (n.parse()?, d.parse()?), qp.parse()?)?;
+    let mut encoder =
+        Encoder::new(format, (n.parse()?, d.parse()?), qp.parse()?)?.key_interval(interval);
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = BufWriter::new(io::stdout().lock());
     let mut sample = Vec::new();

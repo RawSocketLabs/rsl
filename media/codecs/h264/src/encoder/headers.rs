@@ -234,7 +234,7 @@ impl Output {
         self.flag(true); // fixed_frame_rate_flag
         self.put(0, 3); // neither HRD, no pic_struct
         self.flag(true); // bitstream_restriction_flag
-        self.flag(false); // no motion outside the picture
+        self.flag(true); // edge extension for fractional motion
         self.ue(0); // no additional picture or macroblock size limits
         self.ue(0);
         self.ue(10); // horizontal and vertical motion limits
@@ -252,14 +252,20 @@ impl Output {
     }
 
     /// Section 7.3.3. Change the ID of consecutive IDR pictures.
-    pub(super) fn slice(&mut self, id: bool, qp: u8) {
+    pub(super) fn slice(&mut self, id: bool, number: u32, qp: u8) {
         self.ue(0); // first macroblock
-        self.ue(7); // only I slices
+        self.ue(if number == 0 { 7 } else { 5 }); // all I or all P
         self.ue(0); // pic_parameter_set_id
-        self.put(0, 4); // frame_num
-        self.ue(u32::from(id));
-        self.flag(false); // keep earlier output
-        self.flag(false); // no long-term reference
+        self.put(number % 16, 4); // frame_num
+        if number == 0 {
+            self.ue(u32::from(id));
+            self.flag(false); // keep earlier output
+            self.flag(false); // no long-term reference
+        } else {
+            self.flag(false); // use the default reference count
+            self.flag(false); // no list modification
+            self.flag(false); // sliding-window marking
+        }
         self.se(i32::from(qp) - 26);
         self.ue(1); // deblocking off
     }

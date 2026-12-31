@@ -2,7 +2,8 @@
 //!
 //! An [`Encoder`] takes progressive 8-bit YUV 4:2:0 pictures and writes one length-prefixed
 //! Constrained Baseline sample per picture. [`Encoder::setup`] gives the track's parameter
-//! sets before the first sample. The encoder has no I/O and needs no external codec.
+//! sets before the first sample. [`Encoder::key_interval`] enables prediction from the
+//! previous picture. The encoder has no I/O and needs no external codec.
 //!
 //! A [`Decoder`] makes pictures of the units of a stream, in all layouts and with 8 to 14 bits. Streams can be interlaced:
 //! fields, and frames in which each pair of macroblocks can be two fields.

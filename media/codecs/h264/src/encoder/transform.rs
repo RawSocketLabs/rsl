@@ -17,9 +17,9 @@ pub(super) struct Frequencies {
     pub(super) color: [[Block; 4]; 2],
 }
 
-/// Coefficients in scan order. The DC level of each block is coded separately.
+/// Levels in scan order. Luma DC is separate for Intra16x16 only.
 pub(super) struct Levels {
-    pub(super) luma_dc: Block,
+    pub(super) luma_dc: Option<Block>,
     pub(super) color_dc: [[i32; 4]; 2],
     pub(super) luma: [Block; 16],
     pub(super) color: [[Block; 4]; 2],
@@ -82,12 +82,21 @@ impl Frequencies {
 
     /// The transform on DC levels is its own inverse up to factors of
     /// 16 and 4. Account for the extra halvings in 8.5.10 and 8.5.11.
-    pub(super) fn levels(&self, steps: Steps<'_>, minimum: i32) -> Levels {
-        let y = hadamard_four(self.luma.map(|block| block[0]));
+    pub(super) fn levels(&self, steps: Steps<'_>, minimum: i32, intra: bool) -> Levels {
         let dc = steps.luma.level(1, 0);
-        let luma_dc = Scan::FRAME
-            .four
-            .map(|at| Self::quantize(y[usize::from(at)], dc));
+        let luma_dc = intra.then(|| {
+            let y = hadamard_four(self.luma.map(|block| block[0]));
+            Scan::FRAME
+                .four
+                .map(|at| Self::quantize(y[usize::from(at)], dc))
+        });
+        let luma = self.luma.map(|block| {
+            let mut coded = Self::ac(block, steps.luma, minimum);
+            if !intra {
+                coded[0] = Self::quantize(4 * block[0], dc);
+            }
+            coded
+        });
         let dc = steps.color.level(1, 0);
         let color_dc = self.color.map(|plane| {
             let c = hadamard_two(plane.map(|block| block[0]));
@@ -96,7 +105,7 @@ impl Frequencies {
         Levels {
             luma_dc,
             color_dc,
-            luma: self.luma.map(|block| Self::ac(block, steps.luma, minimum)),
+            luma,
             color: self
                 .color
                 .map(|plane| plane.map(|block| Self::ac(block, steps.color, minimum))),
@@ -112,11 +121,16 @@ impl Levels {
         place: Place,
         steps: Steps<'_>,
     ) -> Option<()> {
-        let mut y = [0; 16];
-        for (level, at) in self.luma_dc.iter().zip(Scan::FRAME.four) {
-            y[usize::from(at)] = *level;
-        }
-        let dc = steps.luma.luma_dc(y);
+        let dc = if let Some(whole) = self.luma_dc {
+            let mut y = [0; 16];
+            for (level, at) in whole.into_iter().zip(Scan::FRAME.four) {
+                y[usize::from(at)] = level;
+            }
+            steps.luma.luma_dc(y)
+        } else {
+            self.luma.map(|block| steps.luma.level(block[0], 0))
+        };
+
         // A retry needs the original prediction. Replace the levels
         // with residuals, then add them only when all three planes fit.
         Self::restore(steps.luma, &mut self.luma, dc)?;

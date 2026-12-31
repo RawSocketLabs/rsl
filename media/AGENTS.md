@@ -90,7 +90,9 @@ and images.
   Where the header itself is lost, all pictures before it are doubtful to those after it.
   FFmpeg differs from the standard in some places, which `h264pictures.py` names and steers clear of.
   `Encoder` writes Constrained Baseline pictures. `encoder/prediction.rs` chooses among 16×16 luma
-  and 8×8 chroma predictions. The forward transform in `encoder/transform.rs` uses the decoder's
+  and 8×8 chroma predictions. With a key interval above one, `encoder/motion.rs` tries the previous
+  reconstruction too, using the decoder's quarter-sample filters and skip predictor. Only a complete
+  sample replaces the reference picture. The forward transform in `encoder/transform.rs` uses the decoder's
   scales and reconstructs its exact pixels before the next prediction. `encoder/residual.rs` writes
   CAVLC with the decoder's tables. A count or size that won't fit triggers coarser quantization
   before any output is replaced.

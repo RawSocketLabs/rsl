@@ -16,12 +16,15 @@ pub(super) struct Place {
 
 /// Visible input, extended to the nearest macroblock boundary.
 pub(super) struct Samples {
-    luma: [u8; 256],
-    color: [[u8; 64]; 2],
+    pub(super) luma: [u8; 256],
+    pub(super) color: [[u8; 64]; 2],
 }
 
 /// Prediction modes in the numbering of tables 7-11 and 8-5.
 pub(super) struct Modes {
+    /// Sum of absolute errors across the three planes.
+    pub(super) error: u32,
+
     pub(super) luma: u8,
     pub(super) color: u8,
 }
@@ -127,6 +130,7 @@ impl Samples {
             let _ = place.predict(frame, i + 1, color.1, plane);
         }
         Modes {
+            error: luma.0 + color.0,
             luma: luma.1,
             color: color.1,
         }

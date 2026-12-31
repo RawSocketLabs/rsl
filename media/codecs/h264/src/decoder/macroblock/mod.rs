@@ -69,7 +69,7 @@ const PATTERNS: [u8; 48] = [
 const GRAY_PATTERNS: [u8; 16] = [15, 0, 7, 11, 13, 14, 3, 5, 10, 12, 1, 2, 4, 8, 6, 9];
 
 /// The same as [`PATTERNS`] for those that do.
-const INTER_PATTERNS: [u8; 48] = [
+pub(crate) const INTER_PATTERNS: [u8; 48] = [
     0, 16, 1, 2, 4, 8, 32, 3, 5, 10, 12, 15, 47, 7, 11, 13, 14, 6, 9, 31, 35, 37, 42, 44, //
     33, 34, 36, 40, 39, 43, 45, 46, 17, 18, 20, 24, 19, 21, 26, 28, 23, 27, 29, 30, 22, 25, 38, 41,
 ];

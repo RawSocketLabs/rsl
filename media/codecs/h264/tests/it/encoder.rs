@@ -157,6 +157,90 @@ fn a_rejected_picture_changes_neither_the_output_nor_the_next_id() {
 }
 
 #[test]
+fn skipped_pictures_and_forced_keyframes_have_the_expected_spacing() {
+    let f = format(80, 64);
+    let mut input = Frame::<u8>::new(f, Edges::default(), 1 << 20).unwrap();
+    for i in 0..3 {
+        for row in input.stored_mut(i).rows_mut() {
+            row.fill(128);
+        }
+    }
+    let input = Picture::from(input);
+    let bad = ramp(format(80, 62), Edges::default());
+    let mut encoder = Encoder::new(f, (24, 1), 25).unwrap().key_interval(4);
+    let (mut config, width) = sets(&encoder);
+    let mut decoder = Decoder::new(config.clone(), 1 << 20);
+    let mut sample = Vec::new();
+    let mut first_size = 0;
+    for (index, n) in [0, 1, 2, 0, 1, 2, 3, 0, 1].into_iter().enumerate() {
+        if index == 3 {
+            encoder.request_keyframe();
+            assert_eq!(encoder.encode(&bad, &mut sample), Err(EncodeError::Changed));
+        }
+        let kind = encoder.encode(&input, &mut sample).unwrap();
+        let unit = Units::sized(&sample, width).next().unwrap().unwrap();
+        let slice = config.slice(&unit).unwrap();
+        assert_eq!(kind, unit.kind);
+        assert_eq!(slice.frame_num, n);
+        if n == 0 {
+            first_size = sample.len();
+            assert_eq!(kind, Kind::IdrSlice);
+            assert_eq!(slice.kind, SliceKind::I);
+        } else {
+            assert_eq!(kind, Kind::Slice);
+            assert_eq!(slice.kind, SliceKind::P);
+            assert!(sample.len() < first_size);
+            assert!(
+                unit.bytes.len() <= 6,
+                "expected one skip run for all 20 macroblocks"
+            );
+        }
+        decoder.push(&unit, None).unwrap();
+        let shown = decoder.next_picture().unwrap();
+        assert!(!shown.is_damaged);
+        let Picture::Eight(frame) = shown.picture else {
+            panic!()
+        };
+        for i in 0..3 {
+            assert!(frame.plane(i).rows().flatten().all(|&v| v == 128));
+        }
+    }
+    let mut encoder = encoder.key_interval(0);
+    for _ in 0..3 {
+        assert_eq!(encoder.encode(&input, &mut sample).unwrap(), Kind::IdrSlice);
+    }
+}
+
+#[test]
+fn a_checkerboard_after_a_solid_picture_fits_the_level() {
+    let f = Format::new(132, 152, Layout::Yuv420, 8);
+    let mut encoder = Encoder::new(f, (25, 1), 41).unwrap().key_interval(60);
+    let (sets, width) = sets(&encoder);
+    let mut decoder = Decoder::new(sets, 1 << 20);
+    let mut sample = Vec::new();
+    for frame in 0..2 {
+        let mut input = Frame::<u8>::new(f, Edges::default(), 1 << 20).unwrap();
+        for (plane, color) in [16, 128, 235].into_iter().enumerate() {
+            for (y, row) in input.stored_mut(plane).rows_mut().enumerate() {
+                for (x, v) in row.iter_mut().enumerate() {
+                    *v = if frame == 0 {
+                        color
+                    } else if (x + y) % 2 == 0 {
+                        0
+                    } else {
+                        255
+                    };
+                }
+            }
+        }
+        encoder.encode(&input.into(), &mut sample).unwrap();
+        let unit = Units::sized(&sample, width).next().unwrap().unwrap();
+        decoder.push(&unit, None).unwrap();
+        assert!(!decoder.next_picture().unwrap().is_damaged);
+    }
+}
+
+#[test]
 fn reducing_the_tick_duration_can_make_a_large_rate_fit() {
     for (n, d) in [(3_000_000_001, 100_000_000), (u32::MAX, u32::MAX - 1)] {
         let encoder = Encoder::new(format(16, 16), (n, d), 26).unwrap();

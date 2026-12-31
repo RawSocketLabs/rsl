@@ -4,12 +4,12 @@ pub(crate) mod codes;
 
 mod arithmetic;
 pub(crate) mod canvas;
-mod compensate;
+pub(crate) mod compensate;
 mod contexts;
 mod kept;
 pub(crate) mod levels;
 pub(crate) mod macroblock;
-mod motion;
+pub(crate) mod motion;
 mod order;
 mod picture;
 pub(crate) mod predict;

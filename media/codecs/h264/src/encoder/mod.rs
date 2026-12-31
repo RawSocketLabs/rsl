@@ -2,6 +2,7 @@
 
 mod headers;
 mod macroblock;
+mod motion;
 mod output;
 mod prediction;
 mod residual;
@@ -16,10 +17,12 @@ use core::{error, fmt};
 
 use media_picture::{Edges, Format, Frame, Picture};
 
+use crate::decoder::motion::Motion;
 use crate::decoder::transform::Scales;
 use crate::{Kind, Scaling};
 use headers::Headers;
 use macroblock::{Counts, Edge, Quality, Slice};
+use motion::Reference;
 use output::Output;
 use prediction::Place;
 
@@ -71,8 +74,10 @@ impl From<TryReserveError> for EncodeError {
     }
 }
 
-/// Makes a progressive Constrained Baseline stream with one independently
-/// decodable picture per sample. Each sample starts with a four-byte NAL unit length.
+/// Makes a progressive Constrained Baseline stream with one picture per
+/// sample. By default every picture is independently decodable. Use
+/// [`key_interval`](Self::key_interval) to predict from the previous one.
+/// Each sample starts with a four-byte NAL unit length.
 ///
 /// ```
 /// use media_h264::{Encoder, Kind, Setup, Units};
@@ -101,6 +106,18 @@ pub struct Encoder {
     /// The next `idr_pic_id`.
     id: bool,
 
+    /// Most pictures per group, counting the initial IDR.
+    interval: u32,
+
+    /// Pictures already encoded in this group. Zero starts a fresh group.
+    number: u32,
+
+    /// Last successful reconstruction when inter prediction is enabled.
+    reference: Option<Frame<u8>>,
+
+    /// Motion of the previous row, reused across pictures.
+    motion: Vec<Motion>,
+
     /// Requested luma quantizer.
     qp: u8,
 
@@ -127,12 +144,7 @@ impl Encoder {
             return Err(EncodeError::Quantizer);
         }
         let headers = Headers::new(format, rate)?;
-        let hidden = Edges {
-            right: headers.across * 16 - format.width,
-            bottom: headers.down * 16 - format.height,
-            ..Edges::default()
-        };
-        let frame = Frame::new(format, hidden, u64::MAX).map_err(|_| EncodeError::Memory)?;
+        let frame = headers.frame(format)?;
         let mut above = Vec::new();
         above.try_reserve_exact(headers.across as usize)?;
         above.resize(headers.across as usize, [None; 8]);
@@ -141,9 +153,35 @@ impl Encoder {
             frame,
             above,
             id: false,
+            reference: None,
+            motion: Vec::new(),
+            interval: 1,
+            number: 0,
             qp: quantizer,
             out: Output::default(),
         })
+    }
+
+    /// Start a new group at least every `pictures` pictures. With 0 or 1
+    /// every picture is an IDR. Larger intervals allow P pictures to refer
+    /// to their predecessor. A group is capped at 2³⁰ pictures so the
+    /// picture order count fits in 32 signed bits (8.2.1).
+    ///
+    /// Setting this also makes the next successful picture an IDR.
+    #[must_use]
+    pub fn key_interval(mut self, pictures: u32) -> Self {
+        self.interval = pictures.clamp(1, 1_073_741_824);
+        self.request_keyframe();
+        if self.interval == 1 {
+            self.reference = None;
+            self.motion = Vec::new();
+        }
+        self
+    }
+
+    /// Start a new group with the next successfully encoded picture.
+    pub fn request_keyframe(&mut self) {
+        self.number = 0;
     }
 
     /// The picture and sequence parameter sets for the track, as an
@@ -155,6 +193,8 @@ impl Encoder {
 
     /// Replace `sample` with one encoded picture and return its slice kind.
     /// Only the visible samples of the input are read. Output is immediate.
+    /// [`Kind::IdrSlice`] starts a group. [`Kind::Slice`] is a P picture
+    /// with the preceding picture as its sole reference.
     ///
     /// # Errors
     ///
@@ -167,6 +207,12 @@ impl Encoder {
         };
         if input.format() != self.frame.format() {
             return Err(EncodeError::Changed);
+        }
+        if self.interval > 1 && self.reference.is_none() {
+            let across = self.headers.across as usize;
+            self.motion.try_reserve_exact(across)?;
+            self.motion.resize(across, Motion::NONE);
+            self.reference = Some(self.headers.frame(*input.format())?);
         }
         let scales = Scales::new(&Scaling::FLAT);
         let mut quality = Quality {
@@ -184,9 +230,19 @@ impl Encoder {
             }
             quality.reduce(bytes, self.headers.bytes)?;
         }
-        self.out.sample(0x65, sample)?;
-        self.id = !self.id;
-        Ok(Kind::IdrSlice)
+        let idr = self.number == 0;
+        self.out.sample(if idr { 0x65 } else { 0x41 }, sample)?;
+
+        // Only a successful encode can replace the reference or advance
+        // frame_num. A retry may have overwritten all of the scratch frame.
+        if let Some(reference) = &mut self.reference {
+            core::mem::swap(&mut self.frame, reference);
+        }
+        if idr {
+            self.id = !self.id;
+        }
+        self.number = (self.number + 1) % self.interval;
+        Ok(if idr { Kind::IdrSlice } else { Kind::Slice })
     }
 
     fn picture(
@@ -197,7 +253,16 @@ impl Encoder {
     ) -> Result<(), EncodeError> {
         self.out.clear();
         self.out.reserve(64)?;
-        self.out.slice(self.id, quality.qp);
+        self.out.slice(self.id, self.number, quality.qp);
+        let reference = if self.number == 0 {
+            None
+        } else {
+            Some(Reference {
+                frame: self.reference.as_ref().ok_or(EncodeError::Memory)?,
+                row: &mut self.motion,
+                corner: Motion::NONE,
+            })
+        };
         self.above.fill([None; 8]);
         let mut slice = Slice {
             frame: &mut self.frame,
@@ -205,6 +270,8 @@ impl Encoder {
             scales,
             quality,
             prior: quality.qp,
+            reference,
+            skipped: 0,
         };
         for y in 0..self.headers.down as usize {
             let mut left = [None; 8];
@@ -218,12 +285,29 @@ impl Encoder {
                 *above = counts.above;
             }
         }
+        if slice.skipped != 0 {
+            slice.out.ue(slice.skipped);
+        }
         self.out.finish();
         Ok(())
     }
 }
 
+impl Headers {
+    fn frame(&self, format: Format) -> Result<Frame<u8>, EncodeError> {
+        let hidden = Edges {
+            right: self.across * 16 - format.width,
+            bottom: self.down * 16 - format.height,
+            ..Edges::default()
+        };
+        Frame::new(format, hidden, u64::MAX).map_err(|_| EncodeError::Memory)
+    }
+}
+
 impl Quality {
+    /// Last AC threshold to try at QP 51.
+    const LAST: i32 = 32;
+
     /// Quantization steps double every six points. At the last scale,
     /// successively omit the smallest AC levels. Keep all block means.
     fn reduce(&mut self, bytes: usize, budget: usize) -> Result<(), EncodeError> {
@@ -234,7 +318,7 @@ impl Quality {
     fn coarsen(&mut self, increment: u8) -> Result<(), EncodeError> {
         if self.qp < 51 {
             self.qp = self.qp.saturating_add(increment).min(51);
-        } else if self.minimum < 32 {
+        } else if self.minimum < Self::LAST {
             self.minimum *= 2;
         } else {
             return Err(EncodeError::Level);
