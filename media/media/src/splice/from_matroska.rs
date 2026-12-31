@@ -24,7 +24,7 @@ use self::look::Look;
 use self::sets::{Avc, Search};
 use self::times::{Frame, Rhythm, Timeline};
 use super::packets::{Made, Packets};
-use super::{Header, Splice, Spliced, Strand};
+use super::{Finish, Header, Splice, Spliced, Strand};
 use crate::hevc::{Facts, Headers};
 use crate::input::Input;
 use crate::language;
@@ -123,13 +123,14 @@ impl LaidOut<'_> {
 impl<'a> FromMatroska<'a> {
     /// Works out a file with the tracks that have these indices. If a `range` is given, only what plays in
     /// that.
-    pub(crate) fn run(
+    pub(crate) fn run<T>(
         &self,
         indices: &[u32],
         range: Option<(Duration, Option<Duration>)>,
         fragments: Option<Duration>,
         file: Input<'_>,
-    ) -> Result<Remuxed, ErrorKind> {
+        finish: Finish<T>,
+    ) -> Result<(Remuxed, T), ErrorKind> {
         let track = |index: u32| &self.stored.tracks[index as usize];
         let is_movable = |&index: &u32| matches!(self.kind(index), Kind::Video | Kind::Audio);
         let (indices, others): (Vec<_>, Vec<_>) = indices.iter().copied().partition(is_movable);
@@ -160,14 +161,17 @@ impl<'a> FromMatroska<'a> {
         let header = self.header(&mut laid_out, &kept, &mut caveats)?;
         let splice = laid_out.splice(self.source);
         let cut = splice.asked(range)?;
-        let Spliced {
-            written,
-            tracks,
-            cut,
-            hidden,
-            caveats: of_splice,
-            ..
-        } = splice.run(&kept, cut, &header, fragments)?;
+        let (
+            Spliced {
+                written,
+                tracks,
+                cut,
+                hidden,
+                caveats: of_splice,
+                ..
+            },
+            segments,
+        ) = splice.run(&kept, cut, &header, fragments, finish)?;
         let range = cut.map(|cut| splice.range(cut, &tracks)).transpose()?;
         let (range, to_end) = range.unzip();
 
@@ -187,14 +191,17 @@ impl<'a> FromMatroska<'a> {
         all.extend(caveats);
         all.extend(trailing.map(|at| Caveat::Trailing { at }));
         all.extend(notes.into_iter().filter_map(Note::lost));
-        Ok(Remuxed {
-            output: written.into(),
-            tracks,
-            range,
-            to_end: to_end.unwrap_or(false),
-            hidden,
-            caveats: all,
-        })
+        Ok((
+            Remuxed {
+                output: written.into(),
+                tracks,
+                range,
+                to_end: to_end.unwrap_or(false),
+                hidden,
+                caveats: all,
+            },
+            segments,
+        ))
     }
 
     /// Build only the headers that are to be copied. The new video track

@@ -237,6 +237,12 @@ impl Source {
         self.all().convert_as(container)
     }
 
+    /// Package the tracks as on-demand HLS without re-encoding.
+    /// See [`Hls::plan`](crate::Hls::plan) for an example.
+    pub fn hls(&self) -> crate::Hls<'_> {
+        self.all().hls()
+    }
+
     /// Encode one video track as AV1. Add [sound](crate::Av1::copy_audio) for MP4 output.
     pub fn av1(&self) -> crate::Av1<'_> {
         self.all().av1()
@@ -327,6 +333,11 @@ impl<'a> Selection<'a> {
     /// As for [`convert`](Self::convert), except for what is about the name.
     pub fn convert_as(&self, container: Container) -> Result<Conversion<Container>, Error> {
         Conversion::new(self, container)
+    }
+
+    /// Package the selected tracks and time range as on-demand HLS.
+    pub fn hls(&self) -> crate::Hls<'a> {
+        crate::Hls::new(self.clone())
     }
 
     /// Encode the selected video as AV1. Use [`copy_audio`](crate::Av1::copy_audio) to keep the selected audio.

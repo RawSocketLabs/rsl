@@ -12,6 +12,7 @@ mod describe;
 mod flac;
 mod flac_file;
 mod h264;
+mod hls;
 mod images;
 mod in_fragments;
 mod movie;

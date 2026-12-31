@@ -1,0 +1,257 @@
+//! On-demand delivery of one selection as byte ranges of a fragmented MP4.
+
+use std::fmt;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use media_isobmff::{Index, Segments};
+
+use crate::new_file::NewFile;
+use crate::{Action, Container, Error, ErrorKind, Kind, Plan, Selection};
+
+const MEDIA: &str = "media.mp4";
+const PLAYLIST: &str = "index.m3u8";
+
+/// Package a selection for HTTP Live Streaming without decoding it.
+///
+/// Start with [`Source::hls`](crate::Source::hls) or [`Selection::hls`].
+/// Select at most one video track and any audio to go with it. Audio
+/// alone works too. The same codecs and cut rules apply as for a copy to
+/// fragmented MP4. A player must support those codecs and byte ranges.
+/// Keyframes are those identified by the input. The playlist makes no
+/// claim that segments decode independently.
+///
+/// ```
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// # std::env::set_current_dir("tests/clips")?;
+/// # let folder = tempfile::tempdir()?;
+/// # let directory = folder.path().join("stream");
+/// use std::time::Duration;
+///
+/// let movie = media::open("talk.mp4")?;
+/// let plan = movie.hls().segment_duration(Duration::from_secs(2)).plan(&directory)?;
+/// println!("{plan}");
+/// plan.run()?;
+/// # assert_eq!(std::fs::read_to_string(directory.join("index.m3u8"))?, plan.playlist());
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone, Debug)]
+#[must_use = "choose where to write the playlist with plan, or call prepare"]
+pub struct Hls<'a> {
+    /// Which tracks to copy and when to start and stop.
+    selection: Selection<'a>,
+
+    /// How long to wait before looking for the next segment boundary.
+    interval: Duration,
+}
+
+impl<'a> Hls<'a> {
+    pub(crate) fn new(selection: Selection<'a>) -> Self {
+        Self {
+            selection,
+            interval: Duration::from_secs(6),
+        }
+    }
+
+    /// Look for a video keyframe after this much decode time, six seconds
+    /// by default. Zero tries every keyframe. With audio only, use the
+    /// next packet instead and take zero to mean one second. The last
+    /// segment can be shorter. See [`HlsPlan::segments`] for the actual times.
+    pub const fn segment_duration(mut self, at_least: Duration) -> Self {
+        self.interval = at_least;
+        self
+    }
+
+    /// Plan a new directory containing `index.m3u8` and `media.mp4`.
+    /// Neither planning nor printing it creates anything.
+    ///
+    /// # Errors
+    /// If [`HlsPlan::check_directory`] or [`prepare`](Self::prepare) fails.
+    pub fn plan(&self, directory: impl AsRef<Path>) -> Result<HlsPlan, Error> {
+        let directory = directory.as_ref();
+        HlsPlan::check_directory(directory)?;
+        self.prepare()?.at(directory)
+    }
+
+    /// Get the playlist text, segment boundaries and media writer without
+    /// choosing a directory. Write the [media](HlsPlan::media) under the name
+    /// `media.mp4` before making the [playlist](HlsPlan::playlist) available.
+    ///
+    /// # Errors
+    /// If the selection cannot be copied to fragmented MP4 or has tracks
+    /// other than audio and a single optional video. The tracks must share
+    /// a representable movie clock and the first video sample must be a
+    /// sync sample. Segment durations must be positive to the nanosecond.
+    pub fn prepare(&self) -> Result<HlsPlan<Container>, Error> {
+        let input = self.selection.source().origin().name();
+        self.package()
+            .map_err(|kind| Error::new(Action::Copy, input, kind))
+    }
+
+    fn package(&self) -> Result<HlsPlan<Container>, ErrorKind> {
+        let source = self.selection.source();
+        let mut video = Vec::new();
+        for track in self.selection.indices()? {
+            match source.tracks()[track as usize].kind {
+                Kind::Video => video.push(track),
+                Kind::Audio => {}
+                _ => return Err(ErrorKind::HlsTrack(track)),
+            }
+        }
+        if video.len() > 1 {
+            return Err(ErrorKind::HlsVideos(video));
+        }
+
+        let to = Container::Mp4 {
+            fragments: Some(self.interval),
+        };
+        let (media, layout) = Plan::movie(&self.selection, to, Index::finish_streaming)?;
+
+        // Round cumulative boundaries just once. Rounding each interval
+        // separately can leave a long playlist ahead of the media.
+        let mut last = Duration::ZERO;
+        let mut parts = Vec::with_capacity(layout.media.len());
+        for segment in &layout.media {
+            let end = segment.end.to_duration();
+            let duration = end.checked_sub(last).ok_or(ErrorKind::TimeRange)?;
+            parts.push(hls::Segment {
+                bytes: segment.bytes.clone(),
+                duration,
+            });
+            last = end;
+        }
+        let vod = hls::Vod::new(MEDIA, layout.initialization.clone(), &parts)?;
+        Ok(HlsPlan {
+            media,
+            layout,
+            playlist: vod.to_string(),
+        })
+    }
+}
+
+/// An on-demand media playlist and the exact file it addresses.
+///
+/// [`Hls::prepare`] leaves the destination open. [`Hls::plan`] chooses a
+/// directory. In either case the MP4 copy plan includes the selected tracks,
+/// any changes to the requested range and all warnings about the copy.
+#[derive(Clone, Debug)]
+#[must_use = "nothing is written until it is run"]
+pub struct HlsPlan<To = PathBuf> {
+    /// Plan for the initialization section and all media fragments.
+    media: Plan<To>,
+
+    /// Byte offsets and cumulative end times in the movie clock.
+    layout: Segments,
+
+    /// Complete UTF-8 text including the trailing newline.
+    playlist: String,
+}
+
+impl<To> HlsPlan<To> {
+    /// The copy plan for `media.mp4`.
+    pub const fn media(&self) -> &Plan<To> {
+        &self.media
+    }
+
+    /// The initialization range and each segment's range and exact end time.
+    pub const fn segments(&self) -> &Segments {
+        &self.layout
+    }
+
+    /// What will be written to `index.m3u8`.
+    pub fn playlist(&self) -> &str {
+        &self.playlist
+    }
+}
+
+impl HlsPlan<Container> {
+    /// Choose the directory in which to write the playlist and its media.
+    ///
+    /// # Errors
+    /// If [`HlsPlan::check_directory`] fails.
+    pub fn named(self, directory: impl AsRef<Path>) -> Result<HlsPlan, Error> {
+        let directory = directory.as_ref();
+        HlsPlan::check_directory(directory)?;
+        self.at(directory)
+    }
+
+    fn at(self, directory: &Path) -> Result<HlsPlan, Error> {
+        Ok(HlsPlan {
+            media: self.media.named(directory.join(MEDIA))?,
+            layout: self.layout,
+            playlist: self.playlist,
+        })
+    }
+}
+
+impl HlsPlan {
+    /// Check a destination before reading the input, for example from a pipe.
+    /// This does not reserve the name or test write access.
+    ///
+    /// # Errors
+    /// If the parent is missing, the path cannot be checked, or anything
+    /// already exists at that path, including an empty directory.
+    pub fn check_directory(directory: impl AsRef<Path>) -> Result<(), Error> {
+        let directory = directory.as_ref();
+        let writing = |kind| Error::new(Action::Write, directory, kind);
+        NewFile::check_free(directory).map_err(writing)?;
+        if let Some(parent) = directory
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            parent.metadata().map_err(|error| writing(error.into()))?;
+        }
+        Ok(())
+    }
+
+    /// Create the directory, then publish the complete MP4 before the playlist.
+    /// Nothing already there is overwritten.
+    ///
+    /// # Errors
+    /// If the directory cannot be created, the source changed or a write
+    /// fails. A failure to publish the playlist can leave the completed
+    /// media file in the new directory.
+    pub fn run(&self) -> Result<(), Error> {
+        let destination = self.media.result().origin().name();
+        let directory = destination.parent().unwrap_or(Path::new("."));
+        fs::create_dir(directory).map_err(|error| {
+            let kind = if error.kind() == io::ErrorKind::AlreadyExists {
+                ErrorKind::Exists
+            } else {
+                ErrorKind::Io(error)
+            };
+            Error::new(Action::Write, directory, kind)
+        })?;
+        let written = self.publish(&directory.join(PLAYLIST));
+        if written.is_err() {
+            // Only remove an empty directory. Someone else may have added files.
+            let _ = fs::remove_dir(directory);
+        }
+        written
+    }
+
+    fn publish(&self, path: &Path) -> Result<(), Error> {
+        let pending = NewFile::at(path)?;
+        pending
+            .file()
+            .write_all(self.playlist.as_bytes())
+            .map_err(|error| Error::new(Action::Write, path, error))?;
+        self.media.run()?;
+        pending.keep()
+    }
+}
+
+impl<To> fmt::Display for HlsPlan<To> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.layout.media.len();
+        let plural = if count == 1 { "" } else { "s" };
+        writeln!(
+            f,
+            "{PLAYLIST}  HLS on demand, {count} segment{plural} in {MEDIA}"
+        )?;
+        self.media.fmt(f)
+    }
+}

@@ -277,6 +277,21 @@ pub enum ErrorKind {
     #[error("AV1 video needs MP4, Matroska or WebM output")]
     Av1Container,
 
+    /// This track is neither video nor audio.
+    #[error("track {0} cannot be packaged for HLS here, select only video and audio tracks")]
+    HlsTrack(u32),
+
+    /// A single media playlist has one video timeline.
+    #[error(
+        "HLS here needs one video track at most, choose among tracks {}",
+        .0.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+    )]
+    HlsVideos(Vec<u32>),
+
+    /// The segment layout cannot be stated in the media playlist.
+    #[error(transparent)]
+    Playlist(#[from] hls::Error),
+
     /// The operating system could not supply an Ogg stream serial number.
     #[error("could not choose a random Ogg stream serial number")]
     OggSerial,

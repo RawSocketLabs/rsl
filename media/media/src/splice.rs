@@ -42,6 +42,10 @@ pub(crate) struct Cut {
     pub(crate) to: Option<Exact>,
 }
 
+/// A file needs only the MP4 bytes. Streaming also needs a segment map.
+/// Keep the two return types distinct throughout selection and remuxing.
+pub(crate) type Finish<T> = fn(Index) -> Result<(Written, T), WriteError>;
+
 /// What a new file is made of.
 pub(crate) struct Spliced {
     pub(crate) written: Written,
@@ -303,13 +307,14 @@ impl<'a> Splice<'a> {
 
     /// Puts the tracks with these indices into a new file. If that is to have fragments, each lasts at least as
     /// long as is said.
-    pub(crate) fn run(
+    pub(crate) fn run<T>(
         &self,
         indices: &[u32],
         cut: Option<Cut>,
         header: &Header<'_>,
         fragments: Option<Duration>,
-    ) -> Result<Spliced, ErrorKind> {
+        finish: Finish<T>,
+    ) -> Result<(Spliced, T), ErrorKind> {
         let mut caveats = Vec::new();
         let (parts, origin, cut) = if fragments.is_some() {
             self.parts_in_fragments(indices, cut, &mut caveats)?
@@ -357,17 +362,20 @@ impl<'a> Splice<'a> {
             Some(at_least) => Self::add_in_fragments(&mut index, &takes, at_least)?,
             None => Self::add_as_stored(&mut index, &takes)?,
         }
-        let written = index.finish().map_err(refused(None))?;
+        let (written, layout) = finish(index).map_err(refused(None))?;
 
         Self::note_losses(&takes, &written, &mut caveats);
-        Ok(Spliced {
-            written,
-            tracks: takes.iter().map(|take| take.lane.described.index).collect(),
-            cut,
-            origin,
-            hidden: takes.iter().filter_map(Take::hidden).collect(),
-            caveats,
-        })
+        Ok((
+            Spliced {
+                written,
+                tracks: takes.iter().map(|take| take.lane.described.index).collect(),
+                cut,
+                origin,
+                hidden: takes.iter().filter_map(Take::hidden).collect(),
+                caveats,
+            },
+            layout,
+        ))
     }
 
     /// Adds the packets of all tracks in the order of the source, where sound is next to the pictures it goes with.

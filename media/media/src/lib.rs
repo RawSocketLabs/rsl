@@ -62,6 +62,13 @@
 //! also ask for fragments, for players in web pages. Such a plan can also be written to anything else than a file:
 //! see [`Plan::write`].
 //!
+//! # Package for streaming
+//!
+//! [`Source::hls`] and [`Selection::hls`] copy to a single fragmented MP4
+//! with an on-demand HLS playlist. A [`HlsPlan`] exposes the text, each
+//! segment's exact end time and byte range, and the underlying copy plan.
+//! Serve both files together with byte-range support.
+//!
 //! # Convert
 //!
 //! Sound that is stored without loss can become a WAV file, which has the samples as they are, or a FLAC file, which
@@ -201,6 +208,7 @@ mod codec_string;
 mod coding;
 mod container;
 mod conversion;
+mod delivery;
 mod error;
 mod exact;
 mod flac;
@@ -233,8 +241,10 @@ mod wav;
 pub use codec::Codec;
 pub use container::Container;
 pub use conversion::Conversion;
+pub use delivery::{Hls, HlsPlan};
 pub use error::{Action, Error, ErrorKind, Refusal};
 pub use flac::Flac;
+pub use hls;
 pub use matroska::Matroska;
 pub use media_av1;
 pub use media_flac;

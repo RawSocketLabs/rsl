@@ -17,7 +17,7 @@ use crate::origin::{Origin, Reading, Spool};
 use crate::output::Output;
 use crate::remux::{FromMp4, Remux, Remuxed};
 use crate::scan::Scan;
-use crate::splice::{FromMatroska, Header, Splice, Spliced};
+use crate::splice::{Finish, FromMatroska, Header, Splice, Spliced};
 use crate::{
     Action, Container, Error, ErrorKind, Format, Kind, Matroska, Mp4, Note, Selection, Source,
     Stored,
@@ -418,24 +418,14 @@ impl Plan<Container> {
         let source = selection.source();
         let format = source.format();
         let plan = match (source.stored(), to) {
-            (Stored::Mp4(stored), Container::Mp4 { .. })
-                if matches!(format, Format::Mp4 { .. }) =>
-            {
-                Self::of_mp4(selection, stored, to)
-            }
-            (Stored::Mp4(stored), Container::QuickTime)
-                if matches!(format, Format::QuickTime { .. }) =>
-            {
-                Self::of_mp4(selection, stored, to)
+            (_, Container::Mp4 { .. } | Container::QuickTime) => {
+                Self::movie(selection, to, |index| Ok((index.finish()?, ()))).map(|(plan, ())| plan)
             }
             (Stored::Mp4(stored), Container::Matroska) => {
                 Self::from_mp4(selection, stored, DocType::Matroska, to)
             }
             (Stored::Mp4(stored), Container::WebM) if matches!(format, Format::Mp4 { .. }) => {
                 Self::from_mp4(selection, stored, DocType::WebM, to)
-            }
-            (Stored::Matroska(stored), Container::Mp4 { .. }) => {
-                Self::from_matroska(selection, stored, to)
             }
             (Stored::Matroska(stored), Container::Matroska) => {
                 let kind = (format == Format::WebM).then_some(DocType::Matroska);
@@ -552,7 +542,32 @@ impl Plan<Container> {
         Self::of_remuxed(source, made, file, to)
     }
 
-    fn of_mp4(selection: &Selection<'_>, stored: &Mp4, to: Container) -> Result<Self, ErrorKind> {
+    /// Copy to a normal movie or a streaming presentation. Both make the
+    /// same decisions about source edits, keyframes and track selection.
+    pub(crate) fn movie<T>(
+        selection: &Selection<'_>,
+        to: Container,
+        finish: Finish<T>,
+    ) -> Result<(Self, T), ErrorKind> {
+        let source = selection.source();
+        match (source.stored(), source.format(), to) {
+            (Stored::Mp4(stored), Format::Mp4 { .. }, Container::Mp4 { .. })
+            | (Stored::Mp4(stored), Format::QuickTime { .. }, Container::QuickTime) => {
+                Self::of_mp4(selection, stored, to, finish)
+            }
+            (Stored::Matroska(stored), _, Container::Mp4 { .. }) => {
+                Self::from_matroska(selection, stored, to, finish)
+            }
+            (_, format, _) => Err(ErrorKind::OtherFormat(format)),
+        }
+    }
+
+    fn of_mp4<T>(
+        selection: &Selection<'_>,
+        stored: &Mp4,
+        to: Container,
+        finish: Finish<T>,
+    ) -> Result<(Self, T), ErrorKind> {
         let source = selection.source();
         let indices = selection.indices()?;
         let (file, bytes) = Self::moov(source, stored)?;
@@ -568,14 +583,17 @@ impl Plan<Container> {
             stored,
             moov: &bytes,
         };
-        let Spliced {
-            written,
-            tracks,
-            cut,
-            origin,
-            hidden,
-            caveats: found,
-        } = splice.run(&indices, cut, &header, to.fragments())?;
+        let (
+            Spliced {
+                written,
+                tracks,
+                cut,
+                origin,
+                hidden,
+                caveats: found,
+            },
+            layout,
+        ) = splice.run(&indices, cut, &header, to.fragments(), finish)?;
 
         let mut caveats = Vec::new();
         if source.is_damaged() {
@@ -607,24 +625,31 @@ impl Plan<Container> {
             hidden,
             caveats,
         };
-        Self::of_remuxed(source, made, file, to)
+        Ok((Self::of_remuxed(source, made, file, to)?, layout))
     }
 
     /// An MP4 file made of a Matroska or `WebM` one.
-    fn from_matroska(
+    fn from_matroska<T>(
         selection: &Selection<'_>,
         stored: &Matroska,
         to: Container,
-    ) -> Result<Self, ErrorKind> {
+        finish: Finish<T>,
+    ) -> Result<(Self, T), ErrorKind> {
         let source = selection.source();
         let indices = selection.indices()?;
         let open = || source.origin().open();
         let input = Input::new(open()?, source.size(), Scan::CHUNK);
-        let made =
-            FromMatroska { source, stored }.run(&indices, selection.range, to.fragments(), input);
+        let made = FromMatroska { source, stored }.run(
+            &indices,
+            selection.range,
+            to.fragments(),
+            input,
+            finish,
+        );
         // If the source was changed meanwhile, that explains whatever went wrong.
         let file = open()?;
-        Self::of_remuxed(source, made?, file, to)
+        let (made, layout) = made?;
+        Ok((Self::of_remuxed(source, made, file, to)?, layout))
     }
 
     fn of_matroska(
