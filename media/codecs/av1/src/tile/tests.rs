@@ -42,6 +42,33 @@ fn a_lost_tile_is_gray_at_the_full_width() {
 }
 
 #[test]
+fn widening_keeps_the_edges_of_a_lost_tile_gray() {
+    let mut frame = widened();
+    let frame = Arc::make_mut(&mut frame);
+    frame.size.coded_width = 256;
+    frame.size.width = 512;
+    for (lost, gray, kept) in [(0..32, 0..256, 400), (32..64, 256..512, 100)] {
+        let mut state = State::<u8>::new(frame, 1 << 20).unwrap();
+        for plane in 0..3 {
+            state.picture.stored_mut(plane).into_samples().fill(16);
+        }
+        state.blank(frame, 0..frame.size.rows(), lost);
+        let picture = state.finish(frame);
+        for plane in 0..3 {
+            let step = frame.sequence.layout.step(plane).0 as usize;
+            for row in picture.plane(plane).rows() {
+                assert_eq!(row[kept / step], 16);
+                assert!(
+                    row[gray.start / step..gray.end / step]
+                        .iter()
+                        .all(|&v| v == 128)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn filters_charge_all_rows_to_the_frame() {
     // CDEF reads the 40 coded columns including padding, and half as many in the two color planes.
     // Only Y and V are restored. Both cross one stripe boundary. One buffer serves them and widening.

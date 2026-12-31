@@ -6,6 +6,7 @@ use media_picture::Frame as Canvas;
 
 use crate::Frame;
 use crate::tile::Pixel;
+use crate::tile::block::Blocks;
 use crate::tile::size::halvings;
 use crate::tile::tables::UPSCALE;
 
@@ -31,6 +32,9 @@ pub(super) struct Widener {
 
     /// How many rows there are.
     height: usize,
+
+    /// Width and height of a coded 64x64 square on this plane after upscaling.
+    square: (usize, usize),
 }
 
 impl Widener {
@@ -51,16 +55,36 @@ impl Widener {
             coded: (4 * frame.size.columns() as usize).shr(x),
             width: new.unsigned_abs() as usize,
             height: half(frame.size.height, y) as usize,
+            square: (
+                (8 * usize::from(frame.size.superres_denominator)).shr(x),
+                64_usize.shr(y),
+            ),
         }
     }
 
     /// Widens a plane in place, keeping only one row of the coded picture.
-    pub(super) fn widen<S: Pixel>(&self, picture: &mut Canvas<S>, plane: usize, scratch: &mut [S]) {
+    pub(super) fn widen<S: Pixel>(
+        &self,
+        picture: &mut Canvas<S>,
+        plane: usize,
+        scratch: &mut [S],
+        gaps: Option<&Blocks>,
+    ) {
         let from = &mut scratch[..self.coded];
         let mut samples = picture.stored_mut(plane);
-        for row in samples.rows_mut().take(self.height) {
+        for (y, row) in samples.rows_mut().take(self.height).enumerate() {
             from.copy_from_slice(&row[..self.coded]);
             self.widen_row(from, row);
+
+            // The eight taps reach into the neighboring tile. None of its detail belongs in a lost square.
+            if let Some(blocks) = gaps {
+                let (width, height) = self.square;
+                for (x, square) in row[..self.width].chunks_mut(width).enumerate() {
+                    if blocks.lost(y / height, x) {
+                        square.fill(S::of((self.most + 1) / 2));
+                    }
+                }
+            }
         }
     }
 

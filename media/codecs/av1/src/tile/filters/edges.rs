@@ -41,10 +41,13 @@ struct Limits {
 
 /// Smooths the edges of a frame.
 pub(super) struct Smoother<'a> {
+    /// Filter settings and plane layout.
     frame: &'a Frame,
 
+    /// Prediction and transform boundaries of the decoded picture.
     blocks: &'a Blocks,
 
+    /// Per-segment adjustments to the filter levels.
     segments: [Segment; 8],
 
     /// The limits for each level.
@@ -133,7 +136,10 @@ impl<'a> Smoother<'a> {
             block.transform_in(
                 plane,
                 is_lossless,
-                block.size.in_plane(layout, plane).unwrap_or(block.size),
+                block
+                    .size
+                    .in_plane(layout, plane)
+                    .expect("plane size checked when decoding the block"),
             )
         };
         let across_edge = |size: TransformSize| match edges {

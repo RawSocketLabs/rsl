@@ -90,7 +90,8 @@ impl<S: Pixel> State<S> {
         for plane in 0..frame.sequence.layout.planes() {
             if wider {
                 let widener = Widener::new(frame, plane);
-                widener.widen(picture, plane, &mut work.scratch);
+                let gaps = self.has_gaps.then_some(&self.blocks);
+                widener.widen(picture, plane, &mut work.scratch, gaps);
             }
             if !self.has_gaps
                 && let (Some(stripe), Some(units)) = (&work.stripes[plane], &self.units[plane])

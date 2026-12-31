@@ -43,10 +43,13 @@ const SHARES: [i32; 9] = [0, 840, 420, 280, 210, 168, 140, 120, 105];
 
 /// Reduces the ringing in a frame.
 pub(super) struct Cleaner<'a> {
+    /// Sample depth and layout.
     frame: &'a Frame,
 
+    /// Damping and strengths signaled in the header.
     settings: &'a Cdef,
 
+    /// Identifies skipped areas.
     blocks: &'a Blocks,
 
     /// The number of the strengths for each square of 64x64 samples.
@@ -80,18 +83,22 @@ struct Change {
     /// How much the nearer and the farther samples along the direction count, in parts of 16.
     weights: [i16; 2],
 
+    /// Index in [`PLACES`], starting at the upward diagonal, with 2 horizontal and 6 vertical.
     direction: usize,
 }
 
 /// Where another sample is, and how it counts.
 struct Tap {
-    /// How far it is from the one that is changed.
+    /// Offset in samples in the buffered rows.
     offset: isize,
 
+    /// Maximum difference in units of this plane's samples.
     strength: i16,
 
+    /// Right shift of the absolute difference for damping.
     shift: u32,
 
+    /// Contribution in sixteenths of the constrained difference.
     weight: i16,
 }
 

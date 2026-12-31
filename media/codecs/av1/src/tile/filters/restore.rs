@@ -19,8 +19,10 @@ pub(super) const RUN: usize = 64;
 /// Restoration stripes of one plane. All dimensions are in samples of this plane after widening.
 #[derive(Debug)]
 pub(super) struct Stripes<S> {
+    /// Visible samples per row of the widened plane.
     width: usize,
 
+    /// Visible rows of this plane.
     height: usize,
 
     /// Distance between stripe boundaries.
@@ -154,8 +156,10 @@ pub(super) struct Part<'a, S> {
     /// Distance between two rows of output.
     pub(super) stride: usize,
 
+    /// Samples across in this part of the stripe.
     pub(super) width: usize,
 
+    /// Rows in this stripe.
     pub(super) height: usize,
 
     /// Sample depth before and after filtering.

@@ -2,6 +2,7 @@
 
 use alloc::vec::Vec;
 use core::mem::size_of;
+use core::ops::Range;
 
 use crate::Error;
 use crate::frame::Size;
@@ -204,7 +205,7 @@ pub(super) struct Blocks {
     /// The blocks in the order of the stream.
     all: Vec<Block>,
 
-    /// Which of them is at each unit of 4x4 samples, row by row.
+    /// Which block is at each unit of 4x4 samples, row by row. A lost square has a mark in its first unit.
     at: Vec<u32>,
 
     /// The colors of all palettes.
@@ -253,6 +254,20 @@ impl Blocks {
     pub(super) fn get(&self, row: u32, column: u32) -> &Block {
         let place = row as usize * self.columns as usize + column as usize;
         &self.all[self.at[place] as usize]
+    }
+
+    /// Marks the top left of each lost 64x64 square, including one in which decoding stopped partway through.
+    pub(super) fn lose(&mut self, rows: Range<u32>, columns: Range<u32>) {
+        for row in rows.step_by(16) {
+            for column in columns.clone().step_by(16) {
+                self.at[(row * self.columns + column) as usize] = u32::MAX;
+            }
+        }
+    }
+
+    /// Whether the 64x64 square in this row and column is lost.
+    pub(super) fn lost(&self, row: usize, column: usize) -> bool {
+        self.at[16 * (row * self.columns as usize + column)] == u32::MAX
     }
 
     /// Adds a block, which may go beyond the end of the frame.

@@ -152,6 +152,9 @@ impl<S: Pixel> State<S> {
                 row[columns.clone()].fill(middle);
             }
         }
+        if frame.size.superres_denominator != 8 {
+            self.blocks.lose(rows, columns);
+        }
     }
 
     /// The samples of a transform.
