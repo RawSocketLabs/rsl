@@ -88,6 +88,9 @@
 //! Each sample must contain one progressive picture with square pixels. The first must be
 //! an IDR. The writer inserts access unit delimiters where missing and repeats the stream
 //! configuration before IDR pictures. It reads slice headers without decoding the image.
+//! Buffering periods must reference the picture's sequence and have in-band HRD settings.
+//! The writer can move a standalone buffering period ahead of the x264 encoder identifier.
+//! It checks message framing and sequence activation without simulating decoder buffers.
 //! It refuses setup changes, gaps, trims, timestamp rounding, and frame intervals over 700 ms.
 //!
 //! # Package for streaming

@@ -389,6 +389,15 @@ fn a_non_idr_cannot_activate_another_sequence_parameter_set() {
     });
     assert!(source(track.clone()).plan_as(TS).is_ok());
 
+    // A buffering period can also activate SPS 15 while the P slice
+    // still names PPS 0. Its SEI payload has a nine-bit sequence ID.
+    let mut alternate = track.clone();
+    alternate.samples[1].body.splice(
+        ..0,
+        [0, 0, 0, 12, 6, 0, 8, 8, 1, 60, 104, 0, 35, 40, 64, 0x80],
+    );
+    assert_eq!(refused(alternate), Refusal::TransportPicture);
+
     // Point the P slice at PPS 15 without changing the preceding IDR.
     let second = &mut track.samples[1].body;
     let at = second.len() - 20;
@@ -421,4 +430,70 @@ fn translations_and_perspective_in_either_matrix_need_the_container() {
             ));
         }
     }
+}
+
+#[test]
+fn place_a_period_before_x264_identification_only() {
+    let mut track = video();
+    let first = &mut track.samples[0].body;
+    let period = first[4..15].to_vec();
+    let timing = first[19..27].to_vec();
+    let mut info = vec![6, 5, 17];
+    info.extend_from_slice(&0xdc45_e9bd_e6d9_48b7_962c_d820_d923_eeef_u128.to_be_bytes());
+    info.extend_from_slice(&[42, 0x80]);
+    let mut prefix = vec![0, 0, 0, 21];
+    prefix.extend_from_slice(&info);
+    prefix.extend_from_slice(&[0, 0, 0, 2, 9, 0x10]);
+    first.splice(..0, prefix);
+    let mut ts = Vec::new();
+    source(track.clone())
+        .plan_as(TS)
+        .unwrap()
+        .write(&mut ts)
+        .unwrap();
+    let mut stream = Vec::new();
+    media::spool(&ts[..])
+        .unwrap()
+        .elementary(0)
+        .unwrap()
+        .write(&mut stream)
+        .unwrap();
+    let units = Units::after_start_codes(&stream)
+        .unwrap()
+        .map(Result::unwrap)
+        .take(7)
+        .collect::<Vec<_>>();
+    assert_eq!(units[0].kind, Nal::Delimiter);
+    assert_eq!(units[1].kind, Nal::SequenceSet);
+    assert_eq!(units[2].kind, Nal::PictureSet);
+    assert_eq!(units[3].bytes, period);
+    assert_eq!(units[4].bytes, info);
+    assert_eq!(units[5].bytes, timing);
+    assert_eq!(units[6].kind, Nal::IdrSlice);
+
+    let mut unknown = track.clone();
+    unknown.samples[0].body[7] ^= 1;
+    assert_eq!(refused(unknown), Refusal::TransportPicture);
+    let first = &mut track.samples[0].body;
+    first[3] += 3;
+    first.splice(24..24, [3, 1, 0xff]);
+    assert_eq!(refused(track), Refusal::TransportPicture);
+}
+
+#[test]
+fn one_buffering_period_for_each_hrd_random_access_picture() {
+    let mut missing = video();
+    let period = missing.samples[0].body.drain(..15).collect::<Vec<_>>();
+    assert_eq!(refused(missing), Refusal::TransportPicture);
+    let mut duplicate = video();
+    duplicate.samples[0].body.splice(..0, period.clone());
+    assert_eq!(refused(duplicate), Refusal::TransportPicture);
+
+    let mut track = video();
+    track.samples[1]
+        .body
+        .splice(..0, [0, 0, 0, 5, 6, 6, 1, 0xc4, 0x80]);
+    assert_eq!(refused(track.clone()), Refusal::TransportPicture);
+    track.samples[1].body.splice(..0, period);
+    assert!(source(track).plan_as(TS).is_ok());
 }

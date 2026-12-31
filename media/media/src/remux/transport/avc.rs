@@ -35,6 +35,7 @@ impl<'a> Avc<'a> {
         let mut sequences = 0;
         let mut pictures = 0;
         for unit in &setup.sets {
+            Self::check(unit.bytes)?;
             match unit.kind {
                 Kind::SequenceSet if unit.importance != 0 => sequences += 1,
                 Kind::PictureSet if unit.importance != 0 => pictures += 1,
@@ -93,10 +94,12 @@ impl<'a> Avc<'a> {
     ) -> Result<AvcAccessUnit<'_>, Refusal> {
         let units = || Units::sized(sample, self.setup.size_len);
         let mut delimiter = None;
+        let mut messages = Messages::default();
         let mut previous: Option<Slice> = None;
         let mut filler = false;
         for unit in units() {
             let unit = unit?;
+            Self::check(unit.bytes)?;
             match unit.kind {
                 // Some MP4 muxers prepend encoder SEI to the first sample.
                 // Move its one delimiter ahead of that SEI for Annex B.
@@ -107,7 +110,9 @@ impl<'a> Avc<'a> {
                 {
                     delimiter = Some(unit.bytes);
                 }
-                Kind::Information if previous.is_none() && unit.importance == 0 => {}
+                Kind::Information if previous.is_none() && unit.importance == 0 => {
+                    messages.add(unit)?;
+                }
                 Kind::Slice | Kind::IdrSlice if !filler => {
                     let slice = self.sets.slice(&unit)?;
                     if delimiter.is_some_and(|aud| !Self::permits(aud[1] >> 5, slice.kind))
@@ -142,6 +147,7 @@ impl<'a> Avc<'a> {
         }
         let last = previous.ok_or(Refusal::EmptyFrame)?;
         let random_access = last.idr.is_some();
+        let period = messages.check(&last)?;
 
         // Repeat the parameter sets before any SEI that might refer to
         // them. Never infer random access from the MP4 sync table alone.
@@ -152,9 +158,12 @@ impl<'a> Avc<'a> {
                 Self::append(&mut self.bytes, unit.bytes)?;
             }
         }
+        if let Some(bytes) = period {
+            Self::append(&mut self.bytes, bytes)?;
+        }
         for unit in units() {
             let Unit { kind, bytes, .. } = unit?;
-            if kind != Kind::Delimiter {
+            if kind != Kind::Delimiter && Some(bytes) != period {
                 Self::append(&mut self.bytes, bytes)?;
             }
         }
@@ -177,10 +186,10 @@ impl<'a> Avc<'a> {
         }
     }
 
-    /// Bound expanded pictures too. A start code inside a sized NAL
+    /// A start code inside a sized NAL
     /// unit would split it. A final zero becomes padding in Annex B.
     //~ models itu-t-h264#7.4.1
-    fn append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Refusal> {
+    fn check(bytes: &[u8]) -> Result<(), Refusal> {
         let bad_escape = |(i, group): (usize, &[u8])| match group {
             [0, 0, 0..=2] => true,
             [0, 0, 3] => bytes.get(i + 3).is_some_and(|&next| next > 3),
@@ -190,6 +199,11 @@ impl<'a> Avc<'a> {
         {
             return Err(Refusal::TransportPicture);
         }
+        Ok(())
+    }
+
+    /// Bound expanded pictures including delimiters and parameter sets.
+    fn append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Refusal> {
         let size = 4 + bytes.len();
         let total = out.len() as u64 + size as u64;
         if total > Input::LARGEST_FRAME || out.try_reserve(size).is_err() {
@@ -198,5 +212,60 @@ impl<'a> Avc<'a> {
         out.extend_from_slice(&[0, 0, 0, 1]);
         out.extend_from_slice(bytes);
         Ok(())
+    }
+}
+
+/// Supplemental messages that affect sequence activation in one access unit.
+#[derive(Default)]
+struct Messages<'a> {
+    /// Number of SEI units already seen.
+    count: usize,
+
+    /// Whether the first unit contains only the x264 encoder identification.
+    encoder: bool,
+
+    /// Sequence identifier and complete NAL unit of the buffering period.
+    period: Option<(u8, &'a [u8])>,
+
+    /// A recovery point can require a buffering period even without an IDR.
+    recovery: bool,
+}
+
+impl<'a> Messages<'a> {
+    /// UUID of the encoder information x264 puts before the first access unit.
+    const X264: [u8; 16] = 0xdc45_e9bd_e6d9_48b7_962c_d820_d923_eeef_u128.to_be_bytes();
+
+    /// A buffering period must be the first message in the first SEI.
+    /// Some MP4 files prepend the x264 identification before that unit
+    /// and even before the AUD. Only move a standalone period past it.
+    //~ models itu-t-h264#7.4.1.2
+    fn add(&mut self, unit: Unit<'a>) -> Result<(), Refusal> {
+        let sei = unit.sei()?.ok_or(Refusal::TransportPicture)?;
+        if let Some(id) = sei.buffering_period {
+            if self.count != 0 && !(self.count == 1 && self.encoder && sei.messages == 1) {
+                return Err(Refusal::TransportPicture);
+            }
+            self.period = Some((id, unit.bytes));
+        }
+        if self.count == 0 {
+            self.encoder = sei.unregistered == Some(Self::X264);
+        }
+        self.count += 1;
+        self.recovery |= sei.recovery_point;
+        Ok(())
+    }
+
+    /// H.264 D.2.2 and E.2.1. No external HRD configuration is supplied.
+    fn check(self, picture: &Slice) -> Result<Option<&'a [u8]>, Refusal> {
+        let hrd = picture
+            .sequence
+            .usability
+            .as_ref()
+            .is_some_and(|v| v.low_delay_hrd.is_some());
+        match self.period {
+            Some((id, bytes)) if hrd && id == picture.sequence.id => Ok(Some(bytes)),
+            None if !hrd || (picture.idr.is_none() && !self.recovery) => Ok(None),
+            _ => Err(Refusal::TransportPicture),
+        }
     }
 }
