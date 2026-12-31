@@ -888,8 +888,8 @@ fn the_first_displayed_picture_anchors_an_open_gop() {
                 frame(134, 1),
             ];
 
-            // An in-band set must not end the search for the first VCL unit.
-            blocks[0].body = [nal(33), nal(start)].concat();
+            // The first slice can follow many prefix units and an in-band set.
+            blocks[0].body = [nal(39).repeat(65), nal(33), nal(start)].concat();
             let made = convert(&film(std::slice::from_ref(&entry), &blocks));
             let pts = made.pts(0);
             assert_eq!(pts.len(), blocks.len());
@@ -898,6 +898,31 @@ fn the_first_displayed_picture_anchors_an_open_gop() {
             let length = Span::new(if visible == 0 { 5005 } else { 6006 }, clock);
             assert_plays(&made.edits(0)[0], pts[visible], length);
         }
+    }
+}
+
+#[test]
+fn cuts_in_both_containers_start_at_the_first_displayable_picture() {
+    let setup = hevc(4, &[(0xA0, true), (0xA1, true), (0xA2, true)]);
+    let duration = element(&[0x23, 0xE3, 0x83], &100_000_000_u32.to_be_bytes());
+    let entry = video_as(HEVC, &setup, &[], &[duration]);
+    let frame = |time, number: u8| Put {
+        key: number == 21,
+        body: sized(4, &[number << 1, 1, 0x80]),
+        ..Put::new(1, time, 0)
+    };
+    let clip = film(
+        &[entry],
+        &[frame(0, 21), frame(-100, 8), frame(100, 1), frame(200, 1)],
+    );
+    for name in ["new.mkv", "new.mp4"] {
+        let cut =
+            |from, to| Made::try_to(name, &clip, |source| source.range(millis(from)..millis(to)));
+        cut(210, 250).expect("the last picture is still on");
+        assert!(
+            matches!(cut(310, 350).err(), Some(ErrorKind::NothingPlays)),
+            "{name}"
+        );
     }
 }
 

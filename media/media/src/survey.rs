@@ -67,6 +67,9 @@ pub(crate) struct Shown {
     pub(crate) to: i64,
 
     pub(crate) key: bool,
+
+    /// No frame in this block can be displayed. Keep its index for copying.
+    suppressed: bool,
 }
 
 /// What a cut takes of a file.
@@ -118,6 +121,7 @@ impl Shown {
             from: time.start,
             to: time.end,
             key,
+            suppressed: false,
         }
     }
 
@@ -144,6 +148,7 @@ impl Shown {
             from,
             to: to.unwrap_or(i64::MAX),
             key: block.key,
+            suppressed: false,
         })
     }
 
@@ -191,12 +196,12 @@ impl Survey {
         self.lanes.get(track as usize)?.blocks.get(at)
     }
 
-    /// Takes note of the next block of the file.
-    pub(crate) fn add(&mut self, block: &Block) -> Result<(), ErrorKind> {
+    /// Records one entry per block, even if it has no displayable frame.
+    pub(crate) fn add(&mut self, block: &Block, first: Option<i64>) -> Result<(), ErrorKind> {
         let lane = self.lanes.get_mut(block.track as usize);
         // The file had fewer tracks when it was opened.
         let lane = lane.ok_or(ErrorKind::Changed)?;
-        let Some(shown) = Shown::of(block) else {
+        let Some(mut shown) = Shown::of(block) else {
             lane.is_scaled = true;
             return Ok(());
         };
@@ -204,12 +209,17 @@ impl Survey {
             return Err(ErrorKind::refused(None, WriteError::TooMany(Id::BLOCK)));
         }
         self.count += 1;
+        if let Some(first) = first {
+            shown.from = first;
+        } else {
+            shown.suppressed = true;
+        }
         lane.blocks.push(shown);
         Ok(())
     }
 
     /// Works out what to take of the tracks `kept`, given when to start and end. Both count from the first
-    /// block of the source.
+    /// displayable block of the source.
     pub(crate) fn cut(
         &self,
         (from, to): (Duration, Option<Duration>),
@@ -221,7 +231,7 @@ impl Survey {
         if let Some(&track) = scaled.next() {
             return Err(ErrorKind::refused(Some(track), WriteError::ScaledTrack));
         }
-        let all = self.lanes.iter().flat_map(|lane| &lane.blocks);
+        let all = self.lanes.iter().flat_map(Lane::visible);
         let zero = all.map(|shown| shown.from).min();
         let zero = zero.ok_or(ErrorKind::NoFrames)?;
         let span = Span {
@@ -323,7 +333,7 @@ impl Survey {
         let latest = exact.saturating_add_unsigned(Exact::AFTER.subsec_nanos().into());
         // It is the same whichever tracks are kept, so that files cut from one source fit together.
         let lead = self.lanes.iter().find(|lane| lane.kind == Kind::Video);
-        let pictures = lead.into_iter().flat_map(|lane| &lane.blocks);
+        let pictures = lead.into_iter().flat_map(Lane::visible);
         let starts = pictures.map(|shown| shown.from);
         let close = starts.filter(|start| (earliest..latest).contains(start));
         let ticks = time.checked_add(self.tick / 2)? / self.tick;
@@ -356,15 +366,19 @@ impl Lane {
         Self::new(Kind::Other, Vec::new(), 0, 1, i64::MIN..i64::MAX)
     }
 
+    fn visible(&self) -> impl Iterator<Item = &Shown> {
+        self.blocks.iter().filter(|shown| !shown.suppressed)
+    }
+
     /// When the last block starts that plays.
     fn last_start(&self) -> Option<i64> {
-        let starts = self.blocks.iter().map(|shown| shown.from);
+        let starts = self.visible().map(|shown| shown.from);
         starts.filter(|&start| start < self.window.end).max()
     }
 
     /// When it ends, as far as that is known.
     fn end(&self) -> Option<i64> {
-        let end = self.blocks.iter().map(Shown::known_end).max()?;
+        let end = self.visible().map(Shown::known_end).max()?;
         Some(end.min(self.window.end))
     }
 
@@ -391,7 +405,7 @@ impl Lane {
     /// The block that started last by `time`, and of several the last that is stored.
     fn latest_by(&self, time: i64) -> Option<usize> {
         let blocks = self.blocks.iter().enumerate();
-        let begun = blocks.filter(|(_, shown)| shown.from <= time);
+        let begun = blocks.filter(|(_, shown)| !shown.suppressed && shown.from <= time);
         begun.max_by_key(|(_, shown)| shown.from).map(|(at, _)| at)
     }
 
@@ -399,7 +413,7 @@ impl Lane {
     /// however short it is. Any other stays until the next.
     fn picture_at(&self, time: i64) -> Option<usize> {
         let at = self.latest_by(time)?;
-        let is_last = || self.blocks.iter().all(|shown| shown.from <= time);
+        let is_last = || self.visible().all(|shown| shown.from <= time);
         let shown = &self.blocks[at];
         let is_on = shown.to > time || shown.from == time || !is_last();
         (is_on && time < self.window.end).then_some(at)
@@ -409,7 +423,9 @@ impl Lane {
     fn keyframe_for(&self, at: usize) -> Option<usize> {
         let blocks = self.blocks[..=at].iter().enumerate();
         // Those that are shown later are not what it depends on.
-        let keys = blocks.filter(|(_, shown)| shown.key && shown.from <= self.blocks[at].from);
+        let keys = blocks.filter(|(_, shown)| {
+            !shown.suppressed && shown.key && shown.from <= self.blocks[at].from
+        });
         keys.max_by_key(|(_, shown)| shown.from).map(|(at, _)| at)
     }
 
@@ -424,7 +440,7 @@ impl Lane {
                 Some(self.blocks[key].from.max(self.window.start))
             }
             Some(key) => Some(self.blocks[key].from),
-            None => self.blocks.iter().map(|shown| shown.from).min(),
+            None => self.visible().map(|shown| shown.from).min(),
         }
     }
 
@@ -464,11 +480,11 @@ impl Lane {
 
     fn start_video(&self, take: &mut Take) -> Start {
         // If nothing is before, nothing has to be left out.
-        let is_first = self.blocks.iter().all(|shown| shown.from >= take.from);
+        let is_first = self.visible().all(|shown| shown.from >= take.from);
         let on = self.picture_at(take.from).filter(|_| !is_first);
         let Some(at) = on else {
             // It starts then or later, or not at all.
-            let is_key = self.blocks.first().is_none_or(|shown| shown.key);
+            let is_key = self.visible().next().is_none_or(|shown| shown.key);
             return if is_key {
                 Start::Late(0)
             } else {
@@ -483,7 +499,8 @@ impl Lane {
         }
         // Another track decided when to start, so it has to wait for the next keyframe.
         let blocks = self.blocks.iter().enumerate();
-        let later = blocks.filter(|(_, shown)| shown.key && shown.from >= take.from);
+        let later =
+            blocks.filter(|(_, shown)| !shown.suppressed && shown.key && shown.from >= take.from);
         let next = later.min_by_key(|(_, shown)| shown.from);
         if key.is_none() {
             return Start::Keyless;
@@ -503,7 +520,8 @@ impl Lane {
     /// depend on any that is stored before it. `take` has no end yet.
     fn last_picture(&self, take: &Take, to: i64) -> i64 {
         let blocks = self.blocks.iter().enumerate();
-        let taken = blocks.filter(|&(at, shown)| take.times(at, shown).is_some());
+        let taken =
+            blocks.filter(|&(at, shown)| !shown.suppressed && take.times(at, shown).is_some());
         let starts: Vec<_> = taken.map(|(_, shown)| shown.from).collect();
         let Some(last) = starts.iter().rposition(|&start| start < to) else {
             return to;
@@ -531,14 +549,14 @@ impl Lane {
             }
         }
         // Those that are over by the end of the track are not needed, but the last one here is.
-        let end = end.or_else(|| self.blocks.iter().map(Shown::known_end).max());
+        let end = end.or_else(|| self.visible().map(Shown::known_end).max());
         let end = end.unwrap_or(to).min(self.window.end);
         end.max(latest.saturating_add(self.tick))
     }
 
     /// How much is missing at `from` of a block that starts before and is still on, if it says so.
     fn unheard(&self, from: i64) -> i64 {
-        let starts = self.blocks.iter().map(|shown| shown.from);
+        let starts = self.visible().map(|shown| shown.from);
         let next = starts.filter(|&start| start >= from).min();
         let before = self.blocks.iter().filter(|shown| shown.from < from);
         let before = before.max_by_key(|shown| shown.from);
@@ -560,7 +578,7 @@ impl Cut {
         let (from, to) = lane.within(self.from, self.to, plays);
         let (take, start) = lane.take(from, to);
         let mut blocks = lane.blocks.iter().enumerate();
-        if !blocks.any(|(at, shown)| take.times(at, shown).is_some()) {
+        if !blocks.any(|(at, shown)| !shown.suppressed && take.times(at, shown).is_some()) {
             self.caveats.push(Caveat::LeftOut { track });
             return;
         }

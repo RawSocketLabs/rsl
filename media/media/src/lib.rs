@@ -160,6 +160,7 @@ mod conversion;
 mod error;
 mod exact;
 mod flac;
+mod hevc;
 mod input;
 mod language;
 mod look;

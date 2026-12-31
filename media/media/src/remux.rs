@@ -8,6 +8,7 @@ use media_matroska::{Block, DocType, Element, Entry, Event, Gone, Id, Index, Pre
 use media_types::Packing;
 use media_vp9::Image;
 
+use crate::hevc::Headers;
 use crate::input::Input;
 use crate::note::{Note, Notes};
 use crate::origin::Reading;
@@ -152,6 +153,7 @@ impl<'a> Remux<'a> {
             Some(range) => {
                 let mut survey = Survey::new(stored, source.tracks());
                 let mut scan = Scan::new(input(file.again()?));
+                let mut hevc: Vec<_> = stored.tracks.iter().map(Headers::of).collect();
                 let mut alpha = vec![false; stored.tracks.len()];
                 for &index in &tracks {
                     let i = index as usize;
@@ -166,7 +168,14 @@ impl<'a> Remux<'a> {
                             block.key = stored.tracks[i].timing.packing == Packing::Whole
                                 && Self::starts_both(&block, &mut scan.source)?;
                         }
-                        survey.add(&block)?;
+                        let shown =
+                            if let Some(headers) = hevc.get_mut(i).ok_or(ErrorKind::Changed)? {
+                                let packing = &stored.tracks[i].timing.packing;
+                                headers.shown(&mut scan.source, &block, packing)?
+                            } else {
+                                block.pts
+                            };
+                        survey.add(&block, shown)?;
                     }
                 }
                 Some(survey.cut(range, &tracks)?)

@@ -21,10 +21,11 @@ use media_types::{Clock, Packing};
 
 use self::coding::{Coded, Seen, Sounding};
 use self::look::Look;
-use self::sets::{Avc, Hevc, Search};
+use self::sets::{Avc, Search};
 use self::times::{Frame, Rhythm, Timeline};
 use super::packets::{Made, Packets};
 use super::{Header, Splice, Spliced, Strand};
+use crate::hevc::Headers;
 use crate::input::Input;
 use crate::language;
 use crate::note::{Note, Notes};
@@ -58,8 +59,8 @@ struct Strip<'a> {
     /// Looks for parameter sets in the frames, until some are found.
     search: Option<Search>,
 
-    /// We started at a CRA or BLA and are still reading its leading pictures.
-    leading: bool,
+    /// HEVC access points and in-band parameter sets, even on omitted tracks.
+    hevc: Option<Headers>,
 
     /// How much of the first frame is not to be heard, in nanoseconds.
     cut_before: u64,
@@ -402,10 +403,10 @@ impl<'a> Strip<'a> {
     fn new(track: &'a MatroskaTrack, is_wanted: bool) -> Self {
         let setup = track.setup();
         let setup = setup.as_deref().unwrap_or_default();
-        let search = match Codec::of_matroska(&track.codec) {
-            Codec::H264 if is_wanted => Avc::of(setup).map(|avc| avc.search()),
-            Codec::H265 => Hevc::of(setup).map(|hevc| hevc.search()),
-            _ => None,
+        let (search, hevc) = match Codec::of_matroska(&track.codec) {
+            Codec::H264 if is_wanted => (Avc::of(setup).map(|avc| avc.search()), None),
+            Codec::H265 => (None, Headers::new(setup)),
+            _ => (None, None),
         };
         Self {
             track,
@@ -414,7 +415,7 @@ impl<'a> Strip<'a> {
             frames: Vec::new(),
             seen: Seen::default(),
             search,
-            leading: false,
+            hevc,
             cut_before: 0,
             cut_after: None,
         }
@@ -441,7 +442,13 @@ impl<'a> Strip<'a> {
     /// Reads what is needed of the start of a frame.
     fn look_into(&mut self, frame: &mut Frame, source: &mut Input<'_>) -> Result<(), ErrorKind> {
         let end = frame.at + u64::from(frame.len);
-        if self.track.timing.packing != Packing::Whole || end > source.len {
+        let packing = &self.track.timing.packing;
+        if let Some(hevc) = &mut self.hevc {
+            let facts = hevc.inspect(source, frame.at..end, packing)?;
+            frame.suppressed = facts.suppressed;
+            self.seen.has_sets |= facts.sets;
+        }
+        if *packing != Packing::Whole || end > source.len {
             return Ok(());
         }
         if self.seen.first.is_empty() && (frame.key || self.is_sound()) {
@@ -455,21 +462,11 @@ impl<'a> Strip<'a> {
             let known = self.seen.shortest.into_iter().chain(frame.samples);
             self.seen.shortest = known.min();
         }
-        if let Some(search) = &self.search {
-            let (has_sets, slice) = search.inspect(frame.at..end, source)?;
-            self.seen.has_sets |= has_sets;
-
-            // At the start of an HEVC sequence only RADL pictures are
-            // displayable before the first random access picture (8.1.3).
-            self.leading = match slice {
-                Some(16 | 21) => self.frames.is_empty(),
-                Some(6..=9) => self.leading,
-                _ => false,
-            };
-            frame.suppressed = self.leading && matches!(slice, Some(8 | 9));
-            if !self.leading && (self.seen.has_sets || !self.is_wanted) {
-                self.search = None;
-            }
+        if let Some(search) = &self.search
+            && search.inspect(frame.at..end, source)?
+        {
+            self.seen.has_sets = true;
+            self.search = None;
         }
         Ok(())
     }
