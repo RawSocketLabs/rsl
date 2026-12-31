@@ -25,7 +25,7 @@ use contexts::Contexts;
 use media_picture::Picture;
 use segments::Pending;
 
-use crate::{Error, Kind, Sets, Unit};
+use crate::{Error, Kind, Sets, Unit, Usability};
 
 /// Decodes base-layer H.265 pictures, one NAL unit at a time.
 ///
@@ -55,6 +55,11 @@ pub struct Shown {
 
     /// The time supplied with the first slice.
     pub time: Option<i64>,
+
+    /// Presentation hints from the active sequence, including the sample
+    /// aspect ratio and the additional display window. A later parameter
+    /// set replacement has no effect on a picture waiting for output.
+    pub usability: Option<Usability>,
 }
 
 /// One sample representation covers every plane of a picture.
@@ -195,9 +200,10 @@ impl Decoder {
             self.current = Some(current);
             return Ok(());
         }
+        let usability = segment.sets.sequence.usability;
         match current {
-            Current::Eight(p) => self.buffer.complete(p),
-            Current::Sixteen(p) => self.buffer.complete(p),
+            Current::Eight(p) => self.buffer.complete(p, usability),
+            Current::Sixteen(p) => self.buffer.complete(p, usability),
         }
     }
 }

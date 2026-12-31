@@ -503,7 +503,11 @@ impl Buffer {
         Ok(candidates)
     }
 
-    pub(super) fn complete<S: Sample>(&mut self, picture: Pending<S>) -> Result<(), Error> {
+    pub(super) fn complete<S: Sample>(
+        &mut self,
+        picture: Pending<S>,
+        usability: Option<crate::Usability>,
+    ) -> Result<(), Error> {
         let order = picture.order;
         let output = picture.slice.output;
         let mut origins = [Identity::default(); 16];
@@ -527,6 +531,7 @@ impl Buffer {
             shown: Shown {
                 picture: picture.frame.into(),
                 time: picture.time,
+                usability,
             },
             origins,
             field: picture.map.field,
@@ -644,6 +649,7 @@ mod tests {
             shown: Shown {
                 picture: frame.into(),
                 time: Some(i64::from(poc)),
+                usability: None,
             },
             origins: [Identity::default(); 16],
             field: Vec::new(),

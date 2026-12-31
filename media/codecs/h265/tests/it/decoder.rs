@@ -178,6 +178,38 @@ fn intra(number: u8, poc: u32) -> Vec<u8> {
 }
 
 #[test]
+fn delayed_frames_keep_the_display_information_they_were_decoded_with() {
+    let sequence = Put::before_pcm(0, 16, 16, 8)
+        .bits("0")
+        .ue(0)
+        .bits("0 0 0 1 1")
+        .u(8, 16)
+        .bits("0 0 0 0 0 0 1")
+        .ue(0)
+        .ue(1)
+        .ue(2)
+        .ue(0)
+        .bits("0 0 0");
+    let mut decoder = Decoder::new(sets(sequence, Put::picture(0, 0)), 4096);
+    push(&mut decoder, &unit(idr(), FLAT), 10).unwrap();
+    assert!(decoder.next_picture().is_none());
+
+    // The next IDR releases the first frame after replacing the SPS at ID 0.
+    push(&mut decoder, &Put::sequence(0, 16, 16, 8).finish(33), 11).unwrap();
+    push(&mut decoder, &unit(idr(), FLAT), 12).unwrap();
+    let first = decoder.next_picture().unwrap();
+    let vui = first.usability.unwrap();
+    assert_eq!(vui.aspect_ratio, Some((2, 1)));
+    let edges = vui.display.unwrap();
+    assert_eq!((edges.right, edges.top), (2, 4));
+    flat(first, 16, 16, 8, 10);
+    decoder.finish().unwrap();
+    let second = decoder.next_picture().unwrap();
+    assert_eq!(second.usability, None);
+    flat(second, 16, 16, 8, 12);
+}
+
+#[test]
 fn rasl_output_depends_on_the_associated_irap_and_sequence_boundary() {
     let mut decoder = Decoder::new(simple(16, 16, 8), 4096);
     for (number, poc) in [(21, 3), (8, 1), (6, 2)] {
