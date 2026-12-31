@@ -53,6 +53,7 @@ extern crate alloc;
 
 mod adaptation;
 mod continuity;
+mod mux;
 mod pes;
 mod programs;
 mod reader;
@@ -64,6 +65,7 @@ use core::fmt;
 pub use adaptation::{Adaptation, ClockReference};
 use bnb::{bitfield, u2, u4, u13};
 pub use continuity::{Continuity, Sequence};
+pub use mux::{AvcAccessUnit, AvcMuxer, AvcPackets, MuxError};
 pub use pes::{Pes, PesEnd, PesError, PesEvent, PesHeader};
 pub use programs::{Change, Programs};
 pub use reader::{ReadError, Reader, Step};

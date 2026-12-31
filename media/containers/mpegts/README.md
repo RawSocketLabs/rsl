@@ -140,6 +140,48 @@ For MPEG-2 video it belongs to the unit containing the first picture start
 code that begins here. The parser leaves DTS inference and clock unwrapping
 to the caller.
 
+## Write an H.264 transport stream
+
+Use `AvcMuxer` for one video program. Give it complete Annex B access units
+in **decode order**. The first must be a random access point. Include a
+four-byte start code and access unit delimiter first in each picture, then
+the active parameter sets at each random access point. The caller verifies
+the picture boundaries and marks independent pictures.
+
+```rust
+use media_mpegts::{AvcAccessUnit, AvcMuxer};
+
+fn write_video<'a>(
+    pictures: impl IntoIterator<Item = AvcAccessUnit<'a>>,
+    mut out: impl std::io::Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut mux = AvcMuxer::default();
+    for picture in pictures {
+        for packet in mux.packets(picture)? {
+            out.write_all(&packet)?;
+        }
+    }
+    out.write_all(&mux.finish()?)?;
+    out.flush()?;
+    Ok(())
+}
+```
+
+Keep PTS and DTS on the same unwrapped 90 kHz clock. One example at
+30000/1001 fps starts with DTS 18000, 21003, 24006 and PTS 24006, 33015,
+27009. The first clock reference is at zero. Only the output fields wrap.
+Each DTS step must be 1 to 63000 ticks, and each PTS must be at or after
+its DTS. To move a timeline, shift both clocks by the same amount.
+
+Program 1 uses PID 0x1000 for its map and 0x0100 for both PCR and video.
+Each access unit starts a PES. It carries a length when that fits in 16 bits.
+The first packet carries a clock 200 ms ahead of decoding. The writer inserts
+clock-only packets for gaps over 100 ms. Append the packet from `finish` even
+for one picture. Drain each iterator before asking for the next one.
+
+This is variable-rate file output. Transmission pacing, decoder buffer
+verification, additional programs and audio multiplexing are outside this writer.
+
 ## Specification
 
 The workspace pins the open August 2023 edition of ITU-T H.222.0. To read the

@@ -1,5 +1,6 @@
 //! Transport packets assembled independently of the reader.
 
+mod mux;
 mod pes;
 mod programs;
 mod reader;

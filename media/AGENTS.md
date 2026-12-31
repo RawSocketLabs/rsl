@@ -29,6 +29,9 @@ and makes thumbnails of video and images.
   `Source::elementary` replays the full transport into a bounded scanner, first validating program and
   PES continuity and counting bytes, then writing just the payload on a second pass. A valid unbounded
   video PES at EOF does not establish that its last picture is complete.
+  `AvcMuxer` emits a variable-rate single-program transport, one PES per complete Annex B access unit.
+  Feed pictures in decode order on an unwrapped 90 kHz clock, drain each iterator, then append the
+  final PCR packet from `finish`. The muxer owns the packet counters and table schedule, with no I/O.
 - `containers/matroska/` (`media-matroska`) — reads Matroska and WebM, and copies blocks into new
   files. `Reader` takes bytes at known offsets and gives `Event`s; it asks for headers and never for
   frames. `Index` takes the blocks of a new file, all before the first byte of it, and gives a `Plan`: which
