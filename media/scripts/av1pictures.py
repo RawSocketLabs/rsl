@@ -16,7 +16,7 @@ With `--clip`, it writes some of the random streams one after another into a fil
 checksum of their pictures.
 
 This is plain python3, without uv, as it only uses the standard library and the libdav1d of the system, which it loads with
-ctypes. dav1d runs without its assembler code, on one thread and without film grain.
+ctypes. dav1d runs without its assembler code, on one thread, applying any film grain at display time.
 """
 
 import argparse
@@ -128,7 +128,8 @@ def expected(stream, filters):
     settings = Settings()
     dav1d.dav1d_default_settings(byref(settings))
     settings.threads = settings.delay = 1
-    settings.grain = settings.all_layers = 0
+    settings.grain = 1
+    settings.all_layers = 0
     settings.filters = filters
     settings.logger = Pair()
     context = c_void_p()

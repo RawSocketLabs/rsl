@@ -306,7 +306,10 @@ impl Cdfs {{
     masters = [numbers(text, f"Wedge_Master_{name}") for name in ("Vertical", "Oblique_Even", "Oblique_Odd")]
     assert len(codebook) == 3 and all(len(group) == 16 for group in codebook)
     assert all(len(row) == 64 and max(row) == 64 for row in masters)
+    gaussian = numbers(text, "Gaussian_Sequence")
+    assert len(gaussian) == 2048 and all(-2048 <= value < 2048 and value % 4 == 0 for value in gaussian)
     tables = [
+        constant("White noise samples for film grain (`Gaussian_Sequence`).", "GAUSSIAN", "i16", gaussian),
         constant("Weights for overlapping edges of 2 to 32 samples (`Obmc_Mask`).", "OVERLAP", "u8",
                  sum((numbers(text, f"Obmc_Mask_{size}") for size in (2, 4, 8, 16, 32)), [])),
         constant("Direction and offsets of a wedge (`Wedge_Codebook`).", "WEDGES", "u8", codebook),
@@ -359,7 +362,7 @@ impl Cdfs {{
             [[e0, e1] for _, e0, _, e1 in guided],
         ),
     ]
-    header = """//! Tables for reconstruction and filters (sections 7.11, 7.12, 7.16 and 7.17).
+    header = """//! Tables for reconstruction, filters and film grain (sections 7.11, 7.12, 7.16, 7.17 and 7.18).
 //! `media/scripts/av1tables.py` writes this file.
 """
     files = {

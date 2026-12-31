@@ -19,11 +19,14 @@ pub(crate) struct Kept {
     /// Header attached to the final samples, shared with the header reader.
     pub(crate) frame: Arc<Frame>,
 
-    /// Filtered, widened samples, shared by all displays of this frame.
+    /// Filtered, widened samples before film grain, used for every prediction.
     pub(crate) picture: Picture,
 
     /// Whether any samples or state used in prediction were damaged.
     pub(crate) is_damaged: bool,
+
+    /// Skip grain on incomplete frames so that lost regions stay gray, including on redisplay.
+    pub(crate) has_gaps: bool,
 
     /// The probabilities for the next frame, unless the tile they were to come from was lost.
     probabilities: Option<Probabilities>,
@@ -254,6 +257,7 @@ impl<S: Pixel> State<S> {
         let mut motion = core::mem::take(&mut refs.motion);
         motion.save(&frame, &self.blocks);
         Kept {
+            has_gaps: self.has_gaps,
             picture: self.finish(&frame).into(),
             frame,
             is_damaged,

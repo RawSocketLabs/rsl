@@ -7,16 +7,21 @@ use crate::put::{FRAME_HEADER, Put, SEQUENCE};
 /// A sequence of so many columns of 64 samples and 64 rows, in which frames are shown in an order with 4 bits, and motion
 /// can be predicted from that of other frames. Nearly nothing else is on.
 pub(crate) fn sequence(columns: u32, layers: u32) -> Put {
-    sequence_with(columns, layers, "0 0 0")
+    sequence_with(columns, layers, "0 0 0", false)
 }
 
-/// The same with these bits for superres, CDEF and restoration.
-fn sequence_with(columns: u32, layers: u32, filters: &str) -> Put {
+/// A sequence of the same size in which frames can also signal film grain.
+pub(crate) fn grain_sequence(columns: u32) -> Put {
+    sequence_with(columns, 0, "0 0 0", true)
+}
+
+/// The same with these bits for superres, CDEF and restoration, and the final film grain flag.
+fn sequence_with(columns: u32, layers: u32, filters: &str, grain: bool) -> Put {
     let start = Put::new().bits("000 0 0  0 0 00000").u(12, layers).u(5, 0);
     let size = start.u(4, 12).u(4, 11);
     let size = size.u(13, 64 * columns - 1).u(12, 63).bits("0");
     let tools = size.bits("0 0 0  0 0 0 0  1 0 1  0 0 011").bits(filters);
-    tools.bits("0 0 0 0 00 0  0")
+    tools.bits("0 0 0 0 00 0").u(1, grain.into())
 }
 
 /// The header of a frame of that sequence.
@@ -297,7 +302,7 @@ fn a_frame_without_loss_has_one_quantizer() {
 #[test]
 fn a_frame_without_loss_can_be_restored_after_superres() {
     let mut headers = Headers::new();
-    let sequence = sequence_with(1, 0, "1 0 1").unit(SEQUENCE);
+    let sequence = sequence_with(1, 0, "1 0 1", false).unit(SEQUENCE);
     last(&mut headers, &sequence).unwrap();
     let read = |superres: &str, rest: &str| {
         // Up to the size, whether it is that of the sequence for showing too, one tile, and a quantizer of 0.
@@ -317,7 +322,7 @@ fn a_frame_without_loss_can_be_restored_after_superres() {
 /// At a denominator of 9 a width of 6 needs 5 coded columns, but its 4:2:0 color would stay at 3 (section 7.16).
 #[test]
 fn upscaling_must_widen_every_plane() {
-    let sequence = sequence_with(1, 0, "1 0 0").unit(SEQUENCE);
+    let sequence = sequence_with(1, 0, "1 0 0", false).unit(SEQUENCE);
     for (width, expected) in [(6, Err(Error::Value("use_superres"))), (7, Ok(()))] {
         let shot = Shot {
             size: Some((width, 64)),

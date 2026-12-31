@@ -6,7 +6,7 @@ use alloc::sync::Arc;
 use core::fmt;
 use core::ops::Shr;
 
-use media_picture::{Frame as Canvas, Picture, Sample};
+use media_picture::{Edges, Frame as Canvas, Picture, Sample};
 
 use crate::frame::Group;
 use crate::tile::{Kept, State, Tile};
@@ -18,8 +18,8 @@ const OUTPUTS: usize = 8;
 /// Decodes pictures from the units of a stream.
 ///
 /// Give it all units from a keyframe on, including frames that are hidden or shown only later. It keeps up to
-/// eight pictures for prediction. Missing references give [`Error::NoReference`], and frames that call for film
-/// grain give [`Error::Unsupported`].
+/// eight pictures for prediction. Missing references give [`Error::NoReference`]. Film grain is added only to
+/// displayed pictures, leaving all reference samples unchanged.
 ///
 /// ```no_run
 /// use media_av1::{Decoder, Units};
@@ -76,6 +76,7 @@ pub struct Shown {
     pub time: Option<i64>,
 
     /// Whether a part of it or a reference it uses is missing or broken. Undecoded areas are gray.
+    /// If an area could not be decoded, the picture is shown without film grain.
     pub is_damaged: bool,
 }
 
@@ -86,6 +87,9 @@ struct Current {
     time: Option<i64>,
 
     samples: Samples,
+
+    /// The unpadded output for film grain, reserved before decoding so finishing cannot fail.
+    display: Option<Picture>,
 
     /// The number of the tile that comes next.
     next: u32,
@@ -104,9 +108,9 @@ enum Samples {
 
 impl Decoder {
     /// `most` limits the bytes held for pictures, block tables, saved probabilities, motion, segments and buffers
-    /// for prediction and filtering. It counts shared tables and samples once and allows for the largest tables the
-    /// frame can need. It excludes headers, fixed scratch space and allocator overhead, including temporary copies
-    /// when a table grows.
+    /// for prediction and filtering. It includes separate copies for film grain. It counts shared tables and
+    /// samples once and allows for the largest tables the frame can need. It excludes headers, fixed scratch
+    /// space and allocator overhead, including temporary copies when a table grows.
     ///
     /// Take all pictures that are ready with [`next_picture`](Self::next_picture) after each unit. There is room for
     /// eight, including one waiting for a better layer and one still being decoded.
@@ -130,6 +134,8 @@ impl Decoder {
     /// If the unit is broken, or needs something that this crate can't do. The decoder can go on with the next one. If
     /// it had tiles of a frame, the picture comes all the same, with [`Shown::is_damaged`]. If its header can't be read or
     /// asks for what is not supported, there is no picture, and the tiles that follow are skipped.
+    /// If showing an earlier frame with film grain exceeds the limit, the unit is consumed and its reference
+    /// changes still take effect, but it produces no picture.
     ///
     /// On [`Error::OutputFull`] the unit hasn't been read. Take the pictures that are ready and give it again.
     pub fn push(&mut self, unit: &Unit<'_>, time: Option<i64>) -> Result<(), Error> {
@@ -155,8 +161,15 @@ impl Decoder {
                 Some(Header::Again(again)) => {
                     let kept = self.slots[usize::from(again.slot)].clone();
                     let kept = kept.ok_or(Error::NoReference)?;
+
+                    // Restoring a keyframe changes all slots even when there is no room to display it.
                     self.store(Some(&kept));
-                    self.show(&kept, time, unit.layer.unwrap_or_default().spatial);
+                    let display = if kept.has_gaps || kept.frame.grain.is_none() {
+                        None
+                    } else {
+                        self.display(&kept.frame, self.most.saturating_sub(self.bytes()))?
+                    };
+                    self.show(&kept, display, time, unit.layer.unwrap_or_default().spatial);
                 }
                 None => {}
             }
@@ -187,10 +200,42 @@ impl Decoder {
         self.ready.pop_front()
     }
 
+    /// Only a frame with grain needs its own display samples. The reference keeps the original ones.
+    fn display(&self, frame: &Frame, left: u64) -> Result<Option<Picture>, Error> {
+        let Some(grain) = &frame.grain else {
+            return Ok(None);
+        };
+        if grain.luma.is_empty()
+            && !grain.is_from_luma
+            && grain.cb.points.is_empty()
+            && grain.cr.points.is_empty()
+        {
+            return Ok(None);
+        }
+        let format = frame.format();
+        let result = if frame.sequence.bits == 8 {
+            Canvas::<u8>::new(format, Edges::default(), left).map(Picture::from)
+        } else {
+            Canvas::<u16>::new(format, Edges::default(), left).map(Picture::from)
+        };
+        result.map(Some).map_err(|error| match error {
+            media_picture::Error::TooLarge(_) => Error::OverLimit(self.most),
+            _ => Error::Memory,
+        })
+    }
+
     /// Starts a frame, whose tiles come next.
     fn start(&mut self, frame: Arc<Frame>, time: Option<i64>) -> Result<(), Error> {
-        frame.check_support()?;
-        let left = self.most.saturating_sub(self.bytes());
+        frame.check_width()?;
+        let mut left = self.most.saturating_sub(self.bytes());
+        let display = if frame.is_shown {
+            self.display(&frame, left)?
+        } else {
+            None
+        };
+        if let Some(picture) = &display {
+            left -= bytes(picture);
+        }
         let samples = if frame.sequence.bits == 8 {
             State::start(&frame, &self.slots, left).map(|state| Samples::Eight(Box::new(state)))
         } else {
@@ -204,6 +249,7 @@ impl Decoder {
             frame,
             time,
             samples,
+            display,
             next: 0,
             is_damaged: false,
         });
@@ -236,7 +282,12 @@ impl Decoder {
         let kept = Arc::new(current.samples.keep(current.frame, current.is_damaged));
         self.store(Some(&kept));
         if kept.frame.is_shown {
-            self.show(&kept, current.time, kept.frame.layer.spatial);
+            self.show(
+                &kept,
+                current.display,
+                current.time,
+                kept.frame.layer.spatial,
+            );
         }
     }
 
@@ -252,9 +303,17 @@ impl Decoder {
     }
 
     /// Gives a frame out, once it is clear that no better one shows the same.
-    fn show(&mut self, kept: &Kept, time: Option<i64>, layer: u8) {
+    fn show(&mut self, kept: &Kept, display: Option<Picture>, time: Option<i64>, layer: u8) {
+        let picture = if let (Some(grain), Some(mut output)) = (&kept.frame.grain, display)
+            && !kept.has_gaps
+        {
+            grain.render(&kept.picture, &mut output);
+            output
+        } else {
+            kept.picture.clone()
+        };
         let shown = Shown {
-            picture: kept.picture.clone(),
+            picture,
             time,
             is_damaged: kept.is_damaged,
         };
@@ -372,17 +431,14 @@ impl Samples {
 }
 
 impl Frame {
-    /// Refuses it if it needs something that this crate can't do.
-    fn check_support(&self) -> Result<(), Error> {
+    /// The upscaler needs room to widen all planes.
+    fn check_width(&self) -> Result<(), Error> {
         // Upscaling must increase even the width of the narrowest plane (section 7.16).
         let step = self.sequence.layout.step(1).0;
         if self.size.superres_denominator != 8
             && self.size.width.div_ceil(step) <= self.size.coded_width.div_ceil(step)
         {
             return Err(Error::Value("use_superres"));
-        }
-        if self.grain.is_some() {
-            return Err(Error::Unsupported("frames with film grain"));
         }
         Ok(())
     }

@@ -87,7 +87,8 @@ and images.
   Where the header itself is lost, all pictures before it are doubtful to those after it.
   FFmpeg differs from the standard in some places, which `h264pictures.py` names and steers clear of.
 - `codecs/av1/` (`media-av1`) — takes AV1 apart into units (`unit.rs`), and reads the headers of sequences (`sequence.rs`)
-  and frames (`frame/`). `Decoder` (`decoder.rs`) makes pictures in display order. It still refuses film grain.
+  and frames (`frame/`). `Decoder` (`decoder.rs`) makes pictures in display order. `tile/grain.rs` adds film grain
+  to a separate display picture, leaving the samples used for prediction unchanged. Missing areas stay gray.
   `tile/` decodes a tile block by block. `block.rs` and those next to it read what a block says, `coefficients.rs` the
   values of its transforms, `around.rs` and `predict.rs` predict its samples, and `steps.rs` and `inverse.rs` turn the values
   into what is added to them. `motion.rs` predicts where a block is copied from and checks the source against the tile

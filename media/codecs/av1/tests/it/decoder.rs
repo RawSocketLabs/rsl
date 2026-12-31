@@ -3,7 +3,7 @@
 use media_av1::{Decoder, Error, FrameKind, Units};
 use media_picture::Picture;
 
-use crate::frames::{Shot, again, sequence};
+use crate::frames::{Shot, again, grain_sequence, sequence};
 use crate::put::{DELIMITER, FRAME, FRAME_HEADER, Put, SEQUENCE, TILES};
 
 /// Tiles of 64x64 samples that have the same brightness everywhere: 126, 129 and 130. Without values it is 128, as in
@@ -383,6 +383,24 @@ fn pictures_do_not_take_more_than_allowed() {
     assert_eq!(read(one - 1, true), (0, error(one - 1)));
     assert_eq!(read(one, true), (1, error(one)));
 
+    // The display copy is reserved before the tiles come. A grain header with no active plane
+    // still needs only the reference, just like a frame that disables grain altogether.
+    let with_grain = |most, header: Put| {
+        let mut decoder = Decoder::new(most);
+        push(&mut decoder, &grain_sequence(1).unit(SEQUENCE), 0).unwrap();
+        push(&mut decoder, &header.unit(FRAME_HEADER), 0)
+    };
+    let empty = Shot::KEY
+        .put()
+        .bits("1")
+        .u(16, 7)
+        .bits("0000 0  00 00 00 00  0 0");
+    assert_eq!(with_grain(one, empty), Ok(()));
+    assert_eq!(with_grain(one, Shot::KEY.put().bits("0")), Ok(()));
+    let both = one + BYTES;
+    assert_eq!(with_grain(both - 1, grain(Shot::KEY)), error(both - 1));
+    assert_eq!(with_grain(both, grain(Shot::KEY)), Ok(()));
+
     // The last keyframe stays until the next one is complete.
     let two = one + BYTES;
     assert_eq!(read(two - 1, true), (1, error(two - 1)));
@@ -455,4 +473,116 @@ fn a_refused_frame_can_not_be_shown_later() {
     );
     let error = push(&mut decoder, &again(1).unit(FRAME_HEADER), 2).unwrap_err();
     assert_eq!(error, Error::NoReference);
+}
+
+/// One point gives luma grain of constant strength. No color grain or correlated neighbors.
+fn grain(shot: Shot) -> Put {
+    shot.put()
+        .bits("1")
+        .u(16, 12345)
+        .bits("0001")
+        .u(8, 0)
+        .u(8, 200)
+        .bits("0 0000 0000  00 00  00 00  1 0")
+}
+
+/// Visible luma samples of the next 8-bit picture.
+fn brightness(decoder: &mut Decoder, damaged: bool) -> Vec<u8> {
+    let shown = decoder.next_picture().unwrap();
+    assert_eq!(shown.is_damaged, damaged);
+    let Picture::Eight(canvas) = shown.picture else {
+        panic!("expected 8 bits")
+    };
+    canvas.plane(0).rows().flatten().copied().collect()
+}
+
+#[test]
+fn grain_belongs_to_the_display_and_never_the_prediction() {
+    let mut decoder = Decoder::new(1 << 20);
+    push(&mut decoder, &grain_sequence(1).unit(SEQUENCE), 0).unwrap();
+    push(&mut decoder, &grain(REPEATABLE).unit_with(FRAME, &DARK), 1).unwrap();
+    let display = brightness(&mut decoder, false);
+    assert!(display.iter().any(|&sample| sample != 126));
+    for time in 2..=3 {
+        push(&mut decoder, &again(0).unit(FRAME_HEADER), time).unwrap();
+        assert_eq!(brightness(&mut decoder, false), display);
+    }
+
+    // Reuse the stored parameters, changing only the seed. The prediction is still constant.
+    let inherited = Shot::INTER.put().bits("1").u(16, 54321).bits("0 000");
+    push(&mut decoder, &inherited.unit_with(FRAME, &PREDICTED), 4).unwrap();
+    assert_ne!(brightness(&mut decoder, false), display);
+    let clean = Shot::INTER.put().bits("0");
+    push(&mut decoder, &clean.unit_with(FRAME, &PREDICTED), 5).unwrap();
+    assert_eq!(brightness(&mut decoder, false), vec![126; 64 * 64]);
+}
+
+#[test]
+fn grain_preserves_missing_regions_but_runs_after_a_bad_end_mark() {
+    let mut decoder = Decoder::new(1 << 20);
+    push(&mut decoder, &grain_sequence(1).unit(SEQUENCE), 0).unwrap();
+    let open = grain(REPEATABLE);
+    push(&mut decoder, &open.unit(FRAME_HEADER), 1).unwrap();
+    push(&mut decoder, &delimiter(), 2).unwrap();
+    assert_eq!(brightness(&mut decoder, true), vec![128; 64 * 64]);
+    push(&mut decoder, &again(0).unit(FRAME_HEADER), 3).unwrap();
+    assert_eq!(brightness(&mut decoder, true), vec![128; 64 * 64]);
+
+    let extra = open.unit_with(FRAME, &[DARK[0], DARK[1], 1]);
+    assert_eq!(
+        push(&mut decoder, &extra, 4),
+        Err(Error::Value("trailing_bit"))
+    );
+    let marked = brightness(&mut decoder, true);
+    push(&mut decoder, &open.unit_with(FRAME, &DARK), 5).unwrap();
+    assert_eq!(marked, brightness(&mut decoder, false));
+}
+
+#[test]
+fn an_over_budget_display_still_restores_the_clean_keyframe() {
+    const BYTES: u64 = 64 * 64 * 3 / 2;
+    const MOST: u64 = BYTES * 8;
+    let mut decoder = Decoder::new(MOST);
+    push(&mut decoder, &grain_sequence(2).unit(SEQUENCE), 0).unwrap();
+    let hidden = Shot {
+        is_shown: false,
+        tiles: "1 1 0 00",
+        ..Shot::KEY
+    };
+    // Tile group without explicit numbers, then a one-byte size and both tiles.
+    let two = [0, 1, DARK[0], DARK[1], DARK[0], DARK[1]];
+    push(&mut decoder, &grain(hidden).unit_with(FRAME, &two), 0).unwrap();
+
+    // One large and one small reference, then five small displays. Slot 1 holds the small frame.
+    let small = Shot {
+        refreshes: 2,
+        size: Some((64, 64)),
+        ..REPEATABLE
+    };
+    push(&mut decoder, &grain(small).unit_with(FRAME, &LIGHT), 1).unwrap();
+    let show = |slot| again(slot).unit(FRAME_HEADER);
+    for time in 2..=5 {
+        push(&mut decoder, &show(1), time).unwrap();
+    }
+    assert_eq!(push(&mut decoder, &show(1), 6), Err(Error::OverLimit(MOST)));
+
+    // Restoring the large keyframe frees the small reference, leaving only half the space needed.
+    assert_eq!(push(&mut decoder, &show(0), 7), Err(Error::OverLimit(MOST)));
+    assert_eq!(shown(&mut decoder).len(), 5);
+
+    // Slot 1 now has the large keyframe, despite the failed display.
+    let from_restored = Shot {
+        slots: Ok([1; 7]),
+        size: Some((64, 64)),
+        ..Shot::INTER
+    };
+    let unit = from_restored.put().bits("0").unit_with(FRAME, &PREDICTED);
+    push(&mut decoder, &unit, 8).unwrap();
+    assert_eq!(brightness(&mut decoder, false), vec![126; 64 * 64]);
+
+    // The request was consumed. A second display of the same keyframe is invalid.
+    assert_eq!(
+        push(&mut decoder, &show(0), 9),
+        Err(Error::Value("frame_to_show_map_idx"))
+    );
 }

@@ -17,6 +17,9 @@ const COPIES: &[u8] = include_bytes!("../clips/copies.obu");
 /// Eleven streams that refer to earlier pictures.
 pub(crate) const INTER: &[u8] = include_bytes!("../clips/inter.obu");
 
+/// Displayed pictures with film grain, including hidden references and odd sizes.
+pub(crate) const GRAIN: &[u8] = include_bytes!("../clips/grain.obu");
+
 /// Random headers and tiles with upscaling, every filter and all three depths.
 pub(crate) const FILTERED: &[u8] = include_bytes!("../clips/filtered.obu");
 
@@ -70,6 +73,7 @@ fn pictures_of_an_encoder_are_exact() {
         (STILL, 32, 0x36EF_DD94),
         (COPIES, 10, 0x5D0B_2090),
         (INTER, 109, 0xAA4E_A0C9),
+        (GRAIN, 20, 0x24AE_DAA4),
     ] {
         let (pictures, errors) = decode(stream, 1 << 24);
         assert_eq!(errors, []);

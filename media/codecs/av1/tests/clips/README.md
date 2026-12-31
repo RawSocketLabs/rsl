@@ -60,6 +60,11 @@ What [`pictures.rs`](../it/pictures.rs) decodes has to be exactly what dav1d doe
   distance weights, masks from wedges and differences, mixtures with intra predictions, overlapping blocks and
   both local and global warping. There are gray pictures and all three color layouts, with 8, 10 and 12 bits.
   The last stream is a moving 4:4:4 pattern with 10-bit samples and overlapping and warped predictions.
+- `grain.obu` contains eleven streams of libaom test patterns, including odd sizes and a picture with an identity
+  color matrix. The first six and the last have custom film grain parameters in place of the encoder's presets.
+  They cover all four filter radii and shifts, zero and nonzero seeds, luma-only and chroma-only grain and
+  strengths taken from luma. The other four include inter prediction, a frame shown later, inherited grain
+  parameters, and the last partial blocks in 4:2:2 and 4:2:0. The checksum includes the grain added by dav1d.
 - `filtered.obu` uses random tiles like `made.obu`. Its 28 pictures cover the 16 self-guided settings, Wiener filtering,
   all upscaling denominators and restoration stripes ending at or near the bottom of a picture. The clip has 8-, 10-
   and 12-bit samples. Both clips of random tiles have a wrong end mark, but no blocks are missing, so all filters run.

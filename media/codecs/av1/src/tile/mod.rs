@@ -7,6 +7,7 @@ mod canvas;
 mod cdfs;
 mod coefficients;
 mod filters;
+mod grain;
 mod info;
 mod inter;
 mod interpolate;

@@ -1,8 +1,8 @@
 //! Decodes AV1, the video codec of the Alliance for Open Media.
 //!
 //! [`Decoder`] takes units in stream order and returns pictures in display order. It keeps the pictures needed for
-//! prediction and applies deblocking, directional filtering, upscaling and restoration. Frames with film grain still
-//! give [`Error::Unsupported`].
+//! prediction and applies deblocking, directional filtering, upscaling and restoration. Film grain is added when a
+//! picture is shown, including when the stream asks to show an earlier picture again.
 //!
 //! [`Headers`] only reads what a stream says about its sequences and frames:
 //!
