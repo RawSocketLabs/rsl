@@ -8,7 +8,7 @@ use clap::{Args, ValueEnum};
 use media::{Caveat, Container, ErrorKind};
 
 use crate::cut::{Time, parse_time};
-use crate::files::{As, Files};
+use crate::files::{FileKind, Files};
 
 /// Convert sound to WAV, FLAC or Ogg Opus, or video to H.264
 ///
@@ -32,8 +32,9 @@ pub(crate) struct Convert {
     #[command(flatten)]
     files: Files,
 
-    #[command(flatten)]
-    kind: As,
+    /// Pipe output for sound (wav, flac or opus) or video (mp4 or mkv)
+    #[arg(long = "as", value_name = "KIND", hide_possible_values = true)]
+    kind: Option<FileKind>,
 
     /// Encode only video, leaving out sound and all other tracks
     #[arg(long, group = "encoder", conflicts_with_all = ["audio", "audio_track"], value_name = "CODEC")]
@@ -64,7 +65,7 @@ pub(crate) struct Convert {
     fragments: Option<Duration>,
 
     /// Opus bits per second, e.g. 96000 or 96k. Defaults to 64k mono or 128k stereo
-    #[arg(long, conflicts_with = "encoder", value_name = "RATE", value_parser = parse_bitrate)]
+    #[arg(long, conflicts_with_all = ["encoder", "audio", "audio_track", "fragments", "quantizer", "key_interval"], value_name = "RATE", value_parser = parse_bitrate)]
     bitrate: Option<u32>,
 
     /// Choose the video track or the sound track. `rmedia inspect` lists them
@@ -110,7 +111,7 @@ fn parse_bitrate(value: &str) -> Result<u32, &'static str> {
 impl Convert {
     /// Check the destination before waiting for a pipe.
     fn container(&self) -> Result<Container, Box<dyn Error>> {
-        let container = self.kind.container(&self.files)?;
+        let container = self.files.container(self.kind)?;
         if self.bitrate.is_some() && !matches!(container, None | Some(Container::OggOpus { .. })) {
             return Err(Files::wrong("--bitrate needs .opus, .ogg or --as opus"));
         }

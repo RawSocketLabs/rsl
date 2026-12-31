@@ -689,6 +689,53 @@ fn opus_bitrate_checks_the_selected_channel_count() {
 }
 
 #[test]
+fn opus_bitrate_cannot_disable_video_requirements() {
+    let folder = folder(&[]);
+    for extra in [
+        ["--audio", "copy"],
+        ["--audio-track", "0"],
+        ["--fragments", "1"],
+        ["--quantizer", "25"],
+        ["--key-interval", "30"],
+        ["--video", "h264"],
+        ["--video-only", "h264"],
+    ] {
+        let command = [
+            &[
+                "convert",
+                "-",
+                "-",
+                "--as",
+                "opus",
+                "--bitrate",
+                "96k",
+                "--plan",
+            ][..],
+            &extra,
+        ]
+        .concat();
+        let (out, error, code) = run_in(&folder, &command);
+        assert_eq!(code, Some(2), "{extra:?} {error}");
+        assert_eq!(out, "");
+        assert!(error.contains("--bitrate"), "{error}");
+    }
+}
+
+#[test]
+fn pipe_help_lists_only_the_formats_of_the_command() {
+    for name in ["cut", "remux", "extract"] {
+        let (help, _, code) = run(&[name, "--help"]);
+        assert_eq!(code, Some(0));
+        assert!(help.contains("mp4, mov, mkv or webm"));
+        assert!(!help.contains("opus"), "{help}");
+    }
+    let (help, _, code) = run(&["convert", "--help"]);
+    assert_eq!(code, Some(0));
+    assert!(help.contains("wav, flac or opus"));
+    assert!(help.contains("mp4 or mkv"));
+}
+
+#[test]
 fn opus_bitrate_requires_whole_packet_bytes() {
     let folder = folder(&[]);
     for rate in ["0", "23k", "64001", "511k", "96kbps", "123456789k"] {

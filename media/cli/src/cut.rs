@@ -9,7 +9,7 @@ use std::time::Duration;
 use clap::{ArgGroup, Args};
 use media::{Caveat, Container, Kind, Selection, Source};
 
-use crate::files::{As, Files};
+use crate::files::{FileKind, Files};
 
 /// Copy a stretch of time into a new file
 ///
@@ -71,8 +71,9 @@ struct CopyFiles {
     #[command(flatten)]
     files: Files,
 
-    #[command(flatten)]
-    kind: As,
+    /// Pipe output (mp4, mov, mkv or webm). Defaults to the source container
+    #[arg(long = "as", value_name = "KIND", hide_possible_values = true)]
+    kind: Option<FileKind>,
 
     /// Make an MP4 file of fragments, each at least this long, for players in web pages
     #[arg(long, value_name = "TIME", value_parser = parse_time)]
@@ -132,7 +133,7 @@ impl Extract {
 impl CopyFiles {
     /// Opens the source, once nothing is wrong with the rest.
     fn open(&self) -> Result<Job<'_>, Box<dyn Error>> {
-        let known = self.kind.container(&self.files)?;
+        let known = self.files.container(self.kind)?;
         let known = known.map(|container| self.in_fragments(container));
         let known = known.transpose()?;
         let source = self.files.open_tracks()?;

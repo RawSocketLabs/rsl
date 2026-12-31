@@ -34,15 +34,7 @@ pub(crate) struct Files {
     plan: bool,
 }
 
-/// What a command is given that makes files of several kinds.
-#[derive(Args)]
-pub(crate) struct As {
-    /// What kind of file goes into a pipe. Without this, a copy is of the same kind as its source
-    #[arg(long = "as", value_name = "KIND")]
-    kind: Option<Kind>,
-}
-
-/// The same for a command that makes pictures.
+/// Output choice for commands that make pictures.
 #[derive(Args)]
 pub(crate) struct AsImage {
     /// What kind of picture goes into a pipe. Without this it is a PNG file
@@ -61,7 +53,7 @@ pub(crate) enum Place {
 
 /// What a file without a name can be made.
 #[derive(Clone, Copy, ValueEnum)]
-enum Kind {
+pub(crate) enum FileKind {
     Mp4,
     Mov,
     Mkv,
@@ -206,16 +198,16 @@ impl Place {
     }
 }
 
-impl From<Kind> for Container {
-    fn from(kind: Kind) -> Self {
+impl From<FileKind> for Container {
+    fn from(kind: FileKind) -> Self {
         match kind {
-            Kind::Mp4 => Self::Mp4 { fragments: None },
-            Kind::Mov => Self::QuickTime,
-            Kind::Mkv => Self::Matroska,
-            Kind::Webm => Self::WebM,
-            Kind::Wav => Self::Wav,
-            Kind::Flac => Self::Flac,
-            Kind::Opus => Self::OggOpus { bitrate: None },
+            FileKind::Mp4 => Self::Mp4 { fragments: None },
+            FileKind::Mov => Self::QuickTime,
+            FileKind::Mkv => Self::Matroska,
+            FileKind::Webm => Self::WebM,
+            FileKind::Wav => Self::Wav,
+            FileKind::Flac => Self::Flac,
+            FileKind::Opus => Self::OggOpus { bitrate: None },
         }
     }
 }
@@ -229,26 +221,8 @@ impl From<ImageKind> for Image {
     }
 }
 
-impl As {
-    /// What kind of file to make, if the command says so. Whatever can be wrong with the new file is found here, before
-    /// anything is read, so that nobody waits in vain for all that comes through a pipe.
-    pub(crate) fn container(&self, files: &Files) -> Result<Option<Container>, Box<dyn Error>> {
-        match files.path()? {
-            Some(_) if self.kind.is_some() => Err(Files::named_and_as()),
-            Some(path) => match Container::of_new(path) {
-                Err(error) if Image::of_name(path).is_some() => {
-                    let error = with_causes(&error);
-                    Err(format!("{error}. rmedia thumbnail makes PNG and JPEG files").into())
-                }
-                container => Ok(Some(container?)),
-            },
-            None => Ok(self.kind.map(Container::from)),
-        }
-    }
-}
-
 impl AsImage {
-    /// What kind of picture to make. As with [`As::container`], whatever can be wrong with the new file is found here.
+    /// What kind of picture to make. As with [`Files::container`], whatever can be wrong with the new file is found here.
     pub(crate) fn image(&self, files: &Files) -> Result<Image, Box<dyn Error>> {
         match files.path()? {
             Some(_) if self.kind.is_some() => Err(Files::named_and_as()),
@@ -259,6 +233,25 @@ impl AsImage {
 }
 
 impl Files {
+    /// What kind of file to make, if the command says so. Whatever can be wrong with the new file is found here, before
+    /// anything is read, so that nobody waits in vain for all that comes through a pipe.
+    pub(crate) fn container(
+        &self,
+        kind: Option<FileKind>,
+    ) -> Result<Option<Container>, Box<dyn Error>> {
+        match self.path()? {
+            Some(_) if kind.is_some() => Err(Self::named_and_as()),
+            Some(path) => match Container::of_new(path) {
+                Err(error) if Image::of_name(path).is_some() => {
+                    let error = with_causes(&error);
+                    Err(format!("{error}. rmedia thumbnail makes PNG and JPEG files").into())
+                }
+                container => Ok(Some(container?)),
+            },
+            None => Ok(kind.map(Container::from)),
+        }
+    }
+
     /// The name of the new file, unless it goes into a pipe, which has to be able to take it.
     fn path(&self) -> Result<Option<&Path>, Box<dyn Error>> {
         match &self.new {
