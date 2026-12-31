@@ -312,6 +312,51 @@ and [XML macro](../../codecs/xml/macros/src/lib.rs) both emit inherent methods.
 Any shared-type design needs a way to suppress or separate these methods while
 preserving standalone callers. The probe covered only a plain named struct.
 
+## Where the field walk happens
+
+**Exploration.** For a separate two-field example, take `Event { id: u64, timestamp: u64 }`.
+An author could write `#[codec(json, toml, msgpack)]` with any of these designs.
+
+| Design | What visits the fields | What changes when another format joins |
+| --- | --- | --- |
+| A. Shared traversal | Generated code calls a generic map writer or reader. | A new backend reuses compatible walks. Different field identities or omission rules can require another mode. |
+| B. Independent derives | Each format analyzes the Rust item and emits its own calls. | Each derive owns its rules and diagnostics, including any repeated work. |
+| C. Descriptors | A format reads field metadata and accesses the value through it. | A new consumer can inspect the same description. Even plain codecs need internal metadata. |
+| D. Shared analysis, specialized output | Analyze the item once, then generate calls from each format's resolved mapping. | Add a mapping and emitter. B and D can produce identical Rust. |
+
+**Working recommendation.** Start the comparison with D. Reuse field identity,
+generic parameters and diagnostics. Let a format resolve names, presence and
+defaults once for both executable code and optional schema output. Keep token
+scanning, escaping and end-of-input checks in each format's reusable runtime.
+This fits the existing split between bnb's generated layouts and entry helpers,
+and XML's generated element implementations and document parser. Neither needs
+to implement a generic map. Compare A for shared custom values before deciding
+whether users need a common trait.
+
+**Observed in scratch projects.** Each derived type round-tripped
+`{"id":7,"timestamp":42}`. For duplicate keys the input had `"id":7,"id":9`.
+For trailing input a space and `{}` followed the complete object. Cells report
+the returned ID or rejection at the named entry point.
+
+| Library and JSON entry point | Generated Rust and runtime behavior | Duplicate | Trailing | Packages |
+| --- | --- | --- | --- | ---: |
+| Serde 1.0.230, serde_json 1.0.158 · `serde_json::from_str` | Generic struct calls and a map visitor. The visitor checks duplicates and the JSON entry point checks the end. | Error | Error | 11 |
+| Facet 0.46.5, facet-json 0.46.1 · `facet_json::from_str` | Derive supplies a static shape. The writer traverses the value through a reflected view. | 9 | 7 | 27 |
+| Musli 0.2.1 · `musli::json::from_str` | Generic implementations per mode. The first key is index 0 in Binary and “id” in Text. | 9 | Error | 9 |
+| Nanoserde 0.2.1 · `Event::deserialize_json` | Direct JSON field calls and key matching over a shared tokenizer. | 9 | 7 | 2 |
+| Miniserde 0.1.47 · `miniserde::json::from_str` | A boxed map state machine yields dynamically dispatched values without a full type descriptor. | 9 | Error | 8 |
+
+All five returned ID 7 for reordered keys and an extra integer field, rejected a
+missing timestamp and accepted `u64::MAX` as ID. These observations apply to
+these calls and inputs only. Exact consumption and duplicate handling need
+separate tests regardless of the traversal design.
+
+Inspected nightly derive expansions and library source. Ran separate Cargo
+projects on Rust 1.100.0 with defaults plus Serde derive and Musli JSON.
+Nanoserde used only json and std. Packages count distinct name/version pairs in
+`cargo tree --edges normal,build` excluding the probe. Counts measure dependency
+scope alone. No build speed, throughput, allocation or size ranking follows.
+
 ## Open design work
 
 1. **Recursive schemas.** Decide how compatibility checks track recursive pairs
@@ -325,8 +370,8 @@ preserving standalone callers. The probe covered only a plain named struct.
 3. **Packaging and tooling.** Compare independent crates with a feature-gated facade.
    Decide how to retain supported snapshots and permanent reservations, distinguish
    semantic changes from Rust refactors, and handle concurrent ID allocation.
-4. **Research and measurement.** Compare [Serde's data model](https://serde.rs/data-model.html)
-   with Facet, Musli and direct code generation. Study Schemars and Specta for tooling,
+4. **Research and measurement.** Compare custom values under shared and specialized
+   traversal. Study Schemars and Specta for tooling,
    and [ProtoJSON's integer mapping](https://protobuf.dev/programming-guides/json/)
    for cross-language precision. Compare existing IDLs before inventing one.
    No framework prototype or benchmarks yet. Measure build time, binary size, allocations,
