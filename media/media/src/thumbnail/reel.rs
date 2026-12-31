@@ -90,10 +90,14 @@ impl Reel {
             return Err(ErrorKind::no_picture(track, Refusal::TooManyFrames));
         }
         let still = |pts, place| Still { pts, place };
-        let there = lane.times().map(|(place, pts, _)| still(pts, Some(place)));
+        let visible = || {
+            lane.times()
+                .filter(|&(place, ..)| lane.all.is_visible(place))
+        };
+        let there = visible().map(|(place, pts, _)| still(pts, Some(place)));
         let missing = lane.missing_times().map(|pts| still(pts, None));
         let mut all: Vec<_> = there.chain(missing).collect();
-        let keys = lane.times().filter(|&(.., is_key)| is_key);
+        let keys = visible().filter(|&(.., is_key)| is_key);
         let mut keys: Vec<_> = keys
             .map(|(place, pts, _)| still(pts, Some(place)))
             .collect();

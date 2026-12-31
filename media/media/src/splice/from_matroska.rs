@@ -374,6 +374,7 @@ impl Found<'_> {
                 samples: None,
                 before: None,
                 key: packet.key,
+                invisible: block.invisible,
             };
             strip.look_into(&mut frame, source)?;
             strip.frames.push(frame);

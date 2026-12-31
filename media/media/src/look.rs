@@ -188,18 +188,28 @@ impl Look {
             entry.get(Code(*b"vpcC"))
         {
             let numbers = [primaries, transfer, matrix].map(u16::from);
-            let is_full = format.bitand(1) == 1;
-            if is_full || numbers != [2, 2, 2] {
-                let range = if is_full {
+
+            // Each field fills a gap in colr. The range flag is meaningful even
+            // when none of the three color numbers is known.
+            let color = self.colors();
+            for (field, number) in [&mut color.primaries, &mut color.transfer, &mut color.matrix]
+                .into_iter()
+                .zip(numbers)
+            {
+                if *field == 2 {
+                    *field = number;
+                }
+            }
+            if color.range == ColorRange::Unspecified {
+                color.range = if format.bitand(1) == 1 {
                     ColorRange::Full
                 } else {
                     ColorRange::Limited
                 };
-                self.set_color(numbers, range);
             }
+
             // Those of color are halfway between two rows. Otherwise they are where players expect them.
             if format.shr(1_u32).bitand(0b111) == 0 {
-                let color = self.colors();
                 (color.across, color.down) = (Siting::First, Siting::Half);
             }
         }

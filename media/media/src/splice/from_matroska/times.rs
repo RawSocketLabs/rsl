@@ -30,6 +30,9 @@ pub(super) struct Frame {
     pub(super) before: Option<u64>,
 
     pub(super) key: bool,
+
+    /// The block is for decoding only.
+    pub(super) invisible: bool,
 }
 
 /// How the frames of a sound follow one another.
@@ -141,6 +144,7 @@ impl Timeline {
                 duration: length.into(),
                 len: frame.len,
                 key: true,
+                invisible: frame.invisible,
             });
         }
 
@@ -217,6 +221,7 @@ impl Timeline {
             duration: next.map_or(length, |next| next.abs_diff(dts)),
             len: frame.len,
             key: frame.key,
+            invisible: frame.invisible,
         });
         let made = made.collect();
         let since = Exact::new(first.checked_sub(zero)?, Clock::NANOSECONDS)?;

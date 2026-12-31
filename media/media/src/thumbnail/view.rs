@@ -169,6 +169,7 @@ impl View {
         let (across, down) = pixels
             .filter(|&(across, down)| across > 0 && down > 0)
             .unwrap_or((1, 1));
+
         // In AV1 and VP9 each factor is at most 65536 squared. Width and height fit in 32 bits.
         let of_pixel = |across, down| (u64::from(width) * across, u64::from(height) * down);
         let shape = match self.shape {

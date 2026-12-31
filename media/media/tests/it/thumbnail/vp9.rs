@@ -158,21 +158,87 @@ fn full_range_rgb_needs_no_container_color_fields() {
     assert_eq!(pixels.at((0, 0)), [20, 70, 181]);
 }
 
-fn webm(private: &[u8], additions: &[u8]) -> Film {
-    let color = element(&[0x55, 0xb8], &[2]);
+#[test]
+fn a_keyframe_within_a_packet_can_restart_only_what_follows_it() {
+    let short = &BLACK[..3];
+    let after = packet(&[AGAIN, &hidden(WHITE)]);
+    let before = packet(&[&hidden(WHITE), AGAIN]);
+    for keys in [&[0][..], &[0, 1], &[0, 2]] {
+        let film = movie(&[short, &after, AGAIN], keys);
+        check(&film, 200, 255);
+        assert_eq!(
+            refusal(film.thumbnail().at(millis(125))),
+            Refusal::Vp9(Error::Short)
+        );
+        check(&movie(&[BLACK, &after, AGAIN], keys), 100, 0);
+        check(&movie(&[short, &before, AGAIN], keys), 100, 255);
+        let shown = packet(&[AGAIN, WHITE]);
+        check(&movie(&[short, &shown, AGAIN], keys), 100, 255);
+        let both = packet(&[AGAIN, &hidden(WHITE), AGAIN]);
+        check(&movie(&[short, &both, AGAIN], keys), 100, 255);
+    }
+}
+
+#[test]
+fn a_range_in_the_entry_counts_even_if_the_color_numbers_are_unknown() {
+    let mut full = WHITE.to_vec();
+    full[4] = 0x50;
+    let limited = atom(*b"vpcC", &[1, 0, 0, 0, 0, 10, 0x82, 2, 2, 2, 0, 0]);
+    check(&open(strip(&[&full], &[])), 0, 235);
+    check(&open(strip(&[&full], &limited)), 0, 255);
+
+    // A range for the whole picture in colr still takes precedence.
+    let color = atom(*b"colr", b"nclx\0\x02\0\x02\0\x02\x80");
+    check(&open(strip(&[&full], &[limited, color].concat())), 0, 235);
+}
+
+#[test]
+fn invisible_blocks_supply_references_without_appearing_in_the_timeline() {
+    let block = |time, flags, frame: &[u8]| {
+        element(&[0xa3], &[&[0x81, 0, time, flags][..], frame].concat())
+    };
+    let blocks = [
+        block(0, 0x80, WHITE),
+        block(100, 0x88, BLACK),
+        block(200, 0, AGAIN),
+    ];
+    let film = webm(&[], &blocks.concat());
+    check(&film, 0, 255);
+    let before = take(film.thumbnail().at(millis(125))).unwrap();
+    assert_eq!(at(&before), millis(0));
+    assert_eq!(Pixels::of(before.bytes()).at((0, 0)), [255; 3]);
+    let key = take(film.thumbnail().at(millis(225)).keyframe()).unwrap();
+    assert_eq!(at(&key), millis(0));
+    check(&film, 200, 0);
+    let only = webm(&[], &block(0, 0x88, BLACK));
+    assert_eq!(refusal(only.thumbnail()), Refusal::NothingShown);
+}
+
+#[test]
+fn compressed_chroma_metadata_is_not_absent() {
+    let zlib = element(&[0x50, 0x34], &element(&[0x42, 0x54], &[0]));
+    let encoding = [element(&[0x50, 0x32], &[2]), zlib].concat();
+    let encodings = element(&[0x6d, 0x80], &element(&[0x62, 0x40], &encoding));
+    let extra = [element(&[0x63, 0xa2], &[4, 1, 1]), encodings].concat();
+    let film = webm(&extra, &blue(&[]));
+    assert_eq!(refusal(film.thumbnail()), Refusal::Packed);
+}
+
+fn blue(additions: &[u8]) -> Vec<u8> {
+    let block = element(&[0xa1], &[&[0x81, 0, 0, 0][..], BLUE].concat());
+    element(&[0xa0], &[block.as_slice(), additions].concat())
+}
+
+fn webm(extra: &[u8], blocks: &[u8]) -> Film {
+    let color = [element(&[0x55, 0xb8], &[2]), element(&[0x55, 0xb1], &[1])].concat();
     let video = [
         element(&[0xb0], &[16]),
         element(&[0xba], &[16]),
         element(&[0x55, 0xb0], &color),
     ]
     .concat();
-    let mut track = [entry(1, "V_VP9"), element(&[0xe0], &video)].concat();
-    if !private.is_empty() {
-        track.extend(element(&[0x63, 0xa2], private));
-    }
-    let block = element(&[0xa1], &[&[0x81, 0, 0, 0][..], BLUE].concat());
-    let group = element(&[0xa0], &[block.as_slice(), additions].concat());
-    let content = [element(&[0xe7], &[0]), group].concat();
+    let track = [entry(1, "V_VP9"), element(&[0xe0], &video), extra.to_vec()].concat();
+    let content = [element(&[0xe7], &[0]), blocks.to_vec()].concat();
     let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &content);
     Film::of(&matroska_with("webm", &[track], &cluster))
 }
@@ -187,15 +253,18 @@ fn a_specific_chroma_position_overrides_the_track_then_the_stream() {
     let left = pixels(open(strip(&[BLUE], &setup(0x80))));
     assert_ne!(top_left, left);
     assert_eq!(pixels(open(strip(&[BLUE], &[]))), top_left);
-    assert_eq!(pixels(webm(&[], &[])), left);
-    assert_eq!(pixels(webm(&[4, 1, 1], &[])), top_left);
+    assert_eq!(pixels(webm(&[], &blue(&[]))), left);
+    assert_eq!(
+        pixels(webm(&element(&[0x63, 0xa2], &[4, 1, 1]), &blue(&[]))),
+        top_left
+    );
 }
 
 #[test]
 fn a_second_picture_must_not_be_silently_discarded() {
     let more = element(&[0xa6], &element(&[0xa5], WHITE));
     let additions = element(&[0x75, 0xa1], &more);
-    let film = webm(&[], &additions);
+    let film = webm(&[], &blue(&additions));
     assert_eq!(refusal(film.thumbnail()), Refusal::Vp9Additions);
 }
 
@@ -205,6 +274,7 @@ fn the_same_picture_is_selected_in_webm_and_both_kinds_of_mp4() {
     let shot = webm.thumbnail().at(millis(1250)).width(80);
     let exact = take(shot).unwrap();
     assert_eq!((exact.width(), exact.height()), (80, 45));
+
     // Frame 37 at 30,000/1,001 fps. The block time is rounded to milliseconds.
     assert_eq!(at(&exact), Duration::from_nanos(1_234_566_667));
     let key = take(shot.keyframe()).unwrap();

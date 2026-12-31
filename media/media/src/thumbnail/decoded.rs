@@ -30,7 +30,7 @@ pub(super) enum Decoding {
     H264(Box<h264::Decoding>),
 
     /// All decoder setup is in the frames themselves.
-    Vp9(Box<media_vp9::Decoder>),
+    Vp9(Box<vp9::Decoding>),
 
     /// Every picture stands on its own, so there is nothing to keep.
     Jpeg,
@@ -46,7 +46,7 @@ impl Decoding {
         match setup.codec {
             Codec::Av1 => Ok(|| Self::Av1(Box::new(av1::Decoding::new()))),
             Codec::H264 => Ok(|| Self::H264(Box::new(h264::Decoding::new()))),
-            Codec::Vp9 => Ok(|| Self::Vp9(Box::new(media_vp9::Decoder::new(MOST)))),
+            Codec::Vp9 => Ok(|| Self::Vp9(Box::new(vp9::Decoding::new()))),
 
             // `mjpb` has other headers than JPEG images.
             Codec::Mjpeg if setup.stored_name != "mjpb" => Ok(|| Self::Jpeg),
@@ -81,20 +81,17 @@ impl Decoding {
         match self {
             Self::Av1(_) => av1::Decoding::is_dependent(frame),
             Self::H264(decoding) => decoding.is_dependent(frame),
-            Self::Vp9(_) => !vp9::starts_here(frame),
+            Self::Vp9(_) => vp9::Decoding::is_dependent(frame),
             Self::Jpeg => false,
         }
     }
 
     /// Start again at an independent packet even where the container forgot to mark it.
-    pub(super) fn restart(&mut self, frame: &[u8]) -> bool {
+    pub(super) fn restart(&mut self, frame: &[u8], wanted: bool) -> bool {
         match self {
             Self::Av1(decoding) => decoding.restart(frame),
-            Self::Vp9(decoder) if vp9::starts_here(frame) => {
-                **decoder = media_vp9::Decoder::new(MOST);
-                true
-            }
-            Self::H264(_) | Self::Jpeg | Self::Vp9(_) => false,
+            Self::Vp9(decoding) => decoding.restart(frame, wanted),
+            Self::H264(_) | Self::Jpeg => false,
         }
     }
 
@@ -106,7 +103,7 @@ impl Decoding {
         match self {
             Self::Av1(decoding) => decoding.pass(frame),
             Self::H264(decoding) => decoding.pass(frame),
-            Self::Vp9(decoder) => vp9::pass(decoder, frame),
+            Self::Vp9(decoding) => decoding.pass(frame),
             Self::Jpeg => Ok(()),
         }
     }
@@ -116,7 +113,7 @@ impl Decoding {
         match self {
             Self::Av1(decoding) => decoding.finish(frame),
             Self::H264(decoding) => decoding.finish(frame),
-            Self::Vp9(mut decoder) => vp9::finish(&mut decoder, frame),
+            Self::Vp9(mut decoding) => decoding.finish(frame),
             Self::Jpeg => jpeg::decode(frame, stored),
         }
     }

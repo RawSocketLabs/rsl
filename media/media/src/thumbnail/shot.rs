@@ -426,7 +426,7 @@ impl Shot<'_> {
 
             // A false sync flag can take us farther back than necessary. A later independent
             // sequence supersedes both a decoding failure and any earlier hole in the file.
-            if decoding.restart(&frame) {
+            if decoding.restart(&frame, number == wanted.number) {
                 failure = None;
                 from = Some(at);
             }
@@ -517,7 +517,10 @@ impl Shot<'_> {
         let stored_track = &stored.tracks[index];
         let setup = stored_track.setup();
         let view = View::of_matroska(stored, index, setup.as_deref()).map_err(refused)?;
-        if setup.is_none() && stored_track.private.is_some() && stored_track.codec == "V_AV1" {
+        if setup.is_none()
+            && stored_track.private.is_some()
+            && matches!(stored_track.codec.as_str(), "V_AV1" | "V_VP9")
+        {
             return Err(refused(Refusal::Packed));
         }
         let input = Input::new(source.origin().open()?, source.size(), Scan::CHUNK);

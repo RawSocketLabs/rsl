@@ -39,6 +39,9 @@ pub(crate) struct Made {
     pub(crate) len: u32,
 
     pub(crate) key: bool,
+
+    /// Its Matroska block is for decoding only.
+    pub(crate) invisible: bool,
 }
 
 impl Made {
@@ -65,6 +68,15 @@ impl<'a> Packets<'a> {
         let listed = listed.into_iter().flat_map(Samples::packets);
         let made = made.iter().filter_map(move |made| made.packet(track));
         listed.chain(made).chain(whole.iter().cloned())
+    }
+
+    /// Whether this packet can be selected for display. Invisible blocks can
+    /// still serve as references in the full decode order.
+    pub(crate) fn is_visible(&self, place: usize) -> bool {
+        match self {
+            Self::Made(_, frames) => !frames[place].invisible,
+            Self::Listed(_) | Self::Whole { .. } => true,
+        }
     }
 
     /// The places of those that only stand for others that are missing, from the first on.
