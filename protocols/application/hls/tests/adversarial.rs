@@ -81,3 +81,41 @@ fn raw_fields_do_not_underflow_when_edited() {
     vod.initialization.start = 100;
     assert!(vod.to_string().contains("BYTERANGE=\"0@100\""));
 }
+
+#[test]
+fn whole_transport_packets_and_per_segment_table_space_are_required() {
+    let good = Segment {
+        bytes: 0..564,
+        ..first()
+    };
+    let check = |segments: &[Segment]| Vod::mpeg_ts("v.ts", segments).unwrap_err();
+    assert_eq!(check(&[]), Error::Empty);
+    for end in [188, 376, 563, 565, 751] {
+        let bad = Segment {
+            bytes: 564..564 + end,
+            ..first()
+        };
+        assert_eq!(check(&[good.clone(), bad]), Error::TransportSize(1));
+    }
+    assert_eq!(check(&[good.clone(), good.clone()]), Error::ByteRange(1));
+    assert_eq!(
+        Vod::mpeg_ts("#v", core::slice::from_ref(&good)),
+        Err(Error::FileName)
+    );
+    for duration in [Duration::ZERO, Duration::MAX] {
+        assert_eq!(
+            check(&[Segment {
+                duration,
+                ..good.clone()
+            }]),
+            Error::Duration(0)
+        );
+    }
+    let high = Segment {
+        bytes: u64::MAX - 564..u64::MAX,
+        ..first()
+    };
+    let both = [good, high];
+    let text = Vod::mpeg_ts("v.ts", &both).unwrap().to_string();
+    assert!(text.contains("#EXT-X-BYTERANGE:564@18446744073709551051\n"));
+}

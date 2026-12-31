@@ -1,5 +1,6 @@
 //! Write an [HLS](https://www.rfc-editor.org/rfc/rfc8216) media playlist for
-//! a finished presentation in a single fragmented MP4. The playlist names
+//! a finished presentation in a fragmented MP4 or MPEG transport stream.
+//! The playlist names
 //! the file next to it and identifies each part by its byte range.
 //!
 //! ```
@@ -27,7 +28,7 @@ use core::fmt;
 use core::ops::Range;
 use core::time::Duration;
 
-/// One playable interval in a fragmented MP4, possibly several fragments.
+/// One playable interval in a fragmented MP4 or MPEG transport stream.
 //~ models rfc8216#3.3
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
@@ -39,7 +40,7 @@ pub struct Segment {
     pub duration: Duration,
 }
 
-/// An on-demand media playlist. [`Self::new`] checks all values and sets
+/// A fragmented MP4 on-demand playlist. [`Self::new`] checks all values and sets
 /// the target duration. Formatting uses the fields as given, so edits to
 /// them after construction can produce a nonconforming playlist.
 //~ models rfc8216#4.3.3
@@ -52,6 +53,25 @@ pub struct Vod<'a> {
     pub initialization: Range<u64>,
 
     /// Media segments in presentation order.
+    pub segments: &'a [Segment],
+
+    /// Maximum segment duration in whole seconds, rounded up.
+    pub target_duration: u64,
+
+    /// Set only when every sample can be decoded without other segments.
+    pub independent: bool,
+}
+
+/// A version 4 on-demand playlist for a single MPEG transport stream.
+/// Use [`Vod::mpeg_ts`] to check the file name, ranges and timing.
+/// Formatting uses these fields as given, including any later edits.
+//~ models rfc8216#3.2
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransportVod<'a> {
+    /// Relative URI used in all segment lines.
+    pub file: &'a str,
+
+    /// Packet ranges in presentation order, each with its own PAT and PMT.
     pub segments: &'a [Segment],
 
     /// Maximum segment duration in whole seconds, rounded up.
@@ -78,6 +98,9 @@ pub enum Error {
     /// bytes or precedes them in the file.
     ByteRange(usize),
 
+    /// Too few packets for tables and media, or a partial 188-byte packet.
+    TransportSize(usize),
+
     /// The segment at this zero-based index has zero duration or needs
     /// more than 64 bits for the target duration.
     Duration(usize),
@@ -92,6 +115,10 @@ impl fmt::Display for Error {
             Self::Initialization => f.write_str("the initialization section is empty"),
             Self::Empty => f.write_str("the playlist needs at least one segment"),
             Self::ByteRange(i) => write!(f, "empty or out-of-order byte range in segment {i}"),
+            Self::TransportSize(i) => write!(
+                f,
+                "segment {i} needs at least three whole 188-byte transport packets"
+            ),
             Self::Duration(i) => write!(f, "zero or excessive duration in segment {i}"),
         }
     }
@@ -119,21 +146,70 @@ impl<'a> Vod<'a> {
         initialization: Range<u64>,
         segments: &'a [Segment],
     ) -> Result<Self, Error> {
+        let target_duration = Self::check(file, Some(&initialization), segments)?;
+        Ok(Self {
+            file,
+            initialization,
+            segments,
+            target_duration,
+            independent: false,
+        })
+    }
+
+    /// Format byte ranges in one MPEG transport stream without a separate map.
+    ///
+    /// Each range must include a PAT and a PMT for a single program, preferably
+    /// as its first two packets. The caller checks table contents and continuity
+    /// of counters and timestamps across ranges. Segments can include many GOPs.
+    ///
+    /// ```
+    /// use core::time::Duration;
+    /// use hls::{Segment, Vod};
+    /// let segments = [Segment { bytes: 0..1880, duration: Duration::from_secs(2) }];
+    /// let playlist = Vod::mpeg_ts("media.ts", &segments)?;
+    /// assert!(playlist.to_string().contains("#EXT-X-BYTERANGE:1880@0\nmedia.ts\n"));
+    /// # Ok::<(), hls::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::new`] without the initialization section. Each range
+    /// must also contain at least three complete 188-byte packets.
+    //~ models rfc8216#3.2
+    pub fn mpeg_ts(file: &'a str, segments: &'a [Segment]) -> Result<TransportVod<'a>, Error> {
+        let target_duration = Self::check(file, None, segments)?;
+        Ok(TransportVod {
+            file,
+            segments,
+            target_duration,
+            independent: false,
+        })
+    }
+
+    fn check(
+        file: &str,
+        initialization: Option<&Range<u64>>,
+        segments: &[Segment],
+    ) -> Result<u64, Error> {
         let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
         if matches!(file, "" | "." | "..") || !file.bytes().all(allowed) {
             return Err(Error::FileName);
         }
-        if initialization.is_empty() {
+        if initialization.is_some_and(Range::is_empty) {
             return Err(Error::Initialization);
         }
         if segments.is_empty() {
             return Err(Error::Empty);
         }
-        let mut end = initialization.end;
+        let mut end = initialization.map_or(0, |init| init.end);
         let mut target_duration = 0;
         for (i, segment) in segments.iter().enumerate() {
             if segment.bytes.is_empty() || segment.bytes.start < end {
                 return Err(Error::ByteRange(i));
+            }
+            let bytes = segment.bytes.end - segment.bytes.start;
+            if initialization.is_none() && (bytes < 3 * 188 || bytes % 188 != 0) {
+                return Err(Error::TransportSize(i));
             }
             end = segment.bytes.end;
             let duration = segment.duration;
@@ -144,49 +220,76 @@ impl<'a> Vod<'a> {
                 .ok_or(Error::Duration(i))?;
             target_duration = target_duration.max(seconds);
         }
-        Ok(Self {
-            file,
-            initialization,
-            segments,
-            target_duration,
-            independent: false,
-        })
+        Ok(target_duration)
     }
 }
 
 impl fmt::Display for Vod<'_> {
-    //~ models rfc8216#4.3.2.1
-    //~ models rfc8216#4.3.2.2
-    //~ models rfc8216#4.3.2.5
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Version 6 permits EXT-X-MAP outside an I-frame playlist.
-        writeln!(f, "#EXTM3U")?;
-        writeln!(f, "#EXT-X-VERSION:6")?;
-        writeln!(f, "#EXT-X-TARGETDURATION:{}", self.target_duration)?;
-        writeln!(f, "#EXT-X-PLAYLIST-TYPE:VOD")?;
-        if self.independent {
-            writeln!(f, "#EXT-X-INDEPENDENT-SEGMENTS")?;
-        }
-        let init = &self.initialization;
+        playlist(
+            f,
+            self.file,
+            Some(&self.initialization),
+            self.segments,
+            self.target_duration,
+            self.independent,
+        )
+    }
+}
+
+impl fmt::Display for TransportVod<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        playlist(
+            f,
+            self.file,
+            None,
+            self.segments,
+            self.target_duration,
+            self.independent,
+        )
+    }
+}
+
+/// Version 4 allows byte ranges. Version 6 allows a map outside an I-frame playlist.
+//~ models rfc8216#7
+//~ models rfc8216#4.3.2.1
+//~ models rfc8216#4.3.2.2
+//~ models rfc8216#4.3.2.5
+fn playlist(
+    f: &mut fmt::Formatter<'_>,
+    file: &str,
+    initialization: Option<&Range<u64>>,
+    segments: &[Segment],
+    target_duration: u64,
+    independent: bool,
+) -> fmt::Result {
+    let version = if initialization.is_some() { 6 } else { 4 };
+    writeln!(f, "#EXTM3U")?;
+    writeln!(f, "#EXT-X-VERSION:{version}")?;
+    writeln!(f, "#EXT-X-TARGETDURATION:{target_duration}")?;
+    writeln!(f, "#EXT-X-PLAYLIST-TYPE:VOD")?;
+    if independent {
+        writeln!(f, "#EXT-X-INDEPENDENT-SEGMENTS")?;
+    }
+    if let Some(init) = initialization {
         writeln!(
             f,
-            "#EXT-X-MAP:URI=\"{}\",BYTERANGE=\"{}@{}\"",
-            self.file,
+            "#EXT-X-MAP:URI=\"{file}\",BYTERANGE=\"{}@{}\"",
             init.end.saturating_sub(init.start),
             init.start
         )?;
-        for part in self.segments {
-            let time = part.duration;
-            let range = &part.bytes;
-            writeln!(f, "#EXTINF:{}.{:09},", time.as_secs(), time.subsec_nanos())?;
-            writeln!(
-                f,
-                "#EXT-X-BYTERANGE:{}@{}",
-                range.end.saturating_sub(range.start),
-                range.start
-            )?;
-            writeln!(f, "{}", self.file)?;
-        }
-        writeln!(f, "#EXT-X-ENDLIST")
     }
+    for part in segments {
+        let time = part.duration;
+        let range = &part.bytes;
+        writeln!(f, "#EXTINF:{}.{:09},", time.as_secs(), time.subsec_nanos())?;
+        writeln!(
+            f,
+            "#EXT-X-BYTERANGE:{}@{}",
+            range.end.saturating_sub(range.start),
+            range.start
+        )?;
+        writeln!(f, "{file}")?;
+    }
+    writeln!(f, "#EXT-X-ENDLIST")
 }

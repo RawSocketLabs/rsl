@@ -1,6 +1,6 @@
 # HLS media playlists
 
-Write a video-on-demand playlist for one fragmented MP4. Each segment
+Write a video-on-demand playlist for one fragmented MP4 or MPEG transport stream. Each segment
 identifies a range in that file, so a web server can deliver it with
 HTTP byte-range requests.
 
@@ -40,7 +40,29 @@ subtract adjacent values for each duration. Set `playlist.independent`
 only when every segment can be decoded on its own with the initialization
 section.
 
-The caller supplies the media and checks the [fragmented MP4 requirements](https://www.rfc-editor.org/rfc/rfc8216#section-3.3).
+## MPEG transport stream
+
+Use `Vod::mpeg_ts` when every range contains a PAT and PMT for one program.
+Place both tables first and keep timestamps and packet counters continuous
+across segment boundaries. Use complete 188-byte packets throughout.
+
+```rust
+use core::time::Duration;
+use hls::{Segment, Vod};
+
+let segments = [
+    Segment { bytes: 0..18_800, duration: Duration::from_millis(2002) },
+    Segment { bytes: 18_800..37_600, duration: Duration::from_secs(2) },
+];
+let playlist = Vod::mpeg_ts("media.ts", &segments).unwrap();
+let text = playlist.to_string();
+```
+
+The playlist uses version 4 and explicit offsets. There is no separate
+`EXT-X-MAP`. The writer checks the byte counts. The caller verifies
+[table contents and continuity](https://www.rfc-editor.org/rfc/rfc8216#section-3.2).
+
+For MP4, the caller supplies the media and checks the [fragmented MP4 requirements](https://www.rfc-editor.org/rfc/rfc8216#section-3.3).
 The writer uses only Rust's `core` library. It can format directly into a
 `core::fmt::Write` sink. To retrieve the pinned RFC outside the checkout,
 run `uv run scripts/standards.py fetch rfc8216` from the workspace root.

@@ -8,14 +8,16 @@ The refcheck protocol name is `hls`.
 
 ## Status and scope
 
-The crate writes a version 6 on-demand media playlist for one fragmented
-MP4. It has no dependencies, features, sockets, file access or allocation.
-It does not inspect the MP4, fetch segments, manage keys or handle live updates.
+The crate writes on-demand media playlists for one fragmented MP4 (version 6)
+or one MPEG transport stream (version 4). It has no dependencies, features, sockets, file access or allocation.
+It does not inspect media bytes, fetch segments, manage keys or handle live updates.
 
 ## Entry points
 
 - [`Vod::new`](src/lib.rs) checks the relative name, initialization range,
   segment order and durations and computes a whole-second target.
+- `Vod::mpeg_ts` checks transport ranges for whole 188-byte packets. Callers supply
+  a PAT and PMT in each segment and preserve counter and timestamp continuity.
 - `Display` writes the text with explicit byte offsets. The public fields
   also allow raw construction. The checked path leaves segment independence
   unspecified because that claim requires knowledge of the media.

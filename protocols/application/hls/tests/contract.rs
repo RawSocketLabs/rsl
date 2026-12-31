@@ -72,3 +72,37 @@ fn largest_segment_sets_the_target_even_when_it_is_last() {
         1
     );
 }
+
+#[test]
+fn transport_segments_carry_their_own_tables() {
+    let segments = [
+        Segment {
+            bytes: 0..1880,
+            duration: Duration::from_millis(2002),
+        },
+        Segment {
+            bytes: 1880..2444,
+            duration: Duration::from_secs(1),
+        },
+    ];
+    let mut vod = Vod::mpeg_ts("media.ts", &segments).unwrap();
+    assert_eq!(vod.target_duration, 3);
+    assert_eq!(
+        vod.to_string(),
+        concat!(
+            "#EXTM3U\n",
+            "#EXT-X-VERSION:4\n",
+            "#EXT-X-TARGETDURATION:3\n",
+            "#EXT-X-PLAYLIST-TYPE:VOD\n",
+            "#EXTINF:2.002000000,\n",
+            "#EXT-X-BYTERANGE:1880@0\n",
+            "media.ts\n",
+            "#EXTINF:1.000000000,\n",
+            "#EXT-X-BYTERANGE:564@1880\n",
+            "media.ts\n",
+            "#EXT-X-ENDLIST\n",
+        )
+    );
+    vod.independent = true;
+    assert!(vod.to_string().contains("#EXT-X-INDEPENDENT-SEGMENTS\n"));
+}
