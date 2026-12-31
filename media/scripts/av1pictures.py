@@ -252,7 +252,8 @@ def shortest(seed):
     """The random stream of a seed with tiles that are as short as they can be without a change to the pictures."""
     make = lambda most: random_stream(random.Random(seed), most)[0]
     whole = expected(make(1 << 30), 0)
-    assert not whole[1], f"dav1d refuses seed {seed}"
+    if whole[1] or not whole[0]:
+        raise ValueError(f"dav1d refuses seed {seed}")
     few, enough = 1, 1 << 20
     while few < enough:
         middle = (few + enough) // 2

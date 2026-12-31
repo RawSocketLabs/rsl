@@ -354,7 +354,7 @@ fn pictures_do_not_take_more_than_allowed() {
     assert_eq!(read(four, false), (4, Ok(())));
 }
 
-/// Only a keyframe can be decoded without others, and a new sequence makes a new start.
+/// A new sequence clears the slots of the old one.
 #[test]
 fn a_frame_that_is_gone_can_not_be_shown() {
     let hidden = Shot {
