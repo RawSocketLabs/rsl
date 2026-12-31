@@ -65,24 +65,34 @@ impl Made {
 
 impl<'a> Packets<'a> {
     pub(super) fn iter(&self) -> impl Iterator<Item = Packet> + use<'a> {
+        let headers = self.hevc();
+        self.as_stored()
+            .enumerate()
+            .map(move |(place, mut packet)| {
+                packet.key &= headers.get(place).is_none_or(|facts| !facts.needs_earlier);
+                packet
+            })
+    }
+
+    /// A new stream or a fragment must carry the setup needed to start here.
+    pub(crate) fn hevc(&self) -> &'a [Facts] {
+        match self {
+            Self::Listed { hevc, .. } => hevc,
+            _ => &[],
+        }
+    }
+
+    /// Keep sync flags for a player that can recover setup from earlier
+    /// packets in the same file.
+    pub(crate) fn as_stored(&self) -> impl Iterator<Item = Packet> + use<'a> {
         let (mut listed, mut track, mut made) = (Vec::new(), 0, &[][..]);
         let mut whole = &[][..];
-        let mut headers = &[][..];
         match self {
-            Self::Listed { samples, hevc } => {
-                listed.clone_from(samples);
-                headers = *hevc;
-            }
+            Self::Listed { samples, .. } => listed.clone_from(samples),
             Self::Made(index, packets) => (track, made) = (*index, *packets),
             Self::Whole { packets, .. } => whole = *packets,
         }
         let listed = listed.into_iter().flat_map(Samples::packets);
-        let listed = listed.enumerate().map(move |(place, mut packet)| {
-            if headers.get(place).is_some_and(|facts| facts.needs_earlier) {
-                packet.key = false;
-            }
-            packet
-        });
         let made = made.iter().filter_map(move |made| made.packet(track));
         listed.chain(made).chain(whole.iter().cloned())
     }

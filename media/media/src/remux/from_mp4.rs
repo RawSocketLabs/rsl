@@ -113,10 +113,9 @@ impl FromMp4<'_> {
     ) -> Result<Remuxed, ErrorKind> {
         let mut sampled = Vec::new();
         let mut splice = Splice::of_mp4(self.stored, self.source.tracks(), self.source.size());
-        let tracks = &self.stored.tracks;
-        if range.is_some() || tracks.iter().any(|track| !track.timing.edits.is_empty()) {
-            splice.inspect_hevc(self.stored, indices, file, &mut sampled)?;
-        }
+        // Even a whole track can end in decode-only pictures. The last
+        // visible one has to hold until the end of that interval.
+        splice.inspect_hevc(self.stored, indices, file, &mut sampled)?;
         let mut count = 0_usize;
         let mut left_out = Vec::new();
         let mut strips = Vec::new();
@@ -486,7 +485,12 @@ impl<'a> Strip<'a> {
         let clock = self.lane.clock();
         let ends = self.plays.to.minus(self.plays.shift);
         let ends = ends.filter(|_| self.is_sound());
-        let packets = self.lane.packets().skip(self.skipped);
+        let packets = self
+            .lane
+            .all
+            .as_stored()
+            .take(self.lane.available)
+            .skip(self.skipped);
         packets.take_while(move |packet| {
             let start = packet.pts.and_then(|pts| Exact::new(pts, clock));
             // One without a time is found to be damaged later.
@@ -537,7 +541,13 @@ impl<'a> Strip<'a> {
             let end = self.stored(end.ok_or(ErrorKind::TimeRange)?)?;
             blocks.push(Shown::new(
                 tick(self.stored(start)?)?..tick(end)?,
-                packet.key,
+                packet.key
+                    && self
+                        .lane
+                        .all
+                        .hevc()
+                        .get(at + self.skipped)
+                        .is_none_or(|facts| !facts.needs_earlier),
                 self.lane.all.is_visible(at + self.skipped),
             ));
         }

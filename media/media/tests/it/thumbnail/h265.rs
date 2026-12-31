@@ -230,6 +230,22 @@ fn a_picture_with_output_disabled_does_not_replace_the_previous_one() {
 }
 
 #[test]
+fn a_whole_remux_keeps_the_last_picture_until_the_hidden_sample_ends() {
+    let mut pps = PPS.to_vec();
+    pps[2] = 0xd1;
+    let config = setup(4, &[VPS, SPS, &pps]);
+    let samples = [0xaf, 0xad].map(|flags| {
+        let mut idr = IDR.to_vec();
+        idr[2..5].copy_from_slice(&[flags, 0x84, 0xf0]);
+        packet(4, &[&idr])
+    });
+    let movie = open(strip(&config, &samples).with_keys(&[0, 1]));
+    let copy = as_matroska(&movie);
+    let image = take(copy.thumbnail().at(millis(150))).unwrap();
+    assert_eq!(at(&image), millis(0));
+}
+
+#[test]
 fn a_copy_preserves_the_setup_in_force_at_a_later_sync_sample() {
     let mut square = SPS.to_vec();
     square[26..28].copy_from_slice(&[0xf0, 0x16]);
