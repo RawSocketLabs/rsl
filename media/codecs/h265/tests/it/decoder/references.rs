@@ -100,6 +100,31 @@ fn a_missing_following_picture_can_duplicate_an_implicit_current_count() {
 }
 
 #[test]
+fn seeking_into_an_open_gop_does_not_require_resolving_a_skipped_predictor() {
+    // In decoding order, IDR0, CRA3, RASL_N P1 and TRAIL_R P4. CRA3
+    // carries a long-term following entry for −13. Only random access
+    // generates it. Its low bits coincide with those of CRA3, which
+    // the RASL references implicitly and the trailing picture explicitly.
+    let units: &[(i64, &[u8])] = &[
+        (0, &[0x26, 1, 0xaf, 0x06, 0x77]),
+        (3, &[0x2a, 1, 0xac, 0xda, 0x35, 0x30, 0x06, 0x77]),
+        (1, &[0x10, 1, 0xd0, 0xb4, 0x70, 0x5c, 0xca, 0xe0]),
+        (4, &[0x02, 1, 0xd2, 0x34, 0x7c, 0x2e, 0xca, 0xe0]),
+    ];
+    for (start, expected) in [(0, &[0, 1, 3, 4][..]), (1, &[3, 4])] {
+        let mut d = decoder(4);
+        for &(time, data) in &units[start..] {
+            push(&mut d, data, time).unwrap();
+        }
+        d.finish().unwrap();
+        let times: Vec<_> = core::iter::from_fn(|| d.next_picture())
+            .map(|p| p.time.unwrap())
+            .collect();
+        assert_eq!(times, expected);
+    }
+}
+
+#[test]
 fn generated_counts_survive_short_and_long_term_marking() {
     for (keep, skip) in [(false, false), (true, false), (true, true)] {
         let mut d = decoder(4);

@@ -427,7 +427,12 @@ impl Buffer {
         let mask = (1i32 << s.poc_bits) - 1;
         let too_old = |reference: i64| i64::from(poc) - reference >= 1 << 24;
         for entry in &refs.long_term {
-            if entry.cycles.is_none() && self.history.ambiguous(entry.poc_lsb) {
+            // Seeking to a CRA can create an unavailable picture that
+            // was absent in the full stream. Its low bits can collide
+            // with a real reference of a skipped RASL. Retain the real
+            // picture below without resolving a predictor we omit
+            // (7.4.2.2 note 7 and 8.3.3.1).
+            if !skipped && entry.cycles.is_none() && self.history.ambiguous(entry.poc_lsb) {
                 return Err(Error::Value("ambiguous long-term reference"));
             }
             let low = i32::from(entry.poc_lsb);
