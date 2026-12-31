@@ -57,6 +57,10 @@
 //! }
 //! ```
 //!
+//! Read a [`PictureSet`] before or after its sequence. Pass the matching
+//! [`SequenceSet`] to [`PictureSet::grid`] to check their coding tools and
+//! map picture raster addresses to the order in which tiles are decoded.
+//!
 //! Section numbers refer to ITU-T H.265, edition 11.
 
 #![no_std]
@@ -67,11 +71,13 @@ extern crate alloc;
 mod bits;
 mod blocks;
 mod error;
+mod picture_set;
 mod profile;
 mod references;
 mod scaling;
 mod sequence_set;
 mod setup;
+mod tiles;
 mod timing;
 mod unit;
 mod units;
@@ -80,11 +86,13 @@ mod video_set;
 
 pub use blocks::{Blocks, Pcm};
 pub use error::Error;
+pub use picture_set::{Deblocking, PictureRange, PictureSet};
 pub use profile::ProfileTierLevel;
 pub use references::{LongTerm, ShortTerm};
 pub use scaling::ScalingLists;
 pub use sequence_set::{RangeExtension, SequenceSet};
 pub use setup::{Array, Setup};
+pub use tiles::{Grid, Tiles};
 pub use timing::{Ordering, Timing};
 pub use unit::{Kind, Unit};
 pub use units::{SizeLen, Units};

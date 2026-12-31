@@ -44,6 +44,51 @@ impl Put {
             .u(8, 93)
     }
 
+    /// Base layer 4:2:0, 16×16 coding trees, four picture buffers, no optional tools.
+    pub(crate) fn sequence(id: u32, width: u32, height: u32, depth: u32) -> Self {
+        Self::default()
+            .bits("0000 000 1")
+            .profile()
+            .ue(id)
+            .ue(1)
+            .ue(width)
+            .ue(height)
+            .bits("0")
+            .ue(depth - 8)
+            .ue(depth - 8)
+            .ue(4)
+            .bits("0")
+            .ue(3)
+            .ue(1)
+            .ue(0)
+            .ue(0)
+            .ue(1)
+            .ue(0)
+            .ue(2)
+            .ue(0)
+            .ue(0)
+            .bits("0 0 0 0")
+            .ue(0)
+            .bits("0 0 0 0 0")
+    }
+
+    /// One reference per list, default QP 26, no tiling or optional tools.
+    pub(crate) fn picture(id: u32, sequence: u32) -> Self {
+        Self::default()
+            .ue(id)
+            .ue(sequence)
+            .bits("0 0 000 0 0")
+            .ue(0)
+            .ue(0)
+            .se(0)
+            .bits("0 0 0")
+            .se(0)
+            .se(0)
+            .bits("0 0 0 0 0 0 0 0 0 0")
+            .ue(0)
+            .bits("0 0")
+    }
+
     pub(crate) fn finish(mut self, number: u8) -> Vec<u8> {
         self.0.push(1);
         self.0.resize(self.0.len().next_multiple_of(8), 0);

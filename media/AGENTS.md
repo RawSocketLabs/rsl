@@ -95,6 +95,8 @@ and images.
   completeness flags. `VideoSet` reads the layer sets, clock and buffering limits. `SequenceSet` reads the coded
   dimensions, block sizes, scaling lists, reference pictures, VUI and range extension. `SequenceSet::format`
   applies the conformance window in luma units. The optional display window is relative to that result.
+  `PictureSet` reads the picture tools without requiring a sequence first. `PictureSet::grid` checks the
+  pair and derives tile boundaries for `Grid::tile_scan` and `Grid::raster`.
 - `codecs/av1/` (`media-av1`) — takes AV1 apart into units (`unit.rs`), and reads the headers of sequences (`sequence.rs`)
   and frames (`frame/`). `Units::new` reads low-overhead streams and `Units::annex_b` reads length-delimited ones.
   `Setup` reads the AV1 configuration in MP4 or Matroska. `Units::colors` reads through the first header's

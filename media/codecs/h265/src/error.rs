@@ -15,6 +15,9 @@ pub enum Error {
     /// Size in bytes of a parameter set too large to read.
     Long(usize),
 
+    /// The named quantity exceeds this implementation's limit.
+    Limit(&'static str),
+
     /// A parameter set belongs to an unsupported enhancement layer.
     Layer(u8),
 
@@ -37,6 +40,7 @@ impl fmt::Display for Error {
             Self::Short => f.write_str("incomplete H.265 data"),
             Self::Extra => f.write_str("extra data in an H.265 parameter set"),
             Self::Long(n) => write!(f, "H.265 parameter set too long ({n} bytes)"),
+            Self::Limit(field) => write!(f, "H.265 {field} exceeds the supported limit"),
             Self::Layer(layer) => write!(f, "unsupported H.265 layer {layer}"),
             Self::NoStart => f.write_str("missing H.265 start code"),
             Self::Version(version) => write!(f, "unknown H.265 configuration version {version}"),

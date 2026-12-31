@@ -107,6 +107,15 @@ impl<'a> Bits<'a> {
         Ok(if code % 2 == 0 { -magnitude } else { magnitude })
     }
 
+    /// A signed Exp-Golomb value in a small inclusive interval.
+    pub(crate) fn signed(&mut self, min: i8, max: i8, name: &'static str) -> Result<i8, Error> {
+        let value = i8::try_from(self.se()?).map_err(|_| Error::Value(name))?;
+        if !(min..=max).contains(&value) {
+            return Err(Error::Value(name));
+        }
+        Ok(value)
+    }
+
     /// An unsigned Exp-Golomb field bounded to a small range.
     pub(crate) fn small(&mut self, max: u8, name: &'static str) -> Result<u8, Error> {
         Ok(self.limited(u32::from(max), name)?.to_le_bytes()[0])
