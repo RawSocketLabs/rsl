@@ -371,7 +371,18 @@ impl<'a> Remux<'a> {
         let track = block.track as usize;
         let cut = self.cut.as_ref().ok_or(ErrorKind::Changed)?;
         let take = cut.takes[track].as_ref().ok_or(ErrorKind::Changed)?;
-        for (i, mut packet) in block.packets().enumerate() {
+        if take.whole_lace(self.seen[track], block, step) {
+            let start = block.pts.ok_or(ErrorKind::TimeRange)?;
+            let pts = start.checked_sub(cut.from).ok_or(ErrorKind::TimeRange)?;
+            let end = pts.saturating_add_unsigned(block.length().ok_or(ErrorKind::TimeRange)?);
+            self.ends = self.ends.max(end.max(0).unsigned_abs());
+            self.seen[track] += block.packets().count();
+            return self
+                .index
+                .add(place, pts, block)
+                .map_err(|why| ErrorKind::refused(Some(block.track), why));
+        }
+        for mut packet in block.packets() {
             let at = self.seen[track];
             self.seen[track] += 1;
             let start = packet.pts.ok_or(ErrorKind::TimeRange)?;
@@ -388,13 +399,17 @@ impl<'a> Remux<'a> {
             let lasts = times.end.abs_diff(times.start);
             packet.track = place;
             packet.pts = Some(pts);
-            packet.duration = (lasts != step).then_some(lasts);
-            packet.key &= i == 0 || take.starts_at(at);
+            let known = times.end < i64::MAX;
+            packet.duration = (known && lasts != step).then_some(lasts);
             self.index
                 .add_packet(&packet)
                 .map_err(|why| ErrorKind::refused(Some(block.track), why))?;
             if !take.hidden(at) {
-                let end = pts.saturating_add_unsigned(lasts);
+                let end = if known {
+                    pts.saturating_add_unsigned(lasts)
+                } else {
+                    pts
+                };
                 self.ends = self.ends.max(end.max(0).unsigned_abs());
             }
         }

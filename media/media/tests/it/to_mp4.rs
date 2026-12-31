@@ -930,11 +930,15 @@ fn cuts_in_both_containers_start_at_the_first_displayable_picture() {
 }
 
 fn flagged_track() -> Vec<u8> {
+    flagged_duration(100_000_000)
+}
+
+fn flagged_duration(nanos: u32) -> Vec<u8> {
     let mut setup = hevc(4, &[(0xa1, true)]);
     setup[22] = 2;
     // PPS 0 with output_flag_present_flag.
     setup.extend([0xa2, 0, 1, 0, 6, 0x44, 1, 0xd1, 0x71, 0xa1, 0x12]);
-    let duration = element(&[0x23, 0xe3, 0x83], &100_000_000_u32.to_be_bytes());
+    let duration = element(&[0x23, 0xe3, 0x83], &nanos.to_be_bytes());
     video_as(HEVC, &setup, &[], &[duration])
 }
 
@@ -977,6 +981,71 @@ fn a_cut_part_way_through_a_lace_uses_the_picture_on_screen() {
             assert_eq!(frames[0].2, Some(30_000_000));
         }
     }
+}
+
+#[test]
+fn fractional_ticks_do_not_hide_the_start_of_a_laced_picture() {
+    let mut second = flagged(true);
+    *second.last_mut().unwrap() = 0xf1;
+    let mut block = vec![0x81, 0, 0, 0x84, 1];
+    block.extend(flagged(true));
+    block.extend(&second);
+    let cluster = [element(&[0xe7], &[0]), element(&[0xa3], &block)].concat();
+    let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &cluster);
+    let clip = matroska_with("matroska", &[flagged_duration(33_333_333)], &cluster);
+    let cut = Made::try_to("new.mkv", &clip, |source| {
+        source.range(millis(50)..millis(60))
+    })
+    .unwrap();
+    let frames = crate::remux::frames(&cut.bytes);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].2, Some(10_000_000));
+    assert_eq!(frames[0].4, second);
+    let whole = Made::try_to("new.mkv", &clip, |source| source.range(millis(0)..)).unwrap();
+    let frames = crate::remux::frames(&whole.bytes);
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[1].1, Some(33_333_333));
+}
+
+#[test]
+fn a_lace_retains_each_random_access_picture() {
+    let mut block = vec![0x81, 0, 0, 0x84, 1];
+    block.extend(flagged(true));
+    block.extend(flagged(true));
+    let mut next = vec![0x81, 0, 200, 0x80];
+    next.extend(flagged(true));
+    let clip = flagged_blocks(&[block, next]);
+    let cut = Made::try_to("new.mkv", &clip, |source| source.range(..millis(250))).unwrap();
+    let frames = crate::remux::frames(&cut.bytes);
+    assert!(frames[1].3);
+}
+
+#[test]
+fn the_last_displayable_frame_of_a_lace_can_outlast_its_default_duration() {
+    let mut block = vec![0x81, 0, 0, 0x84, 1];
+    block.extend(flagged(true));
+    block.extend(flagged(false));
+    let clip = flagged_blocks(std::slice::from_ref(&block));
+    for start in [0, 100] {
+        let cut = Made::try_to("new.mkv", &clip, |source| {
+            source.range(millis(start)..millis(150))
+        })
+        .unwrap();
+        let frames = crate::remux::frames(&cut.bytes);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].2, Some((150 - start) * 1_000_000));
+        assert_eq!(frames[0].4, flagged(true));
+    }
+    let mut next = vec![0x81, 0, 200, 0x80];
+    next.extend(flagged(true));
+    let clip = flagged_blocks(&[block, next]);
+    let cut = Made::try_to("new.mkv", &clip, |source| {
+        source.range(millis(150)..millis(250))
+    })
+    .unwrap();
+    let frames = crate::remux::frames(&cut.bytes);
+    assert_eq!(frames[0].1, Some(0));
+    assert_eq!(frames.last().unwrap().1, Some(50_000_000));
 }
 
 #[test]

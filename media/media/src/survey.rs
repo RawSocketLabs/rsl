@@ -243,7 +243,7 @@ impl Survey {
         input: &mut Input<'_>,
         packing: &Packing,
     ) -> Result<(), ErrorKind> {
-        let step = self.step(block);
+        let step = Self::step(block);
         let mut first = None;
         let mut key = block.key;
         for (i, packet) in block.packets().enumerate() {
@@ -272,15 +272,15 @@ impl Survey {
         Ok(())
     }
 
-    /// A laced `SimpleBlock` can be stored frame by frame when each
-    /// timestamp is representable and there are no other block flags to keep.
-    fn step(&self, block: &Block) -> Option<u64> {
+    /// `DefaultDuration` is in nanoseconds, even when block timestamps
+    /// use coarser ticks. Select frames before checking output timestamps.
+    fn step(block: &Block) -> Option<u64> {
         if block.element.id != Id::SIMPLE_BLOCK || block.invisible || block.discardable {
             return None;
         }
         let second = block.packets().nth(1)?.pts?;
         let step = second.checked_sub(block.pts?)?;
-        (step > 0 && step % self.tick == 0).then_some(step.unsigned_abs())
+        (step > 0).then_some(step.unsigned_abs())
     }
 
     /// Count each frame of this lace separately on both passes.
@@ -497,6 +497,13 @@ impl Lane {
     fn end(&self) -> Option<i64> {
         let mut end = self.visible().map(Shown::known_end).max()?;
         if self.hevc {
+            // A final decode-only picture still occupies part of the
+            // track. Keep displaying the last visible picture over it.
+            end = self
+                .blocks
+                .iter()
+                .filter(|shown| shown.to != i64::MAX)
+                .fold(end, |end, shown| end.max(shown.to));
             let last = self.visible().max_by_key(|shown| shown.from)?;
             if last.to == i64::MAX {
                 // Match the duration inferred for an MP4 edit and a seek.
@@ -546,7 +553,10 @@ impl Lane {
         let at = self.latest_by(time)?;
         let is_last = || self.visible().all(|shown| shown.from <= time);
         let shown = &self.blocks[at];
-        let is_on = shown.to > time || shown.from == time || !is_last();
+        let is_on = shown.to > time
+            || shown.from == time
+            || !is_last()
+            || (self.hevc && self.end().is_some_and(|end| time < end));
         (is_on && time < self.window.end).then_some(at)
     }
 
@@ -631,6 +641,11 @@ impl Lane {
                 }
                 through = Some(at);
             }
+        }
+        // With no end cut, a trailing output-disabled access point can
+        // still discard pictures waiting in the decoder. Preserve it.
+        if take.to.is_none() && through.is_some() {
+            through = self.blocks.len().checked_sub(1);
         }
         take.through = through;
         if let Some(last) = through {
@@ -774,9 +789,18 @@ impl Take {
         Some(self.laces[i].1)
     }
 
-    /// A new start inside a lace was checked as an independent access point.
-    pub(crate) const fn starts_at(&self, at: usize) -> bool {
-        self.first == at
+    /// Copy an intact lace as a block. Its frame duration need not be
+    /// expressible in ticks when only the first timestamp is stored.
+    pub(crate) fn whole_lace(&self, at: usize, block: &Block, step: u64) -> bool {
+        block.packets().enumerate().all(|(i, packet)| {
+            let Some(start) = packet.pts else {
+                return false;
+            };
+            let Some(end) = start.checked_add_unsigned(step) else {
+                return false;
+            };
+            self.times(at + i, &Shown::new(start..end, packet.key, true)) == Some(start..end)
+        })
     }
 
     /// Whether the cut keeps a block only for decoding.
