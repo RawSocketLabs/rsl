@@ -407,7 +407,12 @@ impl Shot<'_> {
             let at = suppressed.partition_point(|&place| place < wanted.number);
             suppressed.insert(at, wanted.number);
             let (previous, packet) = self.choose(wanted.lane, start, damaged, &suppressed)?;
-            if previous.at >= choice.at || packet.setup != wanted.packet.setup {
+            // An edit can clip both the discarded picture and its
+            // predecessor to the same presentation time.
+            let earlier = previous.at < choice.at
+                || (previous.at == choice.at
+                    && matches!((packet.pts, wanted.packet.pts), (Some(before), Some(now)) if before < now));
+            if !earlier || packet.setup != wanted.packet.setup {
                 return Err(empty());
             }
             choice = previous;

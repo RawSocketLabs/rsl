@@ -155,6 +155,21 @@ fn a_seek_reads_replacements_after_a_bad_unit_or_a_superseded_set() {
 }
 
 #[test]
+fn an_edit_can_start_on_a_discarded_picture() {
+    let config = setup(4, &[VPS, SPS, PPS]);
+    let mut reset = IDR.to_vec();
+    reset[2] |= 0x40;
+    let samples = [packet(4, &[IDR]), packet(4, &[IDR]), packet(4, &[&reset])];
+    let movie = open(
+        strip(&config, &samples)
+            .with_keys(&[0, 1, 2])
+            .with_edits(&[[200, 100, 0x1_0000]]),
+    );
+    let image = take(movie.thumbnail().at(millis(50))).unwrap();
+    assert_eq!(at(&image), millis(0));
+}
+
+#[test]
 fn the_next_random_access_picture_can_discard_a_queued_frame() {
     for width in 1..=4 {
         let config = setup(width, &[VPS, SPS, PPS]);
