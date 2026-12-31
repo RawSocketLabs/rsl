@@ -104,6 +104,14 @@ fn plan_matches_the_files_and_will_not_replace_them() {
     assert_eq!(folder.names(), ["talk.mp4"]);
     assert_eq!(plan.segments().media.len(), 2);
     assert!(plan.to_string().contains("2 segments in media.mp4"));
+    if !media::HlsPlan::DIRECTORY_OUTPUT {
+        let error = plan.run().unwrap_err();
+        assert!(
+            matches!(error.kind, ErrorKind::Io(e) if e.kind() == std::io::ErrorKind::Unsupported)
+        );
+        assert_eq!(folder.names(), ["talk.mp4"]);
+        return;
+    }
     plan.run().unwrap();
 
     let output = media::open(directory.join("media.mp4")).unwrap();
@@ -177,6 +185,9 @@ fn auxiliary_video_is_not_a_standalone_picture_track() {
 
 #[test]
 fn stale_source_leaves_no_directory_or_playlist() {
+    if !media::HlsPlan::DIRECTORY_OUTPUT {
+        return;
+    }
     let folder = Folder::with_clip("talk.mp4");
     let plan = folder
         .open("talk.mp4")

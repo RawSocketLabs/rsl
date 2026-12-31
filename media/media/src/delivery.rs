@@ -33,8 +33,10 @@ const PLAYLIST: &str = "index.m3u8";
 /// let movie = media::open("talk.mp4")?;
 /// let plan = movie.hls().segment_duration(Duration::from_secs(2)).plan(&directory)?;
 /// println!("{plan}");
+/// # if media::HlsPlan::DIRECTORY_OUTPUT {
 /// plan.run()?;
 /// # assert_eq!(std::fs::read_to_string(directory.join("index.m3u8"))?, plan.playlist());
+/// # }
 /// # Ok(())
 /// # }
 /// ```
@@ -203,6 +205,16 @@ impl HlsPlan<Container> {
 }
 
 impl HlsPlan {
+    /// Whether this target has an exclusive directory rename. The output
+    /// filesystem must also support it. [`Hls::prepare`] works on all targets.
+    pub const DIRECTORY_OUTPUT: bool = cfg!(any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "redox"
+    ));
+
     /// Check a destination before reading the input, for example from a pipe.
     /// This does not reserve the name or test write access.
     ///
@@ -241,6 +253,9 @@ impl HlsPlan {
         let directory = destination.parent().unwrap_or(Path::new("."));
         Self::check_directory(directory)?;
         let writing = |error: io::Error| Error::new(Action::Write, directory, error);
+        if !Self::DIRECTORY_OUTPUT {
+            return Err(writing(io::ErrorKind::Unsupported.into()));
+        }
         let parent = directory.parent().filter(|p| !p.as_os_str().is_empty());
         let mut builder = tempfile::Builder::new();
         builder.prefix(".rmedia-").rand_bytes(16);
@@ -257,14 +272,16 @@ impl HlsPlan {
         // moves, with the usual permissions for a new directory.
         let package = staging.path().join("package");
         fs::create_dir(&package).map_err(writing)?;
-        let media = fs::File::create_new(package.join(MEDIA)).map_err(writing)?;
-        self.media.copy(media, destination)?;
         let write_playlist = || {
             let mut file = fs::File::create_new(package.join(PLAYLIST))?;
             file.write_all(self.playlist.as_bytes())
         };
         write_playlist()
             .map_err(|error| Error::new(Action::Write, &directory.join(PLAYLIST), error))?;
+        // Finish the copy last so its final source check runs just
+        // before publishing. Both files are closed before the rename.
+        let media = fs::File::create_new(package.join(MEDIA)).map_err(writing)?;
+        self.media.copy(media, destination)?;
         Self::publish(&package, directory).map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
                 Error::new(Action::Write, directory, ErrorKind::Exists)
@@ -288,7 +305,7 @@ impl HlsPlan {
 
         renameat_with(CWD, package, CWD, directory, RenameFlags::NOREPLACE).map_err(|error| {
             match error {
-                Errno::NOSYS | Errno::INVAL | Errno::NOTSUP => io::ErrorKind::Unsupported.into(),
+                Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP => io::ErrorKind::Unsupported.into(),
                 _ => error.into(),
             }
         })
