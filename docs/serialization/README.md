@@ -232,6 +232,12 @@ match command.opcode {
 
 ### Proposed module entry points
 
+When scratch space runs out, `decode_in` stops immediately and returns
+`ScratchTooSmall { needed_at_least }`. The lower bound is the total capacity in
+bytes required to get past that point. For example, decoding `"A\u0026B"` into
+two bytes of scratch requires at least three bytes for `A&B`. The decoder stops
+without scanning the remaining input. Later fields may need more space on retry.
+
 Use explicit functions for each output destination a codec supports. A caller
 can tell which buffer or stream contract applies from the function name.
 
