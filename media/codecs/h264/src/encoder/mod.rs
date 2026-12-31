@@ -211,8 +211,8 @@ impl Encoder {
         if self.interval > 1 && self.reference.is_none() {
             let across = self.headers.across as usize;
             self.motion.try_reserve_exact(across)?;
-            self.motion.resize(across, Motion::NONE);
             self.reference = Some(self.headers.frame(*input.format())?);
+            self.motion.resize(across, Motion::NONE);
         }
         let scales = Scales::new(&Scaling::FLAT);
         let mut quality = Quality {

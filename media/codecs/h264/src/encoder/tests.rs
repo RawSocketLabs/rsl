@@ -128,7 +128,7 @@ fn predicted_samples_and_hidden_edges_match_across_frame_number_wraps() {
                 fractional |= encoder
                     .motion
                     .iter()
-                    .any(|m| m.vectors[0].x % 4 != 0 || m.vectors[0].y % 4 != 0);
+                    .any(|m| m.vectors[0].x % 2 != 0 || m.vectors[0].y % 2 != 0);
             }
             decoder.push(&unit, None).unwrap();
             compare(&mut decoder, encoder.reference.as_ref().unwrap(), qp);

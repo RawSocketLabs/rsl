@@ -131,7 +131,10 @@ impl Headers {
             let share = 125 * u64::from(kbps) * d.min(n) / n;
             let bytes = first.min(share);
             best = Some((id, usize::try_from(bytes).map_err(|_| EncodeError::Level)?));
-            if bytes >= 20 * count + 64 {
+
+            // Some decoders stop at 5.2. Spend fewer bytes per picture
+            // before requiring level 6 just for the preferred margin.
+            if id == 52 || bytes >= 20 * count + 64 {
                 break;
             }
         }

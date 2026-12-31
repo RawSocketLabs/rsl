@@ -43,6 +43,17 @@ fn ramp(f: Format, edges: Edges) -> Picture {
 }
 
 #[test]
+fn uhd_stays_at_level_52_when_only_the_byte_target_is_tight() {
+    let f = format(3840, 2160);
+    for rate in [50, 60] {
+        let encoder = Encoder::new(f, (rate, 1), 26).unwrap().key_interval(60);
+        assert_eq!(sets(&encoder).0.sequences().next().unwrap().level, 52);
+    }
+    let faster = Encoder::new(f, (65, 1), 26).unwrap();
+    assert!(sets(&faster).0.sequences().next().unwrap().level >= 60);
+}
+
+#[test]
 fn signalled_crop_color_rate_and_buffering() {
     for siting in [
         Siting::Unspecified,
