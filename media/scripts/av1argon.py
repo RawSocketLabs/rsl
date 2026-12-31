@@ -33,6 +33,8 @@ def suite(group):
         return "special"
     if re.fullmatch(r"profile[012]_stress", group):
         return "stress"
+    if re.fullmatch(r"profile[012]_large_scale_tile(_special)?", group):
+        return "tiles"
     return None
 
 
@@ -52,9 +54,13 @@ def cases(archive, options):
 
 def check(archive, options, name, stream, reference):
     # Argon 6.2 uses operating point zero, all spatial layers, film grain and planar samples.
-    command = [options.decoder, "--all-layers", "--memory", str(options.memory)]
+    tiles = "_large_scale_tile" in name
+    memory = options.memory or (8 if tiles else 4) << 30
+    command = [options.decoder, "--all-layers", "--memory", str(memory)]
     if "not_annexb" not in name:
         command.append("--annex-b")
+    if tiles:
+        command.append("--argon-tiles")
     checksum = archive.getinfo(reference)
     if checksum.file_size > 4096 or stream.file_size > 128 << 20:
         return "unexpectedly large archive entry"
@@ -85,12 +91,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("decoder", type=Path)
     parser.add_argument("archive", type=Path)
-    parser.add_argument("--suite", choices=("core", "special", "stress", "all"), default="core")
+    parser.add_argument("--suite", choices=("core", "special", "stress", "tiles", "all"), default="core")
     parser.add_argument("--match", default="*", help="glob for a case such as profile2_core/test15351.obu")
     parser.add_argument("--jobs", type=int, default=1, help="decoders to run at a time")
-    parser.add_argument("--memory", type=int, default=4 << 30, help="bytes per decoder, default 4 GiB")
+    parser.add_argument("--memory", type=int, help="bytes per worker, default 4 GiB plus 4 GiB for tile anchors")
     options = parser.parse_args()
-    if options.jobs < 1 or options.memory < 1:
+    if options.jobs < 1 or (options.memory is not None and options.memory < 1):
         parser.error("jobs and memory must be positive")
     options.decoder = options.decoder.resolve()
     if not options.decoder.is_file():

@@ -89,13 +89,21 @@ from it. It never runs the programs in the archive. From the workspace root, wit
 ```sh
 cargo build --release -p media-av1 --example decode
 media/scripts/av1argon.py target/release/examples/decode "$TMPDIR/argon.zip" --jobs 4
+media/scripts/av1argon.py target/release/examples/decode "$TMPDIR/argon.zip" --suite tiles
 media/scripts/av1argon.py target/release/examples/decode "$TMPDIR/argon.zip" --match 'profile2_core/test15351.obu'
 ```
 
 The default set includes all three core profiles, low-overhead streams and profile switches. Add `--suite special`
-for large frames, `--suite stress` for the stress cases or `--suite all` for all three sets. Malformed streams and
-large-scale tile lists are outside these sets. Each worker can use up to 4 GiB for decoding (`--memory` in bytes).
+for large frames, `--suite stress` for the stress cases, `--suite tiles` for large scale tiles or `--suite all`
+for all four sets. These exclude the deliberate bitstream errors. Each worker can use up to 4 GiB for decoding
+and the tile cases can use another 4 GiB for anchor pictures. `--memory` sets the total per worker in bytes.
+For tile cases the example splits that amount equally between the decoder and the anchors.
 
 The reference checksums in `md5_ref` cover the raw planes of every shown layer at operating point zero, with film
 grain applied. The example writes those samples to a pipe, so the raw frames never need a file. Any decoder error,
 damaged picture or checksum mismatch fails the check. The normal decoder still selects the best spatial layer.
+
+For tile streams, the checker passes `--argon-tiles` to the example. Argon's metadata type 30 gives the numbers
+of anchor frames and tile lists. After decoding the anchors, the example uses `Decoder::camera` with the next
+frame header. The checksum covers the planes of each listed tile in order, omitting the anchors and empty
+cells of the output grid. Applications with other sources of anchors can use the same API without that metadata.

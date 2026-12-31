@@ -7,6 +7,19 @@ fn all(bytes: &[u8]) -> Vec<Result<Unit<'_>, Error>> {
 }
 
 #[test]
+fn metadata_has_a_possibly_padded_type_and_borrowed_data() {
+    let mut unit = Unit::DELIMITER;
+    assert_eq!(unit.metadata(), Ok(None));
+    unit.kind = Kind::Metadata;
+    unit.body = &[0x9e, 0x80, 0x80, 0, 12, 0, 1, 0x80];
+    assert_eq!(unit.metadata(), Ok(Some((30, &unit.body[4..]))));
+    unit.body = &[0x80];
+    assert_eq!(unit.metadata(), Err(Error::Short));
+    unit.body = &[0x80, 0x80, 0x80, 0x80, 16];
+    assert_eq!(unit.metadata(), Err(Error::Value("metadata_type")));
+}
+
+#[test]
 fn units_have_a_kind_a_layer_and_a_size() {
     // A delimiter, a frame in the temporal layer 5 and the spatial layer 2 with 3 bytes, and a sequence without a size.
     let bytes = [

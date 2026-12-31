@@ -103,6 +103,21 @@ impl Unit<'static> {
     };
 }
 
+impl<'a> Unit<'a> {
+    /// The metadata type and the bytes after it, including any trailing bits (section 5.8.1).
+    /// Other kinds of units return `None`. This does not interpret the payload.
+    ///
+    /// # Errors
+    ///
+    /// If the type is incomplete or larger than a 32-bit number.
+    pub fn metadata(&self) -> Result<Option<(u32, &'a [u8])>, Error> {
+        if self.kind != Kind::Metadata {
+            return Ok(None);
+        }
+        Units::number(self.body, "metadata_type").map(Some)
+    }
+}
+
 impl Kind {
     const fn of(number: u8) -> Self {
         match number {
@@ -187,14 +202,18 @@ impl<'a> Units<'a> {
         Ok((Unit { kind, layer, body }, rest))
     }
 
-    /// Reads a number with seven bits in each byte, the lowest first (`leb128`). The second part is what follows it.
     fn size(bytes: &'a [u8], field: &'static str) -> Result<(usize, &'a [u8]), Error> {
+        let (size, rest) = Self::number(bytes, field)?;
+        Ok((usize::try_from(size).map_err(|_| Error::Short)?, rest))
+    }
+
+    /// Reads a number with seven bits in each byte, the lowest first (`leb128`). The second part is what follows it.
+    fn number(bytes: &'a [u8], field: &'static str) -> Result<(u32, &'a [u8]), Error> {
         let mut size = 0_u64;
         for (at, &byte) in bytes.iter().take(8).enumerate() {
             size = size.bitor(u64::from(byte.bitand(0x7F)).shl(7 * at));
             if byte < 0x80 {
                 let size = u32::try_from(size).map_err(|_| Error::Value(field))?;
-                let size = usize::try_from(size).map_err(|_| Error::Short)?;
                 return Ok((size, &bytes[at + 1..]));
             }
         }
