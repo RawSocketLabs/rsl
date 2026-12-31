@@ -187,7 +187,7 @@ fn conversion_rejects_a_bad_destination_before_reading() {
         ),
         (
             &["convert", "-", "new.webm", "--video-only", "h264"],
-            "error: --video-only h264 needs an .mp4 or .mkv file\n",
+            "error: --video-only h264 needs MP4 or Matroska output\n",
             2,
         ),
         (
@@ -432,7 +432,7 @@ fn video_options_need_a_video_track_and_a_supported_encoder() {
     };
     let (_, error, code) = convert("talk.mp4", "1");
     assert_eq!(code, Some(1));
-    assert!(error.contains("no video track"), "{error}");
+    assert!(error.contains("track 1 is not video"), "{error}");
     let (_, error, code) = convert("badge.webm", "0");
     assert_eq!(code, Some(1));
     assert!(error.contains("transparency"), "{error}");
@@ -579,6 +579,15 @@ fn a_picture_is_chosen() {
     let sound = two.windows(4).position(|kind| kind == b"soun");
     two[sound.expect("sound")..][..4].copy_from_slice(b"vide");
     fs::write(folder.path().join("two.mp4"), two).expect("written");
+    let (_, error, code) = run_in(
+        &folder,
+        &["convert", "two.mp4", "new.mp4", "--video-only", "h264"],
+    );
+    assert_eq!(code, Some(1));
+    assert!(
+        error.contains("choose one video track with --track from 0, 1"),
+        "{error}"
+    );
     for (arguments, expected) in [
         (
             &["two.mp4", "new.png"][..],

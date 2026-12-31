@@ -76,9 +76,9 @@ impl Convert {
             (Some(_), None) => Err(Files::wrong(
                 "for video into a pipe, add --as mp4 or --as mkv",
             )),
-            (Some(Video::H264), _) => {
-                Err(Files::wrong("--video-only h264 needs an .mp4 or .mkv file"))
-            }
+            (Some(Video::H264), _) => Err(Files::wrong(
+                "--video-only h264 needs MP4 or Matroska output",
+            )),
             (None, Some(audio @ (Container::Wav | Container::Flac))) => Ok(audio),
             (None, None) => Err(Files::wrong(
                 "a new file that goes into a pipe has no name to say what it is to be: add --as wav or --as flac",
@@ -106,21 +106,33 @@ impl Convert {
             if let Some(interval) = self.key_interval {
                 job = job.key_interval(interval);
             }
-            let new = job.plan_as(container).map_err(Self::explain)?;
+            let new = job.plan_as(container).map_err(|e| self.explain(e))?;
             return self.files.finish(new, None, out);
         }
-        let new = part.convert_as(container).map_err(Self::explain)?;
+        let new = part.convert_as(container).map_err(|e| self.explain(e))?;
         let problem = Self::problem(new.caveats());
         self.files.finish(new, problem, out)
     }
 
     /// Says what to do about it, if that is an option of this command.
-    fn explain(error: media::Error) -> Box<dyn Error> {
-        match error.kind {
-            ErrorKind::SeveralTracks(_) | ErrorKind::SeveralVideos(_) => {
+    fn explain(&self, error: media::Error) -> Box<dyn Error> {
+        match (&error.kind, self.track) {
+            (ErrorKind::NoTrackOf(media::Kind::Video), Some(track)) => {
+                format!("{error}: track {track} is not video. rmedia inspect lists the tracks")
+                    .into()
+            }
+            (ErrorKind::SeveralVideos(tracks), _) => {
+                let tracks = tracks
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{error}: choose one video track with --track from {tracks}").into()
+            }
+            (ErrorKind::SeveralTracks(_), _) => {
                 format!("{error}: {}. Choose one with --track", error.kind).into()
             }
-            ErrorKind::NoSound | ErrorKind::NoTrackOf(_) => {
+            (ErrorKind::NoSound | ErrorKind::NoTrackOf(_), _) => {
                 format!("{error}: {}. rmedia inspect lists the tracks", error.kind).into()
             }
             _ => error.into(),

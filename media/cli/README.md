@@ -241,7 +241,7 @@ more than about two milliseconds.
 
 ## What it can't do yet
 
-- Make a QuickTime file of any other kind, an MP4 file of a QuickTime file, or a WebM file of a Matroska file.
+- Remux another container into QuickTime, QuickTime into MP4 or Matroska into WebM.
 - Copy tags, chapters or subtitles into another kind of file.
 - Convert sound other than FLAC, Opus and PCM with whole numbers, or into anything but WAV and FLAC.
 - Encode a video with sound or subtitles. Use `remux` or `cut` to keep those tracks and the original video.
@@ -386,7 +386,7 @@ silent.mp4  MP4  0:02.002  10.5 kB  42 kb/s
 encodes track 0 of talk.webm
 ```
 
-This takes one track of AV1, VP9, HEVC or H.264 from MP4, Matroska or WebM. If there is more than one video,
+This takes one track of AV1, VP9, HEVC or H.264 from MP4, QuickTime, Matroska or WebM. If there is more than one video,
 choose one by its number in `rmedia inspect`, as in `--track 0`. The new file contains only the video.
 To keep the pictures as they are and change only the container, use `remux`. Encoding again loses detail.
 
@@ -399,6 +399,7 @@ short.mkv  Matroska  0:01.000  14.4 kB  115 kb/s
 encodes track 0 of talk.mp4 from 0:00.250 to 0:01.250
 ```
 
+As for [a cut](#cut-out-a-part), times very close to a picture boundary move to it. The plan shows the times used.
 The picture on screen at the start becomes a keyframe. The first and last pictures last only as long as they
 are in the selection. MP4 uses the track clock and Matroska rounds picture boundaries to milliseconds.
 
