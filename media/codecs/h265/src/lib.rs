@@ -83,6 +83,32 @@
 //! for each tile or wavefront row. [`EntryPoint::stored`] addresses the
 //! same subset in the original packet relative to the unit's first byte.
 //!
+//! Decode the first displayed intra picture from a byte stream. Each
+//! picture can span multiple units. With a track configuration, start
+//! with [`Sets::from_setup`] and feed the units from [`Units::sized`].
+//!
+//! ```
+//! use media_h265::{Decoder, Error, Sets, Shown, Units};
+//!
+//! fn first(bytes: &[u8]) -> Result<Option<Shown>, Error> {
+//!     let mut decoder = Decoder::new(Sets::new(), 128 << 20);
+//!     for unit in Units::after_start_codes(bytes)? {
+//!         decoder.push(&unit?, None)?;
+//!         if let Some(shown) = decoder.next_picture() {
+//!             return Ok(Some(shown));
+//!         }
+//!     }
+//!     decoder.finish()?;
+//!     Ok(decoder.next_picture())
+//! }
+//!
+//! let clip = include_bytes!("../tests/clips/ramp420.hevc");
+//! let shown = first(clip)?.unwrap();
+//! assert_eq!(shown.picture.format().width, 34);
+//! assert_eq!(shown.picture.format().luma_bits, 10);
+//! # Ok::<_, Error>(())
+//! ```
+//!
 //! Section numbers refer to ITU-T H.265, edition 11.
 
 #![no_std]
@@ -92,6 +118,7 @@ extern crate alloc;
 
 mod bits;
 mod blocks;
+mod decoder;
 mod error;
 mod picture_set;
 mod profile;
@@ -112,6 +139,7 @@ mod video_set;
 mod weights;
 
 pub use blocks::{Blocks, Pcm};
+pub use decoder::{Decoder, Shown};
 pub use error::Error;
 pub use picture_set::{Deblocking, PictureRange, PictureSet};
 pub use profile::ProfileTierLevel;

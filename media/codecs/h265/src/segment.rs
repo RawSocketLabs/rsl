@@ -62,13 +62,24 @@ impl Sets {
     /// If the unit is not a supported slice, parameter sets are missing or
     /// inconsistent, a header is malformed, or an entry point is out of bounds.
     pub fn slice<'s, 'd>(&'s self, unit: &Unit<'d>) -> Result<Segment<'s, 'd>, Error> {
+        self.slice_limited(unit, u64::MAX)
+    }
+
+    pub(crate) fn slice_limited<'s, 'd>(
+        &'s self,
+        unit: &Unit<'d>,
+        most: u64,
+    ) -> Result<Segment<'s, 'd>, Error> {
         let Kind::Slice(number) = unit.kind else {
             return Err(Error::Value("nal_unit_type"));
         };
         if unit.layer != 0 {
             return Err(Error::Layer(unit.layer));
         }
-        let payload = unit.payload()?;
+        let payload = unit.payload_limited(most)?;
+        let left = most
+            .checked_sub(owned_bytes(&payload))
+            .ok_or(Error::Limit("slice payload storage"))?;
         let bits = &mut Bits::segment(&payload)?;
         let first = bits.flag()?;
         let no_output_of_prior_pics = number >= 16 && bits.flag()?;
@@ -105,7 +116,7 @@ impl Sets {
         let slice = (!dependent)
             .then(|| Slice::read(bits, &sets, number, unit.temporal))
             .transpose()?;
-        let mut entries = EntryPoint::offsets(bits, &sets, address)?;
+        let mut entries = EntryPoint::offsets(bits, &sets, address, left)?;
         let extension = if sets.picture.header_extension {
             let length = bits.limited(256, "slice_segment_header_extension_length")?;
             let data = (0..length)
@@ -131,7 +142,23 @@ impl Sets {
     }
 }
 
+#[expect(
+    clippy::ptr_arg,
+    reason = "measure the backing allocation only when owned"
+)]
+fn owned_bytes(payload: &Cow<'_, [u8]>) -> u64 {
+    match payload {
+        Cow::Owned(bytes) => bytes.capacity() as u64,
+        Cow::Borrowed(_) => 0,
+    }
+}
+
 impl Segment<'_, '_> {
+    /// Input-sized allocations on top of the bounded header fields.
+    pub(crate) fn bytes(&self) -> u64 {
+        owned_bytes(&self.payload) + self.entries.capacity() as u64 * size_of::<EntryPoint>() as u64
+    }
+
     /// Raw byte sequence payload, from the first header flag to the last
     /// CABAC zero word. The first two NAL header bytes are excluded.
     #[must_use]
@@ -161,7 +188,12 @@ impl Segment<'_, '_> {
 
 impl EntryPoint {
     /// Initially the stored positions are relative to the first subset.
-    fn offsets(bits: &mut Bits<'_>, sets: &Resolved<'_>, address: u32) -> Result<Vec<Self>, Error> {
+    fn offsets(
+        bits: &mut Bits<'_>,
+        sets: &Resolved<'_>,
+        address: u32,
+        most: u64,
+    ) -> Result<Vec<Self>, Error> {
         let grid = &sets.grid;
         let sync = sets.picture.entropy_sync;
         let count = if sync || sets.picture.tiles.is_some() {
@@ -184,7 +216,13 @@ impl EntryPoint {
         if (width * count) as usize > bits.remaining() {
             return Err(Error::Short);
         }
-        let mut entries = Vec::with_capacity(count as usize + 1);
+        if (u64::from(count) + 1) * size_of::<Self>() as u64 > most {
+            return Err(Error::Limit("slice entry point storage"));
+        }
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(count as usize + 1)
+            .map_err(|_| Error::Allocation)?;
         entries.push(Self {
             stored: 0,
             unescaped: 0,

@@ -61,6 +61,14 @@ impl Put {
 
     /// Base layer 4:2:0, 16×16 coding trees, four picture buffers, no optional tools.
     pub(crate) fn sequence(id: u32, width: u32, height: u32, depth: u32) -> Self {
+        Self::before_pcm(id, width, height, depth)
+            .bits("0")
+            .ue(0)
+            .bits("0 0 0 0 0")
+    }
+
+    /// Sequence up to, but excluding, `pcm_enabled_flag`.
+    pub(crate) fn before_pcm(id: u32, width: u32, height: u32, depth: u32) -> Self {
         Self::default()
             .bits("0000 000 1")
             .profile()
@@ -82,9 +90,7 @@ impl Put {
             .ue(2)
             .ue(0)
             .ue(0)
-            .bits("0 0 0 0")
-            .ue(0)
-            .bits("0 0 0 0 0")
+            .bits("0 0 0")
     }
 
     /// One reference per list, default QP 26, no tiling or optional tools.

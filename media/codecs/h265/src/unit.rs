@@ -140,6 +140,10 @@ impl<'a> Unit<'a> {
     /// If the unit ends in zero, contains a forbidden byte sequence, or
     /// there is no room for the copy. Payload syntax is left to its reader.
     pub fn payload(&self) -> Result<Cow<'a, [u8]>, Error> {
+        self.payload_limited(u64::MAX)
+    }
+
+    pub(crate) fn payload_limited(&self, most: u64) -> Result<Cow<'a, [u8]>, Error> {
         let bytes = self.bytes.get(2..).ok_or(Error::Short)?;
         if bytes.last() == Some(&0) {
             return Err(Error::Value("last NAL unit byte"));
@@ -147,6 +151,9 @@ impl<'a> Unit<'a> {
         let Some(first) = escape(bytes)? else {
             return Ok(Cow::Borrowed(bytes));
         };
+        if bytes.len() as u64 > most {
+            return Err(Error::Limit("slice payload storage"));
+        }
         let mut raw = Vec::new();
         raw.try_reserve_exact(bytes.len())
             .map_err(|_| Error::Allocation)?;

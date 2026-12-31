@@ -1,0 +1,345 @@
+//! Small complete pictures with hand-encoded CABAC intervals.
+
+use media_h265::{Decoder, Error, Sets, Shown, Unit, Units};
+use media_picture::Picture;
+use proptest::prelude::*;
+
+use crate::put::Put;
+
+// QP 26, no coding split, planar via candidate zero, derived chroma,
+// no residual. Each code ends at the top of its terminating interval.
+const FLAT: &[u8] = &[0x06, 0x77];
+const TWO: &[u8] = &[0x05, 0x08, 0x1e];
+
+fn sets(sequence: Put, picture: Put) -> Sets {
+    let mut sets = Sets::new();
+    for bytes in [
+        Put::video(4, 1, 0).finish(32),
+        sequence.finish(33),
+        picture.finish(34),
+    ] {
+        sets.add(&Unit::new(&bytes).unwrap()).unwrap();
+    }
+    sets
+}
+
+fn simple(width: u32, height: u32, depth: u32) -> Sets {
+    sets(Put::sequence(0, width, height, depth), Put::picture(0, 0))
+}
+
+/// Dependent segments allowed, QP 26, no optional prediction tools.
+fn pps() -> Put {
+    Put::default()
+        .ue(0)
+        .ue(0)
+        .bits("1 0 000 0 0")
+        .ue(0)
+        .ue(0)
+        .se(0)
+        .bits("0 0 0")
+        .se(0)
+        .se(0)
+        .bits("0 0 0 0")
+}
+
+fn idr() -> Put {
+    Put::default().bits("1 0").ue(0).ue(2).se(0)
+}
+
+/// Align the slice header. The final CABAC bin already contains the
+/// trailing one, so remove the extra stop byte from the field writer.
+fn unit(header: Put, body: &[u8]) -> Vec<u8> {
+    let mut bytes = header.aligned().data(body).finish(19);
+    assert_eq!(bytes.pop(), Some(0x80));
+    bytes
+}
+
+fn push(decoder: &mut Decoder, data: &[u8], time: i64) -> Result<(), Error> {
+    decoder.push(&Unit::new(data)?, Some(time))
+}
+
+fn flat(shown: Shown, width: u32, height: u32, depth: u8, time: i64) {
+    assert_eq!(shown.time, Some(time));
+    let f = shown.picture.format();
+    assert_eq!((f.width, f.height, f.luma_bits), (width, height, depth));
+    match shown.picture {
+        Picture::Eight(frame) => {
+            assert_eq!(depth, 8);
+            for c in 0..3 {
+                assert!(frame.plane(c).rows().flatten().all(|&v| v == 128));
+            }
+        }
+        Picture::Sixteen(frame) => {
+            for c in 0..3 {
+                assert!(
+                    frame
+                        .plane(c)
+                        .rows()
+                        .flatten()
+                        .all(|&v| v == 1 << (depth - 1))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_single_block_at_each_depth_uses_the_neutral_reference() {
+    for depth in 8..=16u8 {
+        let mut decoder = Decoder::new(simple(16, 16, u32::from(depth)), 4096);
+        push(&mut decoder, &unit(idr(), FLAT), -3).unwrap();
+        decoder.finish().unwrap();
+        flat(decoder.next_picture().unwrap(), 16, 16, depth, -3);
+        assert!(decoder.next_picture().is_none());
+    }
+}
+
+#[test]
+fn dependent_segments_keep_probabilities_and_the_first_timestamp() {
+    let picture = pps().bits("0 0 0 0 0 0").ue(0).bits("0 0");
+    let mut decoder = Decoder::new(sets(Put::sequence(0, 32, 16, 8), picture), 4096);
+    let first = unit(idr(), FLAT);
+    let dependent = Put::default().bits("0 0").ue(0).bits("1 1");
+    // The second tree uses the first tree's adapted states.
+    let second = unit(dependent, &[0x09, 0x66]);
+    push(&mut decoder, &first, 997).unwrap();
+    assert!(decoder.next_picture().is_none());
+    push(&mut decoder, &second, 998).unwrap();
+    flat(decoder.next_picture().unwrap(), 32, 16, 8, 997);
+
+    // Neither a gap nor a failed segment can seed a later continuation.
+    assert!(push(&mut decoder, &second, 999).is_err());
+    push(&mut decoder, &first, 1000).unwrap();
+    assert!(push(&mut decoder, &second[..second.len() - 1], 1001).is_err());
+    assert!(push(&mut decoder, &second, 1002).is_err());
+    push(&mut decoder, &first, 1003).unwrap();
+    assert_eq!(decoder.finish(), Err(Error::Short));
+    push(&mut decoder, &unit(idr(), TWO), 1004).unwrap();
+    flat(decoder.next_picture().unwrap(), 32, 16, 8, 1004);
+}
+
+#[test]
+fn tile_boundaries_reset_but_wavefront_rows_synchronize_after_two_trees() {
+    // Two columns of one tree each. The first subset ends with both
+    // end_of_slice_segment_flag=0 and end_of_subset_one_bit=1.
+    let tiles = pps()
+        .bits("1 0")
+        .ue(1)
+        .ue(0)
+        .bits("1 0 0 0 0 0")
+        .ue(0)
+        .bits("0 0");
+    let mut decoder = Decoder::new(sets(Put::sequence(0, 32, 16, 8), tiles), 4096);
+    let header = idr().ue(1).ue(0).u(1, 1);
+    let body = [0x06, 0x75, 0x06, 0x77];
+    push(&mut decoder, &unit(header.clone(), &body), 1).unwrap();
+    flat(decoder.next_picture().unwrap(), 32, 16, 8, 1);
+    let mut wrong = body;
+    wrong[1] = 0x77;
+    assert!(push(&mut decoder, &unit(header.clone(), &wrong), 2).is_err());
+
+    let rows = pps().bits("0 1 0 0 0 0").ue(0).bits("0 0");
+    let mut narrow = Decoder::new(sets(Put::sequence(0, 16, 32, 8), rows.clone()), 4096);
+    push(&mut narrow, &unit(header, &body), 3).unwrap();
+    flat(narrow.next_picture().unwrap(), 16, 32, 8, 3);
+    let mut wide = Decoder::new(sets(Put::sequence(0, 32, 32, 8), rows), 4096);
+    let header = idr().ue(1).ue(1).u(2, 2);
+    let body = [0x05, 0x08, 0x1a, 0x06, 0xb3, 0x38];
+    push(&mut wide, &unit(header, &body), 4).unwrap();
+    flat(wide.next_picture().unwrap(), 32, 32, 8, 4);
+}
+
+#[test]
+fn stopping_inside_a_code_or_its_padding_never_yields_a_picture() {
+    let mut decoder = Decoder::new(simple(32, 16, 8), 4096);
+    let data = unit(idr(), TWO);
+    for end in 0..data.len() {
+        assert!(push(&mut decoder, &data[..end], 0).is_err());
+        assert!(decoder.next_picture().is_none());
+    }
+    for bad in [
+        &[0xff, 0xff][..],
+        &[5, 8, 0x1f],
+        &[5, 8, 0x1e, 1],
+        &[5, 8, 0x1e, 0, 3],
+    ] {
+        assert!(push(&mut decoder, &unit(idr(), bad), 0).is_err());
+    }
+    let mut padded = unit(idr(), TWO);
+    padded.extend([0, 0, 3]);
+    push(&mut decoder, &padded, 1234).unwrap();
+    flat(decoder.next_picture().unwrap(), 32, 16, 8, 1234);
+}
+
+#[test]
+fn queued_pictures_and_unescaped_payloads_share_the_limit() {
+    let sets = simple(16, 16, 8);
+    let mut decoder = Decoder::new(sets.clone(), 800);
+    let data = unit(idr(), FLAT);
+    push(&mut decoder, &data, 1).unwrap();
+    assert!(matches!(push(&mut decoder, &data, 2), Err(Error::Limit(_))));
+    flat(decoder.next_picture().unwrap(), 16, 16, 8, 1);
+    push(&mut decoder, &data, 3).unwrap();
+    flat(decoder.next_picture().unwrap(), 16, 16, 8, 3);
+    let mut escaped = data.clone();
+    for _ in 0..150 {
+        escaped.extend([0, 0, 3]);
+    }
+    assert!(matches!(
+        push(&mut decoder, &escaped, 4),
+        Err(Error::Limit(_))
+    ));
+    let mut tiny = Decoder::new(sets, 0);
+    assert!(matches!(push(&mut tiny, &data, 0), Err(Error::Limit(_))));
+    assert!(matches!(push(&mut tiny, &escaped, 0), Err(Error::Limit(_))));
+}
+
+#[test]
+fn pcm_restarts_the_arithmetic_registers_after_raw_samples() {
+    let sequence = Put::before_pcm(0, 16, 16, 10)
+        .bits("1")
+        .u(4, 7)
+        .u(4, 7)
+        .ue(1)
+        .ue(0)
+        .bits("1")
+        .ue(0)
+        .bits("0 0 0 0 0");
+    let mut decoder = Decoder::new(sets(sequence, Put::picture(0, 0)), 4096);
+
+    // No coding split, PCM termination, zero padding, eight-bit samples,
+    // then a fresh interval with a terminating bin and no other decisions.
+    let mut raw = vec![0x86, 0x80];
+    raw.extend(0..=255);
+    raw.extend([0; 64]);
+    raw.extend([239; 64]);
+    raw.extend([0xfe, 0x80]);
+    let bytes = unit(idr(), &raw);
+    push(&mut decoder, &bytes, -9).unwrap();
+    let Picture::Sixteen(frame) = decoder.next_picture().unwrap().picture else {
+        panic!()
+    };
+    assert!(
+        frame
+            .plane(0)
+            .rows()
+            .flatten()
+            .copied()
+            .eq((0..=255u16).map(|v| v << 2))
+    );
+    assert!(frame.plane(1).rows().flatten().all(|&v| v == 0));
+    assert!(frame.plane(2).rows().flatten().all(|&v| v == 956));
+    raw[1] |= 1;
+    assert!(push(&mut decoder, &unit(idr(), &raw), 0).is_err());
+}
+
+#[test]
+fn reserved_extension_data_does_not_change_the_picture() {
+    let sequence = Put::before_pcm(0, 16, 16, 8)
+        .bits("0")
+        .ue(0)
+        .bits("0 0 0 0 1")
+        .u(8, 0x0f)
+        .bits("1 1 0 1");
+    let mut decoder = Decoder::new(sets(sequence, Put::picture(0, 0)), 4096);
+    push(&mut decoder, &unit(idr(), FLAT), 7).unwrap();
+    flat(decoder.next_picture().unwrap(), 16, 16, 8, 7);
+}
+
+/// CRC of visible samples, in plane order, high depths little endian.
+fn checksum(frame: &Picture) -> u32 {
+    let mut crc = !0u32;
+    let mut update = |byte: u8| {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 * (crc & 1));
+        }
+    };
+    for c in 0..frame.format().layout.planes() {
+        match frame {
+            Picture::Eight(f) => f.plane(c).rows().flatten().copied().for_each(&mut update),
+            Picture::Sixteen(f) => f
+                .plane(c)
+                .rows()
+                .flatten()
+                .flat_map(|v| v.to_le_bytes())
+                .for_each(&mut update),
+        }
+    }
+    !crc
+}
+
+const RAMP: &[u8] = include_bytes!("../clips/ramp420.hevc");
+
+#[test]
+fn partial_trees_and_the_visible_window_match_hm() {
+    // Original 34x34 ramps encoded by x265 at QP 28, CTU 32, SAO,
+    // deblocking offsets +3, transform skip enabled. HM 19.0 supplied
+    // the visible samples, including the two subsampled layouts.
+    for (bytes, depth, crc) in [
+        (RAMP, 10, 0x699a_c749),
+        (
+            include_bytes!("../clips/ramp422.hevc").as_slice(),
+            12,
+            0x238d_0e56,
+        ),
+        (
+            include_bytes!("../clips/ramp444.hevc").as_slice(),
+            8,
+            0x5cf5_4d7d,
+        ),
+        (
+            include_bytes!("../clips/ramp-gray.hevc").as_slice(),
+            8,
+            0x6cfe_d7a2,
+        ),
+    ] {
+        let mut decoder = Decoder::new(Sets::new(), 1 << 16);
+        for u in Units::after_start_codes(bytes).unwrap() {
+            decoder.push(&u.unwrap(), Some(491)).unwrap();
+        }
+        decoder.finish().unwrap();
+        let shown = decoder.next_picture().unwrap();
+        assert_eq!(shown.time, Some(491));
+        let fmt = shown.picture.format();
+        assert_eq!((fmt.width, fmt.height, fmt.luma_bits), (34, 34, depth));
+        assert_eq!(checksum(&shown.picture), crc);
+        assert!(decoder.next_picture().is_none());
+    }
+}
+
+proptest! {
+    #[test]
+    fn arbitrary_cabac_never_leaves_state_in_the_next_independent_picture(
+        body in prop::collection::vec(any::<u8>(),0..256),
+        depth in 8..=16u8,
+    ){
+        let mut decoder=Decoder::new(simple(16,16,u32::from(depth)),4096);
+        let _=push(&mut decoder,&unit(idr(),&body),1);
+        let _=decoder.next_picture();
+        push(&mut decoder,&unit(idr(),FLAT),2).unwrap();
+        flat(decoder.next_picture().unwrap(),16,16,depth,2);
+    }
+
+    #[test]
+    fn a_changed_ramp_is_bounded_and_recoverable(
+        changes in prop::collection::vec((0..RAMP.len(),any::<u8>()),1..12)
+    ){
+        let mut data=RAMP.to_vec();
+        for (i,mask) in changes{
+            data[i]^=mask;
+        }
+        let mut decoder=Decoder::new(Sets::new(),1<<16);
+        if let Ok(units)=Units::after_start_codes(&data) {
+            for u in units.flatten(){
+                let _=decoder.push(&u,None);
+                while decoder.next_picture().is_some(){}
+            }
+        }
+        let _=decoder.finish();
+        for u in Units::after_start_codes(RAMP).unwrap(){
+            decoder.push(&u.unwrap(),None).unwrap();
+        }
+        prop_assert_eq!(checksum(&decoder.next_picture().unwrap().picture),0x699a_c749);
+    }
+}

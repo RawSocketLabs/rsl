@@ -1,7 +1,7 @@
 [package]
 name = "media-h265"
 version = "0.1.0"
-description = "Reads H.265 (HEVC) units in streams, packets and decoder configurations"
+description = "Reads H.265 (HEVC) units and decodes intra pictures from streams and packets"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

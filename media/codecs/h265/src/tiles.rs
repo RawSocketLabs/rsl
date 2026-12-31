@@ -246,7 +246,7 @@ impl Grid {
 }
 
 /// Start and length of the interval containing a coordinate inside the grid.
-fn span(boundaries: &[u32], pos: u32) -> (u32, u32) {
+pub(crate) fn span(boundaries: &[u32], pos: u32) -> (u32, u32) {
     let end = boundaries.partition_point(|&b| b <= pos);
     let start = boundaries[end - 1];
     (start, boundaries[end] - start)

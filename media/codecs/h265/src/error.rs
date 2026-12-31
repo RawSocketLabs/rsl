@@ -33,6 +33,9 @@ pub enum Error {
     /// A known extension changes slice syntax that is not supported.
     Extension(&'static str),
 
+    /// A coding tool not supported for picture decoding.
+    Unsupported(&'static str),
+
     /// The first nonzero byte does not finish a start code.
     NoStart,
 
@@ -42,7 +45,7 @@ pub enum Error {
     /// A forbidden value of the named field.
     Value(&'static str),
 
-    /// Storage for the unescaped payload could not be reserved.
+    /// Storage for the bitstream or decoded picture could not be reserved.
     Allocation,
 }
 
@@ -58,10 +61,11 @@ impl fmt::Display for Error {
             Self::MissingSequence(id) => write!(f, "missing H.265 sequence parameter set {id}"),
             Self::MissingPicture(id) => write!(f, "missing H.265 picture parameter set {id}"),
             Self::Extension(name) => write!(f, "unsupported H.265 {name} extension"),
+            Self::Unsupported(name) => write!(f, "unsupported H.265 {name}"),
             Self::NoStart => f.write_str("missing H.265 start code"),
             Self::Version(version) => write!(f, "unknown H.265 configuration version {version}"),
             Self::Value(field) => write!(f, "invalid H.265 {field}"),
-            Self::Allocation => f.write_str("cannot allocate the H.265 payload"),
+            Self::Allocation => f.write_str("cannot allocate H.265 storage"),
         }
     }
 }
