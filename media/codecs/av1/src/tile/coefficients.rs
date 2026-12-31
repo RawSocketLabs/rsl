@@ -21,16 +21,16 @@ const MOST_SIDE: usize = 32;
 const MARGIN: usize = 4;
 
 /// Up to which size a value is told by symbols alone.
-const MOST_BY_SYMBOLS: u8 = 14;
+pub(super) const MOST_BY_SYMBOLS: u8 = 14;
 
 /// Which values the size of the next one depends on, as rows and columns from it, if the transform goes both ways.
-const NEAR_BOTH: [(usize, usize); 5] = [(0, 1), (1, 0), (1, 1), (0, 2), (2, 0)];
+pub(super) const NEAR_BOTH: [(usize, usize); 5] = [(0, 1), (1, 0), (1, 1), (0, 2), (2, 0)];
 
 /// The same if it only goes along rows. For columns, it is the other way around.
 const NEAR_ACROSS: [(usize, usize); 5] = [(0, 1), (1, 0), (0, 2), (0, 3), (0, 4)];
 
 /// Which contexts a value has by its row and column, in a square transform (`Coeff_Base_Ctx_Offset`).
-const PLACES_SQUARE: [[u8; 5]; 5] = [
+pub(super) const PLACES_SQUARE: [[u8; 5]; 5] = [
     [0, 1, 6, 6, 21],
     [1, 6, 6, 21, 21],
     [6, 6, 21, 21, 21],
@@ -63,7 +63,7 @@ pub(super) struct Trace(u8);
 
 impl Trace {
     /// `sum` is that of all values without their signs, and `is_negative` the sign of the first one if it isn't 0.
-    fn new(sum: u32, is_negative: Option<bool>) -> Self {
+    pub(super) fn new(sum: u32, is_negative: Option<bool>) -> Self {
         let sum = sum.min(63).to_le_bytes()[0];
         let sign = match is_negative {
             None => 0_u8,
@@ -73,13 +73,40 @@ impl Trace {
         Self(sum.bitor(sign.shl(6_u32)))
     }
 
+    /// Context for an all-zero transform, shared by the reader and the writer.
+    pub(super) fn zero_context(
+        plane: usize,
+        is_whole: bool,
+        above: &[Self],
+        left: &[Self],
+    ) -> usize {
+        if plane == 0 {
+            let largest = |traces: &[Trace]| traces.iter().map(|trace| trace.sum()).max();
+            let above = largest(above).unwrap_or_default();
+            let left = largest(left).unwrap_or_default();
+            let (low, high) = (above.min(left), above.max(left));
+            match (low, high) {
+                _ if is_whole => 0,
+                (0, 0) => 1,
+                (0, _) => 2 + usize::from(high > 3),
+                (_, ..=3) => 4,
+                (..=3, _) => 5,
+                _ => 6,
+            }
+        } else {
+            let has_any = |traces: &[Trace]| traces.iter().any(|trace| trace.0 != 0);
+            let start = if is_whole { 7 } else { 10 };
+            start + usize::from(has_any(above)) + usize::from(has_any(left))
+        }
+    }
+
     /// How large the values are.
     fn sum(self) -> u8 {
         self.0.bitand(63)
     }
 
     /// The sign of the first value.
-    fn sign(self) -> i32 {
+    pub(super) fn sign(self) -> i32 {
         match self.0.shr(6_u32) {
             0 => 0,
             1 => -1,
@@ -322,24 +349,7 @@ impl Values {
         (above, left): (&[Trace], &[Trace]),
     ) -> Result<Option<(Coded, Trace)>, Error> {
         let is_color = usize::from(plane > 0);
-        let context = if plane == 0 {
-            let largest = |traces: &[Trace]| traces.iter().map(|trace| trace.sum()).max();
-            let above = largest(above).unwrap_or_default();
-            let left = largest(left).unwrap_or_default();
-            let (low, high) = (above.min(left), above.max(left));
-            match (low, high) {
-                _ if is_whole => 0,
-                (0, 0) => 1,
-                (0, _) => 2 + usize::from(high > 3),
-                (_, ..=3) => 4,
-                (..=3, _) => 5,
-                _ => 6,
-            }
-        } else {
-            let has_any = |traces: &[Trace]| traces.iter().any(|trace| trace.0 != 0);
-            let start = if is_whole { 7 } else { 10 };
-            start + usize::from(has_any(above)) + usize::from(has_any(left))
-        };
+        let context = Trace::zero_context(plane, is_whole, above, left);
         let coefficients = &mut cdfs.coefficients;
         if symbols.is(&mut coefficients.is_zero[size_group(size)][context]) {
             return Ok(None);

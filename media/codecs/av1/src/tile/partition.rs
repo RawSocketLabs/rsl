@@ -8,7 +8,7 @@ use crate::tile::size::BlockSize;
 
 /// How a square is cut into blocks (`partition`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Partition {
+pub(super) enum Partition {
     /// It is one block.
     Whole,
 
@@ -58,7 +58,7 @@ impl Partition {
 
     /// Those that cut the left edge, so that they are what is meant if only the lower half is outside of the frame and it is
     /// not cut into rows only.
-    const CUT_ACROSS: [Self; 6] = [
+    pub(super) const CUT_ACROSS: [Self; 6] = [
         Self::Columns,
         Self::Squares,
         Self::SquaresAbove,
@@ -68,7 +68,7 @@ impl Partition {
     ];
 
     /// The same for the right half and columns.
-    const CUT_DOWN: [Self; 6] = [
+    pub(super) const CUT_DOWN: [Self; 6] = [
         Self::Rows,
         Self::Squares,
         Self::SquaresAbove,
@@ -80,7 +80,7 @@ impl Partition {
 
 impl<const N: usize> Cdf<N> {
     /// How likely it is that one of several ways to cut comes.
-    fn any(&self, ways: &[Partition]) -> u16 {
+    pub(super) fn any(&self, ways: &[Partition]) -> u16 {
         let ways = ways.iter().map(|&way| way as usize).filter(|&way| way < N);
         ways.map(|way| self.only(way)).sum()
     }

@@ -5,6 +5,13 @@ use core::ops::{BitOrAssign, Not, Shl, ShlAssign, Shr};
 use crate::Error;
 use crate::tile::cdfs::Cdf;
 
+/// Where the part of the range ends that is for values after one, if `above` is how likely these are and `after` how
+/// many there are.
+pub(super) fn split(range: u32, above: u16, after: usize) -> u32 {
+    let least = 4 * u32::from(after.to_le_bytes()[0]);
+    (range.shr(8_u32) * u32::from(above).shr(6_u32)).shr(1_u32) + least
+}
+
 /// Reads the symbols of a tile.
 ///
 /// After the last byte come zeros, as in the standard. [`check`](Self::check) tells whether symbols were read from them.
@@ -72,13 +79,6 @@ impl<'a> Symbols<'a> {
         }
     }
 
-    /// Where the part of the range ends that is for values after one, if `above` is how likely these are and `after` how
-    /// many there are.
-    fn split(&self, above: u16, after: usize) -> u32 {
-        let least = 4 * u32::from(after.to_le_bytes()[0]);
-        (self.range.shr(8_u32) * u32::from(above).shr(6_u32)).shr(1_u32) + least
-    }
-
     /// Where the stream is in the range.
     fn value(&self) -> u32 {
         let [.., low, high] = self.window.to_le_bytes();
@@ -90,11 +90,11 @@ impl<'a> Symbols<'a> {
         let place = self.value();
         let mut high = self.range;
         let mut value = 0;
-        let mut low = self.split(cdf.above(0), N - 1);
+        let mut low = split(self.range, cdf.above(0), N - 1);
         while place < low {
             value += 1;
             high = low;
-            low = self.split(cdf.above(value), N - 1 - value);
+            low = split(self.range, cdf.above(value), N - 1 - value);
         }
         self.narrow(low, high);
         if self.is_adaptive {
@@ -110,7 +110,7 @@ impl<'a> Symbols<'a> {
 
     /// The same if `above` is how likely a yes is, and never changes.
     pub(super) fn is_with(&mut self, above: u16) -> bool {
-        let low = self.split(above, 1);
+        let low = split(self.range, above, 1);
         let is_yes = self.value() < low;
         if is_yes {
             self.narrow(0, low);

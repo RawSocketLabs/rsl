@@ -3,6 +3,7 @@
 mod camera;
 mod clips;
 mod decoder;
+mod encoder;
 mod frames;
 mod headers;
 mod hostile;

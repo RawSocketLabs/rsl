@@ -147,6 +147,11 @@ and makes thumbnails of video and images.
   (`current_frame_id`) are read but not checked. `TileList` reads borrowed entries with source and destination
   coordinates. `Decoder::camera` checks a camera header and decodes individual entries against external anchors.
   Each result contains just that tile. The caller keeps all other output cells intact.
+  `Encoder::lossless` writes independent 8-bit 4:2:0 keyframes. `encoder/header.rs` writes the AV1
+  configuration and the sequence and frame OBUs. `tile/encode/` uses the decoder's probability tables,
+  scan order and contexts to write one tile. Each 8×8 block predicts from the mean of its neighbors
+  and stores reversible 4×4 transforms. The container supplies timestamps. The `av1_encode` example
+  adds temporal delimiters for a raw OBU stream.
 - `codecs/vp9/` (`media-vp9`) — `Frames` splits a packet using its superframe index. `Headers` reads each frame
   in coding order, including hidden ones, and remembers the description in each of eight slots. Reading a frame
   that shows an earlier one leaves the decoding history intact. `Tiles` gives each tile and its position.

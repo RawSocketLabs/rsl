@@ -6,6 +6,7 @@ mod block;
 mod canvas;
 mod cdfs;
 mod coefficients;
+pub(crate) mod encode;
 mod filters;
 mod grain;
 mod info;

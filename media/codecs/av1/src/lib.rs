@@ -1,4 +1,6 @@
-//! Decodes AV1, the video codec of the Alliance for Open Media.
+//! Reads and writes AV1, the video codec of the Alliance for Open Media.
+//!
+//! [`Encoder::lossless`] produces independent 8-bit 4:2:0 keyframes for MP4 and Matroska.
 //!
 //! [`Decoder`] takes units in stream order and returns pictures in display order. It keeps the pictures needed for
 //! prediction and applies deblocking, directional filtering, upscaling and restoration. Film grain is added when a
@@ -45,6 +47,7 @@ extern crate alloc;
 
 mod bits;
 mod decoder;
+mod encoder;
 mod error;
 mod frame;
 mod headers;
@@ -55,6 +58,7 @@ mod tile;
 mod unit;
 
 pub use decoder::{Camera, Decoder, Shown};
+pub use encoder::{EncodeError, Encoder};
 pub use error::Error;
 pub use frame::{
     Cdef, ColorGrain, Filter, FilterChange, Frame, FrameKind, Grain, GrainPoint, Inter, LoopFilter,
