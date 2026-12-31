@@ -410,6 +410,42 @@ mod tests {
     }
 
     #[test]
+    fn repeated_texture_settles_instead_of_alternating_corrections() {
+        let frame = source(8, 8);
+        let format = *frame.format();
+        let input = Picture::from(frame);
+        for index in [1, 5, 16, 40, 60, 90, 150, 210] {
+            let mut encoder = Encoder::new(format, index)
+                .expect("encoder")
+                .key_interval(20);
+            let mut sample = Vec::new();
+            let mut decoder = Decoder::new(1 << 24);
+            let mut previous = None;
+            for n in 0..12 {
+                encoder.encode(&input, &mut sample).expect("encode");
+                for unit in Units::new(&sample) {
+                    decoder.push(&unit.expect("unit"), None).expect("decode");
+                }
+                let shown = decoder.next_picture().expect("picture");
+                assert!(!shown.is_damaged);
+                let Picture::Eight(pixels) = shown.picture else {
+                    unreachable!()
+                };
+                if let Some(last) = previous.replace(pixels.clone())
+                    && n >= 8
+                {
+                    for plane in 0..3 {
+                        assert!(
+                            pixels.plane(plane).rows().eq(last.plane(plane).rows()),
+                            "index {index}, picture {n}, plane {plane}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn finer_steps_keep_more_of_a_detailed_picture() {
         let input = Picture::from(source(104, 86));
         let Picture::Eight(frame) = &input else {

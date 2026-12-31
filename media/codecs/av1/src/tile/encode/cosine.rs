@@ -65,6 +65,14 @@ pub(super) fn encode(
     let mut rows = 0;
     for (i, value) in values[..width * width].iter_mut().enumerate() {
         let step = if i == 0 { dc } else { ac };
+
+        // Leave a wider interval around zero on predicted pictures. Near
+        // half a step, rounding can keep sending opposite corrections on
+        // successive pictures even though the source hasn't changed.
+        if reference.is_some() && 3 * value.abs() < 2 * step {
+            *value = 0;
+            continue;
+        }
         let level = value.signum() * ((value.abs() + step / 2) / step);
         *value = level;
         if level != 0 {
@@ -80,6 +88,26 @@ pub(super) fn encode(
             rows,
         }
         .add_to(&mut area);
+
+        // At fine steps the rounding in the inverse transform can cost
+        // more than the correction saves. Keep only an improvement to
+        // the visible samples, restoring the exact prediction on a tie.
+        if let Some(prediction) = reference {
+            let mut gain = 0_i32;
+            for (j, row) in area.rows().take(source.height() - y).enumerate() {
+                let wanted = &source.row(y + j)[x..];
+                for ((&before, &after), &target) in prediction[j].iter().zip(&*row).zip(wanted) {
+                    gain += i32::from(target.abs_diff(before)).pow(2)
+                        - i32::from(target.abs_diff(after)).pow(2);
+                }
+            }
+            if gain <= 0 {
+                for (row, original) in area.rows().zip(prediction) {
+                    row.copy_from_slice(&original[..width]);
+                }
+                return [0; 64];
+            }
+        }
     }
     values
 }
