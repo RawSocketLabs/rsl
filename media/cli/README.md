@@ -57,8 +57,8 @@ A broadcast can carry several programs. Each line such as
 map, clock and streams. The packet identifiers (PIDs) come from the file. Track numbers start
 at zero in program order. When two programs share a PID they share the track number too.
 
-Inspection follows 188-byte packets from byte zero through the first complete set of program maps.
-It searches at most 16 MiB. It can show a partial list when a map is missing. It leaves durations,
+Inspection follows 188-byte packets from byte zero through the first complete set of program maps
+that lists at least one stream. It searches at most 16 MiB. It can show a partial list when a map is missing. It leaves durations,
 rates and picture sizes unknown, and it won't notice a change or a damaged packet after that prefix.
 Use a file or a finite pipe. As with other formats, a pipe is stored in full before inspection.
 
