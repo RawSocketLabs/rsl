@@ -115,12 +115,17 @@ and innermost field. Its boxed conversion detail holds a message and optional
 tag. [XML](../../codecs/xml/src/decode.rs) can add a byte offset and element
 path to its matchable decoder error. Keep those native locations independent.
 
-**Open.** For new codecs, separate the failure category and location from how
-callers recover a custom cause. A boxed source permits downcasting owned
-`Error + 'static` causes with allocation on failure. A generated enum allows
-direct matching but must represent each distinct nested cause. A tag and
-message alone lose the original error value. Decide what preservation means
-before choosing a public error type or an allocation-free strategy.
+**Decision.** With allocation available, each new codec exposes one decode
+error type across target types. Keep the location on the outer error and box
+the original handwritten conversion error on failure. `err.cause::<IdError>()`
+returns `Option<&IdError>`. A caller can inspect `IdError::Reserved(42)`
+without parsing a message. A different cause type or no cause yields `None`.
+This preserves the payload without generating a separate error enum for each
+decoded type.
+
+**Open.** Typed downcasting requires a `'static` cause. Decide how to handle
+borrowed errors and allocation-free builds. Inline storage for generated
+validation failures remains a recommendation.
 
 ### Inspecting shared and recursive types
 
