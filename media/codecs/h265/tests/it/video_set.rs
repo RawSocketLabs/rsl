@@ -40,7 +40,7 @@ fn a_single_set_of_limits_can_describe_all_sublayers() {
         .u(32, 0)
         .u(24, 0)
         .u(8, 60);
-    let set = read(&end(start.bits("0").ue(3).ue(2).ue(u32::MAX - 1))).unwrap();
+    let set = read(&end(start.bits("0").ue(3).ue(3).ue(u32::MAX - 1))).unwrap();
     assert_eq!(set.id, 5);
     assert_eq!((set.profile.profile, set.profile.level), (1, 93));
     assert_eq!(set.profile.constraints, [0xb0, 0, 0, 0, 0, 0]);
@@ -49,8 +49,8 @@ fn a_single_set_of_limits_can_describe_all_sublayers() {
     assert_eq!(set.extension_bits, None);
     assert_eq!(set.ordering.len(), 4);
     for layer in set.ordering {
-        assert_eq!((layer.buffering, layer.reorder), (4, 2));
-        assert_eq!(layer.max_latency(), Some(u64::from(u32::MAX)));
+        assert_eq!((layer.buffering, layer.reorder), (4, 3));
+        assert_eq!(layer.max_latency(), Some(1_u64 << 32));
     }
 }
 
@@ -95,6 +95,23 @@ fn schedules_can_share_their_common_parameters() {
         data = data.ue(2).ue(3).ue(4).ue(5).bits("0");
     }
 
+    // Replacing the common fields leaves only a NAL schedule. It has
+    // two buffers, each without the sub-picture fields of layer set 0.
+    let mut replaced = data
+        .clone()
+        .ue(1)
+        .bits("1 10 0")
+        .u(8, 0)
+        .u(15, 0)
+        .bits("01")
+        .ue(3)
+        .ue(1);
+    for value in [4, 8] {
+        replaced = replaced.ue(value).ue(value).bits("0");
+    }
+    let alternate = read(&replaced.bits("0")).unwrap();
+    assert_eq!(alternate.extension_bits, None);
+
     // Layer set 1 inherits the common fields. Low delay infers one buffer.
     data = data.ue(1).bits("0 00 1");
     for _ in 0..2 {
@@ -102,6 +119,7 @@ fn schedules_can_share_their_common_parameters() {
     }
     data = data.bits("1 01101");
     let video = read(&data).unwrap();
+    assert_eq!(video.timing, alternate.timing);
     assert_eq!(video.layer_sets, [1, 5]);
     assert_eq!(video.extension_bits, Some(5));
     let clock = video.timing.unwrap();

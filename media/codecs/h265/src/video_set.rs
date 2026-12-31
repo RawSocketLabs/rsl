@@ -30,6 +30,8 @@ pub struct VideoSet {
 
     /// Limits for each temporal sublayer, starting at zero. The length is
     /// the maximum number of temporal sublayers, from one to seven.
+    /// When [`Self::base_layer_internal`] is false, these fields are
+    /// placeholders and a decoder must ignore them.
     pub ordering: Vec<Ordering>,
 
     /// Highest layer identifier allowed in this bitstream.
