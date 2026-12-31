@@ -918,6 +918,7 @@ what the file only says from what was worked out from its frames.
 | `damaged` | What was left out for it, by its `reason`. `at` is the byte. |
 | `cut_short` | The file ends `missing` bytes before it says it does. |
 | `not_read` | It has `count` things of this `name` that `rmedia` does not read, the first `at` this byte. |
+| `missing_program_maps` | The first `searched` bytes left `count` programs without a map. |
 | `more_files` | More files follow the first in this one, as in recordings of internet radio in Ogg. Only the first is described, without its length. |
 | `no_end` | The `track`, by its index, does not say that it ends where it does: a recording or download that was cut off, or a damaged last page. Only in Ogg. |
 | `animation` | A PNG file has an animation, which `rmedia` does not read, only the image that programs without animations show. |

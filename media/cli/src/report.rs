@@ -418,6 +418,11 @@ enum Remark<'a> {
         count: u64,
     },
 
+    MissingProgramMaps {
+        searched: u64,
+        count: u64,
+    },
+
     MoreFiles,
 
     NoEnd {
@@ -450,6 +455,10 @@ impl<'a> Remark<'a> {
             Note::NotRead { name, at, count } => Self::NotRead {
                 name,
                 at: *at,
+                count: *count,
+            },
+            Note::MissingProgramMaps { searched, count } => Self::MissingProgramMaps {
+                searched: *searched,
                 count: *count,
             },
             Note::MoreFiles => Self::MoreFiles,

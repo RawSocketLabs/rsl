@@ -1658,6 +1658,32 @@ fn damaged_transport_packets_have_byte_offsets() {
 }
 
 #[test]
+fn a_short_transport_distinguishes_a_missing_map_from_the_fault() {
+    let folder = folder(&[]);
+    let mut bytes = transport_headers();
+
+    // A second program is announced, but the recording ends inside its next packet.
+    bytes[7] = 17;
+    bytes[17..25].copy_from_slice(&[0, 2, 0xf0, 1, 0x20, 0x82, 0x7a, 0x4d]);
+    bytes.extend([0x47, 0x50, 1, 0x10]);
+    let (out, error, code) = pipe(&folder, &["inspect", "--json", "-"], &bytes);
+    assert_eq!((error, code), (String::new(), Some(0)));
+    let file: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(file["coverage"]["read"], "stopped");
+    assert_eq!(file["coverage"]["at"], 376);
+    assert_eq!(
+        file["notes"],
+        json!([{"note":"missing_program_maps", "searched":376, "count":1}])
+    );
+    assert_eq!(
+        file["transport"]["programs"][1],
+        json!({
+            "number": 2, "map_pid": 4097, "version": null, "pcr_pid": null, "streams": null,
+        })
+    );
+}
+
+#[test]
 fn a_matroska_file_as_json() {
     let report = report("talk.mkv");
     assert_eq!(
