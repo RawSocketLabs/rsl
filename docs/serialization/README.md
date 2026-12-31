@@ -273,6 +273,14 @@ five-byte commands, exact decoding rejects the extra bytes while prefix decoding
 returns the first command and a consumed count of five bytes. On `Incomplete`,
 retain the entire partial message and retry when more bytes arrive.
 
+Buffered decoders follow the [bnb BitBuf](../../codecs/bitsandbytes/bnb/src/bitstream/bitbuf.rs)
+pattern. While more input can arrive, the default method returns `Ok(None)` without
+consuming an incomplete message, `Ok(Some(value))` for one complete message, and
+`Err` for malformed input. A separate detailed method reports `Incomplete` with
+an optional hint in **additional bytes**. The hint covers the next blocked read.
+For example, two more bytes might complete a length field before the decoder
+knows how many payload bytes to expect.
+
 Offer module-specific encoding and decoding alongside existing entry points.
 Preserve each type’s declared layout and context such as the
 [DNS record type and length](../../protocols/application/dns/src/record/record.rs).
