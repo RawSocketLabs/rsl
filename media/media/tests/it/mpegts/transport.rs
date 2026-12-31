@@ -175,14 +175,22 @@ fn the_planned_copy_still_checks_source_and_destination() {
 
 /// Two real access units whose timing and framing can be varied independently.
 fn video() -> Strip {
+    with_record(|_| {})
+}
+
+fn with_record(change: impl FnOnce(&mut Vec<u8>)) -> Strip {
     let clip = Clip::load("talk.mp4");
     let source = clip.open().unwrap();
     let Stored::Mp4(stored) = source.stored() else {
         panic!()
     };
-    let record = stored.tracks[0].entries[0].get(Code::AVCC).unwrap();
+    let mut record = stored.tracks[0].entries[0]
+        .get(Code::AVCC)
+        .unwrap()
+        .to_vec();
+    change(&mut record);
     let mut track =
-        Strip::video(30_000, [1001, 1001]).with_codec(*b"avc1", &atom(*b"avcC", record));
+        Strip::video(30_000, [1001, 1001]).with_codec(*b"avc1", &atom(*b"avcC", &record));
     for (sample, packet) in track.samples.iter_mut().zip(stored.samples[0].packets()) {
         let range = packet.payload.ranges().next().unwrap();
         sample.body = clip.0
@@ -227,7 +235,7 @@ fn reject_rounding_overlap_trim_setup_changes_and_display_transforms() {
     let later = track.clone().with_edits(&[[2002, 1, 1 << 16]]);
     assert_eq!(refused(later), Refusal::Edits);
     let rotated = track.clone().with_matrix([0, 65536, -65536, 0]);
-    assert_eq!(refused(rotated), Refusal::VideoDisplay);
+    assert_eq!(refused(rotated), Refusal::TransportDisplay);
     let interlaced = track.clone().with_codec(*b"avc1", &atom(*b"fiel", &[2, 1]));
     assert_eq!(refused(interlaced), Refusal::VideoDisplay);
     let scaled = track.clone().with_matrix([131_072, 0, 0, 131_072]);
@@ -354,5 +362,63 @@ fn classic_mac_language_codes_are_reported_when_lost() {
         let plan = movie.keep([0]).plan_as(TS).unwrap();
         assert!(plan.caveats().iter().any(|note| matches!(note,
             Caveat::NotCopied { name, .. } if name == "language")));
+    }
+}
+
+#[test]
+fn a_non_idr_cannot_activate_another_sequence_parameter_set() {
+    let mut track = with_record(|record| {
+        // Duplicate the fixture's SPS and PPS as pair 15. In Exp-Golomb
+        // coding, changing 0 to 15 takes exactly eight extra bits.
+        let setup = Setup::new(record).unwrap();
+        let mut sps = setup.sets[0].bytes.to_vec();
+        let mut pps = setup.sets[1].bytes.to_vec();
+        assert_eq!((sps[4], pps[1]), (0xac, 0xeb));
+        let picture_count = 8 + sps.len();
+        let extension_at = picture_count + 3 + pps.len();
+        sps.splice(4..5, [0x08, 0x2c]);
+        pps.splice(1..2, [0x08, 0x04, 0x2b]);
+        let sized = |body: Vec<u8>| {
+            let size = u16::try_from(body.len()).unwrap();
+            [&size.to_be_bytes()[..], &body].concat()
+        };
+        record[5] += 1;
+        record[picture_count] += 1;
+        record.splice(extension_at..extension_at, sized(pps));
+        record.splice(picture_count..picture_count, sized(sps));
+    });
+    assert!(source(track.clone()).plan_as(TS).is_ok());
+
+    // Point the P slice at PPS 15 without changing the preceding IDR.
+    let second = &mut track.samples[1].body;
+    let at = second.len() - 20;
+    assert_eq!(&second[at..at + 6], &[0, 0, 0, 16, 0x61, 0xe0]);
+    second[at + 3] = 17;
+    second.splice(at + 5..at + 6, [0xc2, 0]);
+    assert_eq!(refused(track), Refusal::TransportPicture);
+}
+
+#[test]
+fn translations_and_perspective_in_either_matrix_need_the_container() {
+    for (path, start) in [
+        (&[b"moov", b"trak", b"tkhd"][..], 40),
+        (&[b"moov", b"mvhd"][..], 36),
+    ] {
+        for index in [2, 5, 6, 7, 8] {
+            let clip = Clip::load("talk.mp4").rewrite(path, |body| {
+                assert_eq!(body[0], 0);
+                let at = start + index * 4;
+                body[at..at + 4].copy_from_slice(&(24_i32 << 16).to_be_bytes());
+            });
+            let movie = media::spool(&clip.0[..]).unwrap();
+            let error = movie.keep([0]).plan_as(TS).unwrap_err();
+            assert!(matches!(
+                error.kind,
+                ErrorKind::Refused {
+                    reason: Refusal::TransportDisplay,
+                    ..
+                }
+            ));
+        }
     }
 }

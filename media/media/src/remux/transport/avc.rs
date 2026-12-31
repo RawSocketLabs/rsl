@@ -123,8 +123,13 @@ impl<'a> Avc<'a> {
                         }
                     } else if slice.first != 0
                         || self.last.as_ref().is_some_and(|last| {
+                            // Only an IDR may start another coded sequence.
+                            //~ models itu-t-h264#7.4.1.2
                             !slice.starts_picture(last)
-                                || (slice.idr.is_some() && slice.idr == last.idr)
+                                || match slice.idr {
+                                    Some(id) => last.idr == Some(id),
+                                    None => last.sequence.id != slice.sequence.id,
+                                }
                         })
                     {
                         return Err(Refusal::TransportPicture);

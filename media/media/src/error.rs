@@ -376,7 +376,9 @@ pub enum Refusal {
     TransportTiming,
 
     /// The original container would have to override the AVC picture description.
-    #[error("MPEG-TS cannot preserve this file's picture size, aspect ratio or color overrides")]
+    #[error(
+        "MPEG-TS cannot preserve this file's picture size, placement, aspect ratio or color overrides"
+    )]
     TransportDisplay,
 
     /// The track does not store one supported picture per sample.

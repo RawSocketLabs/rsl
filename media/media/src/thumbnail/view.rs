@@ -123,8 +123,13 @@ impl View {
         let resized = has_size
             && (different(track.width, look.video.width)
                 || different(track.height, look.video.height));
+
+        // A transport stream has no movie or track transform. Check
+        // translation and perspective too, even with an upright image.
+        let placed = |matrix| matrix != [0; 9] && matrix != media_isobmff::Track::UPRIGHT;
         let needs_container = resized
-            || look.is_scaled
+            || placed(track.matrix)
+            || placed(stored.movie.matrix)
             || entry.atoms.iter().any(|atom| {
                 matches!(&atom.code.0, b"pasp" | b"colr") && !look.used.contains(&atom.at)
             });
