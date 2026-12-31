@@ -108,8 +108,8 @@ fn tile_width(format: Format) -> usize {
 }
 
 impl Encoder {
-    /// Start a lossless AV1 Main profile stream. Each sample is independently
-    /// decodable. The visible dimensions may be odd. Unspecified range becomes
+    /// Start a lossless AV1 Main profile stream. By default each sample is
+    /// independently decodable. Dimensions may be odd. Unspecified range becomes
     /// limited, and unspecified chroma siting remains unspecified.
     /// With unspecified siting, signal the source transfer function
     /// outside the AV1 bitstream (section 6.4.2).
@@ -124,7 +124,8 @@ impl Encoder {
         Self::new(format, 0)
     }
 
-    /// Encode independent AV1 Main pictures with a fixed quantizer index.
+    /// Encode AV1 Main pictures with a fixed quantizer index. Each picture
+    /// is a keyframe unless [`Self::key_interval`] enables prediction.
     ///
     /// Zero is [lossless](Self::lossless). Indices 1 through 255 discard
     /// detail, with larger values usually producing smaller samples. The

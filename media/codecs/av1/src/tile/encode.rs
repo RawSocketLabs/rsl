@@ -297,3 +297,26 @@ fn forward([first, second, third, last]: [i32; 4]) -> [i32; 4] {
     let c = middle - third;
     [sum - c, c, difference + b, b]
 }
+
+#[cfg(test)]
+#[test]
+fn an_unchanged_inter_block_skips_the_entire_residual() {
+    use super::symbols::Symbols;
+    use media_picture::{Edges, Format, Layout};
+
+    let format = Format::new(8, 8, Layout::Yuv420, 8);
+    let frame = Frame::<u8>::new(format, Edges::default(), 96).expect("frame");
+    let mut changed = frame.clone();
+    changed.stored_mut(2).into_samples()[15] = 1;
+    for (input, skipped) in [(&frame, true), (&changed, false)] {
+        let mut bytes = Vec::new();
+        picture(input, 0, Some(&frame), None, 0..1, &mut bytes).expect("tile");
+        let mut symbols = Symbols::new(&bytes, true);
+        let mut cdfs = Cdfs::new(0);
+        assert_eq!(
+            symbols.next(&mut cdfs.modes.partition_8[0]),
+            Partition::Whole as usize
+        );
+        assert_eq!(symbols.is(&mut cdfs.modes.is_empty[0]), skipped);
+    }
+}
