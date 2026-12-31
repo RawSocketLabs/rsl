@@ -37,6 +37,10 @@ pub struct Decoder {
     /// Bytes in pictures that have not been taken yet.
     queued: u64,
 
+    /// Leading-picture rule of the associated IRAP (8.1.3). Absent at
+    /// the start of a sequence, including after an end-of-sequence unit.
+    no_rasl: Option<bool>,
+
     /// The picture that the next segment can continue.
     current: Option<Current>,
 
@@ -74,6 +78,7 @@ impl Decoder {
             sets,
             most,
             queued: 0,
+            no_rasl: None,
             current: None,
             ready: VecDeque::new(),
         }
@@ -97,9 +102,8 @@ impl Decoder {
                 }
                 Ok(())
             }
-            Kind::Delimiter | Kind::EndOfSequence | Kind::EndOfStream | Kind::PrefixSei => {
-                self.finish()
-            }
+            Kind::Delimiter | Kind::PrefixSei => self.boundary(),
+            Kind::EndOfSequence | Kind::EndOfStream => self.finish(),
             _ => Ok(()),
         }
     }
@@ -110,6 +114,11 @@ impl Decoder {
     ///
     /// Reports and discards an incomplete picture.
     pub fn finish(&mut self) -> Result<(), Error> {
+        self.no_rasl = None;
+        self.boundary()
+    }
+
+    fn boundary(&mut self) -> Result<(), Error> {
         if self.current.take().is_some() {
             Err(Error::Short)
         } else {
@@ -117,8 +126,8 @@ impl Decoder {
         }
     }
 
-    /// Take a complete picture in decoding order. Pictures explicitly
-    /// marked for no output are omitted.
+    /// Take a complete picture in decoding order. Omit pictures marked
+    /// for no output and RASL pictures suppressed at random access.
     pub fn next_picture(&mut self) -> Option<Shown> {
         let shown = self.ready.pop_front()?;
         self.queued -= shown.picture.sample_bytes();
@@ -157,6 +166,14 @@ impl Decoder {
         if !complete {
             self.current = Some(current);
             return Ok(());
+        }
+        match unit.kind {
+            Kind::Slice(16..=20) => self.no_rasl = Some(true),
+            Kind::Slice(21) => self.no_rasl = Some(self.no_rasl.is_none()),
+            Kind::Slice(8 | 9) if self.no_rasl == Some(true) => return Ok(()),
+            _ => {
+                self.no_rasl.get_or_insert(false);
+            }
         }
         let shown = match current {
             Current::Eight(p) => Self::output(p),

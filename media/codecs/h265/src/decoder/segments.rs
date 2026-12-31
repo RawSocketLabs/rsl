@@ -167,6 +167,15 @@ impl<S: Sample> Pending<S> {
             self.state = Contexts::new(&slice);
             self.slice = slice;
         }
+        if sets.picture.entropy_sync
+            && segment.address / grid.width() != self.start / grid.width()
+            && grid
+                .columns()
+                .binary_search(&(self.start % grid.width()))
+                .is_err()
+        {
+            return Err(Error::Value("wavefront slice spans rows"));
+        }
         let defaults;
         let scaling = if !sets.sequence.scaling_enabled {
             None

@@ -28,6 +28,22 @@ pub struct LongTerm {
     pub used: bool,
 }
 
+/// The prediction fields not recoverable from the derived deltas.
+/// Together with those deltas these distinguish all inline encodings
+/// when checking the same-picture constraint in 7.4.8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Predicted {
+    /// Which earlier set supplies the input deltas.
+    distance: usize,
+
+    /// Signed delta applied to every input, including the extra zero.
+    shift: i32,
+
+    /// Use flag for the entry shifted to zero, if kept. Every other
+    /// retained entry already appears in the derived set.
+    zero: Option<bool>,
+}
+
 impl ShortTerm {
     /// In the sequence set a prediction uses the immediately preceding
     /// set. A slice header can select any of the sequence's sets.
@@ -36,7 +52,7 @@ impl ShortTerm {
         previous: &[Vec<Self>],
         limit: u8,
         in_slice: bool,
-    ) -> Result<Vec<Self>, Error> {
+    ) -> Result<(Vec<Self>, Option<Predicted>), Error> {
         if !previous.is_empty() && bits.flag()? {
             let distance = if in_slice { bits.ue()? as usize } else { 0 };
             let source = previous
@@ -44,7 +60,8 @@ impl ShortTerm {
                 .rev()
                 .nth(distance)
                 .ok_or(Error::Value("delta_idx_minus1"))?;
-            return Self::predict(bits, source);
+            let (entries, syntax) = Self::predict(bits, source, distance)?;
+            return Ok((entries, Some(syntax)));
         }
 
         let negative = bits.small(limit, "num_negative_pics")?;
@@ -60,7 +77,7 @@ impl ShortTerm {
                 });
             }
         }
-        Ok(entries)
+        Ok((entries, None))
     }
 
     /// Each step is at most 32768. A set starts with at most fifteen,
@@ -72,10 +89,15 @@ impl ShortTerm {
     // Unlike the explicitly signalled counts, an intermediate predicted
     // candidate need not fit the picture buffer. Only a slice selecting
     // it has to fit (7.4.7.1). Each prediction adds at most one entry.
-    fn predict(bits: &mut Bits<'_>, source: &[Self]) -> Result<Vec<Self>, Error> {
+    fn predict(
+        bits: &mut Bits<'_>,
+        source: &[Self],
+        distance: usize,
+    ) -> Result<(Vec<Self>, Predicted), Error> {
         let sign = if bits.flag()? { -1 } else { 1 };
         let shift = sign * Self::step(bits, "abs_delta_rps_minus1")?;
         let mut entries = Vec::with_capacity(source.len() + 1);
+        let mut zero = None;
 
         // One more pair of flags describes the shift itself. A zero result
         // names the current picture and is excluded even if the flags were set.
@@ -83,7 +105,9 @@ impl ShortTerm {
             let used = bits.flag()?;
             let keep = used || bits.flag()?;
             let delta = base + shift;
-            if keep && delta != 0 {
+            if delta == 0 {
+                zero = keep.then_some(used);
+            } else if keep {
                 entries.push(Self { delta, used });
             }
         }
@@ -91,6 +115,13 @@ impl ShortTerm {
         // Prediction can move entries across zero. Restore the order in
         // which the next set's flags address them (equations 7-61 and 7-62).
         entries.sort_unstable_by_key(|entry| (entry.delta > 0, entry.delta.unsigned_abs()));
-        Ok(entries)
+        Ok((
+            entries,
+            Predicted {
+                distance,
+                shift,
+                zero,
+            },
+        ))
     }
 }

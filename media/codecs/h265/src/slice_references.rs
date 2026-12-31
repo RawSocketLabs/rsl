@@ -18,6 +18,9 @@ pub struct References {
 
     /// Long-term entries in slice header order.
     pub long_term: Vec<LongReference>,
+
+    /// Inline prediction syntax for comparing independently coded slices.
+    predicted: Option<crate::references::Predicted>,
 }
 
 /// One selected long-term reference picture (7.4.7.1).
@@ -46,11 +49,12 @@ impl References {
         poc: u16,
     ) -> Result<Self, Error> {
         let candidates = &seq.short_term;
-        let (short_term_index, short_term) = if bits.flag()? {
+        let (short_term_index, short_term, predicted) = if bits.flag()? {
             let id = bits.choice(candidates.len(), "short_term_ref_pic_set_idx")?;
-            (Some(id), candidates[usize::from(id)].clone())
+            (Some(id), candidates[usize::from(id)].clone(), None)
         } else {
-            (None, ShortTerm::read(bits, candidates, limit, true)?)
+            let (entries, prediction) = ShortTerm::read(bits, candidates, limit, true)?;
+            (None, entries, prediction)
         };
 
         // The SPS may use larger intermediate predictions. Its selected
@@ -79,6 +83,7 @@ impl References {
             short_term_index,
             short_term,
             long_term,
+            predicted,
         })
     }
 

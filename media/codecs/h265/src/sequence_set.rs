@@ -194,7 +194,7 @@ impl SequenceSet {
         let count = bits.small(64, "num_short_term_ref_pic_sets")?;
         let mut short_term = Vec::with_capacity(usize::from(count));
         for _ in 0..count {
-            short_term.push(ShortTerm::read(bits, &short_term, limit, false)?);
+            short_term.push(ShortTerm::read(bits, &short_term, limit, false)?.0);
         }
         let long_term = Self::long_term(bits, poc_bits)?;
         let temporal_mvp = bits.flag()?;

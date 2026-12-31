@@ -150,6 +150,118 @@ fn tile_boundaries_reset_but_wavefront_rows_synchronize_after_two_trees() {
 }
 
 #[test]
+fn rasl_output_depends_on_the_associated_irap_and_sequence_boundary() {
+    let cra = [0x2a, 1, 0xac, 5, 0xe0, 6, 0x77];
+    let rasl = [0x10, 1, 0xd8, 3, 0xc0, 6, 0x77];
+    let mut decodable = rasl;
+    decodable[0] = 12; // RADL_N
+    let mut decoder = Decoder::new(simple(16, 16, 8), 4096);
+    for (i, bytes) in [cra, rasl, decodable].iter().enumerate() {
+        push(&mut decoder, bytes, i64::try_from(i).unwrap()).unwrap();
+        push(&mut decoder, &[70, 1, 0x10], -1).unwrap();
+    }
+    decoder.finish().unwrap();
+    let mut times: Vec<_> = core::iter::from_fn(|| decoder.next_picture())
+        .map(|s| s.time.unwrap())
+        .collect();
+    times.sort_unstable();
+    assert_eq!(times, [0, 2]);
+
+    // A later CRA in the same sequence does not suppress leading output.
+    push(&mut decoder, &unit(idr(), FLAT), 3).unwrap();
+    push(&mut decoder, &cra, 4).unwrap();
+    push(&mut decoder, &rasl, 5).unwrap();
+    push(&mut decoder, &[72, 1], -1).unwrap();
+    push(&mut decoder, &cra, 6).unwrap();
+    push(&mut decoder, &rasl, 7).unwrap();
+    decoder.finish().unwrap();
+    let mut times: Vec<_> = core::iter::from_fn(|| decoder.next_picture())
+        .map(|s| s.time.unwrap())
+        .collect();
+    times.sort_unstable();
+    assert_eq!(times, [3, 4, 5, 6]);
+}
+
+#[test]
+fn a_dependent_wavefront_segment_cannot_extend_a_mid_row_slice_to_the_next_row() {
+    let rows = pps().bits("0 1 0 0 0 0").ue(0).bits("0 0");
+    let mut decoder = Decoder::new(sets(Put::sequence(0, 32, 32, 8), rows), 4096);
+    push(&mut decoder, &[0x26, 1, 0xaf, 0x80, 6, 0x77], 1).unwrap();
+    push(&mut decoder, &[0x26, 1, 0x25, 0xf0, 6, 0x77], 1).unwrap();
+    assert_eq!(
+        push(&mut decoder, &[0x26, 1, 0x3b, 9, 0x66], 1),
+        Err(Error::Value("wavefront slice spans rows"))
+    );
+}
+
+#[test]
+fn inline_reference_syntax_must_match_even_when_both_lists_are_empty() {
+    let sequence = Put::before_pcm(0, 32, 16, 8)
+        .bits("0")
+        .ue(1)
+        .ue(0)
+        .ue(0)
+        .bits("0 0 0 0 0");
+    let mut decoder = Decoder::new(sets(sequence, Put::picture(0, 0)), 4096);
+
+    // First slice sends the empty set directly. The second predicts an
+    // empty set from the SPS and discards the additional delta.
+    push(&mut decoder, &[0x2a, 1, 0xac, 0, 0xf0, 6, 0x77], 1).unwrap();
+    assert_eq!(
+        push(&mut decoder, &[0x2a, 1, 0x36, 0, 0xd3, 6, 0x77], 1),
+        Err(Error::Value("inconsistent slice headers"))
+    );
+}
+
+#[test]
+fn the_prediction_flags_for_a_zero_delta_also_have_to_match() {
+    // The SPS has delta −1. Shifting by +1 removes this entry, regardless
+    // of its two flags. The extra delta is explicitly discarded.
+    let sequence = Put::before_pcm(0, 32, 16, 8)
+        .bits("0")
+        .ue(1)
+        .ue(1)
+        .ue(0)
+        .ue(0)
+        .bits("0 0 0 0 0 0");
+    let template = sets(sequence, Put::picture(0, 0));
+    let slice = |first, flags| {
+        let header = if first {
+            Put::default().bits("1 0").ue(0)
+        } else {
+            Put::default().bits("0 0").ue(0).bits("1")
+        };
+        let mut data = unit(
+            header
+                .ue(2)
+                .u(8, 0)
+                .bits("0 1")
+                .ue(0)
+                .bits("0")
+                .ue(0)
+                .bits(flags)
+                .bits("0 0")
+                .se(0),
+            FLAT,
+        );
+        data[0] = 42;
+        data
+    };
+    for a in ["00", "01", "1"] {
+        for b in ["00", "01", "1"] {
+            let mut decoder = Decoder::new(template.clone(), 4096);
+            push(&mut decoder, &slice(true, a), 1).unwrap();
+            let result = push(&mut decoder, &slice(false, b), 1);
+            if a == b {
+                result.unwrap();
+            } else {
+                assert_eq!(result, Err(Error::Value("inconsistent slice headers")));
+            }
+        }
+    }
+}
+
+#[test]
 fn stopping_inside_a_code_or_its_padding_never_yields_a_picture() {
     let mut decoder = Decoder::new(simple(32, 16, 8), 4096);
     let data = unit(idr(), TWO);
