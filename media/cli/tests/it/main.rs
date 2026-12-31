@@ -86,7 +86,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 32);
+    assert_eq!(count, 34);
 }
 
 #[test]
@@ -183,6 +183,18 @@ fn conversion_rejects_a_bad_destination_before_reading() {
         (
             &["convert", "-", "new.mkv"][..],
             "error: for sound, choose .wav or .flac. For a silent .mp4 or .mkv file, add --video-only h264\n",
+            2,
+        ),
+        (
+            &[
+                "convert", "-", "new.mkv", "--video", "h264", "--audio", "copy",
+            ],
+            "error: --video h264 --audio copy needs MP4 output\n",
+            2,
+        ),
+        (
+            &["convert", "-", "-", "--video", "h264", "--audio", "copy"],
+            "error: for video with sound into a pipe, add --as mp4\n",
             2,
         ),
         (
@@ -386,6 +398,102 @@ fn video_conversion_plans_the_same_file_it_writes_and_pipes() {
     assert_eq!(code, Some(1));
     assert!(error.contains("exists already"));
     assert_eq!(fs::read(path).unwrap(), written);
+}
+
+#[test]
+fn video_with_copied_audio_can_be_planned_selected_and_piped() {
+    let folder = folder(&["voices.mkv"]);
+    let input = fs::read(folder.path().join("voices.mkv")).unwrap();
+    let options = [
+        "--video",
+        "h264",
+        "--audio",
+        "copy",
+        "--track",
+        "0",
+        "--audio-track",
+        "2",
+        "--quantizer",
+        "19",
+        "--key-interval",
+        "3",
+        "--from",
+        "0.20",
+        "--to",
+        "0.45",
+    ];
+    let named = [&["convert", "voices.mkv", "kept.mp4"], &options[..]].concat();
+    let plan = run_in(&folder, &[&named[..], &["--plan"]].concat());
+    assert_eq!(plan.2, Some(0), "{plan:?}");
+    assert!(plan.0.contains("encodes track 0 and copies track 2"));
+    assert!(plan.0.contains("from 0:00.050"));
+    let path = folder.path().join("kept.mp4");
+    assert!(!path.exists());
+    assert_eq!(run_in(&folder, &named), plan);
+    let piped = [&["convert", "-", "-", "--as", "mp4"], &options[..]].concat();
+    let (bytes, printed, code) = pipe(&folder, &piped, &input);
+    assert_eq!(code, Some(0), "{printed}");
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        printed,
+        plan.0
+            .replace("kept.mp4", "new file")
+            .replace("voices.mkv", "piped input")
+    );
+    let report = report(path.to_str().unwrap());
+    assert_eq!(report["tracks"].as_array().unwrap().len(), 2);
+    assert_eq!(report["tracks"][1]["setups"][0]["codec"], "FLAC");
+
+    let all = [
+        "convert",
+        "voices.mkv",
+        "all.mp4",
+        "--video",
+        "h264",
+        "--audio",
+        "copy",
+        "--plan",
+    ];
+    let default = run_in(&folder, &all);
+    assert_eq!(default.2, Some(0), "{default:?}");
+    assert!(default.0.contains("copies tracks 1 and 2"));
+    let both = [&all[..], &["--audio-track", "2", "--audio-track", "1"]].concat();
+    assert_eq!(run_in(&folder, &both), default);
+}
+
+#[test]
+fn video_and_audio_options_cannot_be_ignored() {
+    let folder = folder(&["turn.mp4", "talk.mp4"]);
+    for args in [
+        &["--video", "h264"][..],
+        &["--audio", "copy"],
+        &["--video-only", "h264", "--audio", "copy"],
+        &["--video-only", "h264", "--audio-track", "1"],
+        &["--video", "h264", "--audio", "copy", "--fragments", "0"],
+        &["--video", "h264", "--audio", "aac"],
+    ] {
+        let command = [&["convert", "-", "out.mp4"], args].concat();
+        let (_, error, code) = run_in(&folder, &command);
+        assert_eq!(code, Some(2), "{args:?} {error}");
+    }
+    for (file, more, message) in [
+        ("turn.mp4", &[][..], "--video-only h264"),
+        ("talk.mp4", &["--audio-track", "0"], "track 0 is not audio"),
+        ("talk.mp4", &["--track", "1"], "track 1 is not video"),
+        ("talk.mp4", &["--audio-track", "9"], "no track 9"),
+    ] {
+        let command = [
+            &[
+                "convert", file, "out.mp4", "--video", "h264", "--audio", "copy",
+            ],
+            more,
+        ]
+        .concat();
+        let (_, error, code) = run_in(&folder, &command);
+        assert_ne!(code, Some(0));
+        assert!(error.contains(message), "{more:?} {error}");
+    }
+    assert!(!folder.path().join("out.mp4").exists());
 }
 
 #[test]

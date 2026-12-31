@@ -13,7 +13,9 @@ use crate::files::{As, Files};
 /// Convert sound to WAV or FLAC, or video to H.264
 ///
 /// With --video-only h264, take one AV1, H.264, HEVC or VP9 track and make a silent MP4 or Matroska file.
-/// Pictures must be upright, progressive SDR 4:2:0 with even dimensions, square pixels and no transparency.
+/// With --video h264 --audio copy, keep the selected audio packets in a new MP4 file. All tracks
+/// follow the same cut. Pictures must be upright, progressive SDR 4:2:0 with even dimensions,
+/// square pixels and no transparency.
 /// Encoding is lossy. Planning encodes the selected pictures into a temporary file, even with --plan.
 ///
 /// Otherwise make a WAV or FLAC file. The sound has to be FLAC, Opus, or PCM with whole numbers.
@@ -32,22 +34,34 @@ pub(crate) struct Convert {
     kind: As,
 
     /// Encode only video, leaving out sound and all other tracks
-    #[arg(long, value_name = "CODEC")]
+    #[arg(long, group = "encoder", conflicts_with_all = ["audio", "audio_track"], value_name = "CODEC")]
     video_only: Option<Video>,
 
+    /// Encode one video track in MP4. Pair with --audio copy to keep sound
+    #[arg(long, group = "encoder", requires = "audio", value_name = "CODEC")]
+    video: Option<Video>,
+
+    /// Copy audio without re-encoding it. Requires --video h264
+    #[arg(long, requires = "video", value_name = "MODE")]
+    audio: Option<Audio>,
+
+    /// Keep this audio track with --audio copy. Repeat to keep several. The default is all
+    #[arg(long, requires = "audio", value_name = "NUMBER")]
+    audio_track: Vec<u32>,
+
     /// H.264 quantizer from 0 to 51. Lower keeps more detail. The default is 26
-    #[arg(long, requires = "video_only", value_name = "QP", value_parser = clap::value_parser!(u8).range(0..=51))]
+    #[arg(long, requires = "encoder", value_name = "QP", value_parser = clap::value_parser!(u8).range(0..=51))]
     quantizer: Option<u8>,
 
     /// Maximum pictures between keyframes, by default 60. Use 1 for every picture
-    #[arg(long, requires = "video_only", value_name = "PICTURES", value_parser = clap::value_parser!(u32).range(1..=1_073_741_824))]
+    #[arg(long, requires = "encoder", value_name = "PICTURES", value_parser = clap::value_parser!(u32).range(1..=1_073_741_824))]
     key_interval: Option<u32>,
 
-    /// Start an MP4 fragment on the first keyframe after at least this much time
-    #[arg(long, requires = "video_only", value_name = "TIME", value_parser = parse_time)]
+    /// With --video-only, start an MP4 fragment on the first keyframe after at least this much time
+    #[arg(long, requires = "encoder", conflicts_with = "video", value_name = "TIME", value_parser = parse_time)]
     fragments: Option<Duration>,
 
-    /// Use this track number if there are several of the requested kind. `rmedia inspect` lists them
+    /// Choose the video track, or the sound track for WAV or FLAC. `rmedia inspect` lists them
     #[arg(long, value_name = "NUMBER")]
     track: Option<u32>,
 
@@ -61,10 +75,25 @@ enum Video {
     H264,
 }
 
+/// What happens to the sound when encoding video.
+#[derive(Clone, Copy, ValueEnum)]
+enum Audio {
+    Copy,
+}
+
 impl Convert {
     /// Check the destination before waiting for a pipe.
     fn container(&self) -> Result<Container, Box<dyn Error>> {
         let container = self.kind.container(&self.files)?;
+        if self.video.is_some() {
+            return match container {
+                Some(Container::Mp4 { .. }) => Ok(Container::Mp4 { fragments: None }),
+                None => Err(Files::wrong(
+                    "for video with sound into a pipe, add --as mp4",
+                )),
+                _ => Err(Files::wrong("--video h264 --audio copy needs MP4 output")),
+            };
+        }
         match (self.video_only, container) {
             (Some(Video::H264), Some(Container::Mp4 { .. })) => Ok(Container::Mp4 {
                 fragments: self.fragments,
@@ -89,17 +118,63 @@ impl Convert {
         }
     }
 
+    /// Keep the chosen sound tracks in source order. An explicit number
+    /// must designate the kind it was requested for.
+    fn select<'a>(
+        &self,
+        source: &'a media::Source,
+        part: media::Selection<'a>,
+    ) -> Result<media::Selection<'a>, Box<dyn Error>> {
+        if self.audio.is_none() {
+            return Ok(match self.track {
+                Some(track) => part.keep([track]),
+                None => part,
+            });
+        }
+        let tracks = source.tracks();
+        let mut wanted = Vec::new();
+        if let Some(track) = self.track {
+            wanted.push(track);
+        } else {
+            wanted.extend(
+                tracks
+                    .iter()
+                    .filter(|t| t.kind == media::Kind::Video)
+                    .map(|t| t.index),
+            );
+        }
+        if self.audio_track.is_empty() {
+            wanted.extend(
+                tracks
+                    .iter()
+                    .filter(|t| t.kind == media::Kind::Audio)
+                    .map(|t| t.index),
+            );
+        } else {
+            for &track in &self.audio_track {
+                if let Some(t) = tracks.get(track as usize)
+                    && t.kind != media::Kind::Audio
+                {
+                    return Err(Files::wrong(&format!(
+                        "track {track} is not audio. rmedia inspect lists the tracks"
+                    )));
+                }
+                wanted.push(track);
+            }
+        }
+        Ok(part.keep(wanted))
+    }
+
     pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
         let range = self.time.range()?;
         let container = self.container()?;
         let source = self.files.open_tracks()?;
-        let part = source.range(range);
-        let part = match self.track {
-            Some(track) => part.keep([track]),
-            None => part,
-        };
-        if let Some(Video::H264) = self.video_only {
+        let part = self.select(&source, source.range(range))?;
+        if let Some(Video::H264) = self.video_only.or(self.video) {
             let mut job = part.h264();
+            if let Some(Audio::Copy) = self.audio {
+                job = job.copy_audio();
+            }
             if let Some(qp) = self.quantizer {
                 job = job.quantizer(qp);
             }
@@ -121,6 +196,11 @@ impl Convert {
                 format!("{error}: track {track} is not video. rmedia inspect lists the tracks")
                     .into()
             }
+            (ErrorKind::NoSound, _) if self.audio.is_some() => format!(
+                "{error}: {}. To omit sound, use --video-only h264",
+                error.kind
+            )
+            .into(),
             (ErrorKind::SeveralVideos(tracks), _) => {
                 let tracks = tracks
                     .iter()

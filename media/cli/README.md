@@ -377,6 +377,39 @@ pipe has no checksum, as that belongs at its start and is only known at the end.
 
 ## Convert video to H.264
 
+To change the video codec and keep the original sound, pair `--video h264` with `--audio copy`.
+
+```console
+$ rmedia convert talk.webm movie.mp4 --video h264 --audio copy
+movie.mp4  MP4  0:02.002  16.4 kB  65 kb/s
+  0  video  H.264  160x90, 29.97 fps    0:02.002
+  1  audio  Opus   48000 Hz, 1 channel  0:02.000  eng
+encodes track 0 and copies track 1 of talk.webm
+not copied: Title, Tags
+```
+
+The new MP4 contains the video first and all audio tracks in source order. The player must support
+the original audio codec. This example still needs Opus. The command preserves the audio packets
+without decoding them and applies the same cut to picture and sound. As with `cut`, some audio
+packets may contain samples outside the selection. The plan says how much is hidden.
+
+Select the video with `--track` and repeat `--audio-track` for each audio track you want. For example,
+keep just the second voice and begin where it first comes in.
+
+```console
+$ rmedia convert voices.mkv notes.mp4 --video h264 --audio copy --audio-track 2 --track 0 --from 0.25 --to 0.75
+notes.mp4  MP4  0:00.500  8.4 kB  135 kb/s
+  0  video  H.264  160x90, 32 fps on average  0:00.500
+  1  audio  FLAC   16000 Hz, 1 channel        0:00.500
+encodes track 0 and copies track 2 of voices.mkv from 0:00.250 to 0:00.750
+hidden in track 2: 0:00.012 after the end
+not copied: Tags
+```
+
+Copying audio requires an MP4 without fragments. For a pipe, add `--as mp4`. Planning stores the
+sound with the encoded pictures in a temporary file. If a selected audio track is absent from the
+cut or its timing cannot be preserved, the command stops before writing.
+
 For a silent video that plays on devices without VP9 or AV1, use `--video-only h264`.
 
 ```console
@@ -387,7 +420,7 @@ encodes track 0 of talk.webm
 ```
 
 This takes one track of AV1, VP9, HEVC or H.264 from MP4, QuickTime, Matroska or WebM. If there is more than one video,
-choose one by its number in `rmedia inspect`, as in `--track 0`. The new file contains only the video.
+choose one by its number in `rmedia inspect`, as in `--track 0`. With `--video-only`, the new file contains only the video.
 To keep the pictures as they are and change only the container, use `remux`. Encoding again loses detail.
 
 To start between keyframes and keep just the pictures on screen during one second, use `--from` and `--to`.
@@ -737,6 +770,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.mkv -map 0:v -map 0:a -c copy -f mp4 -movflags +frag_keyframe+empty_moov - \| …` | `rmedia remux talk.mkv - --as mp4 \| …` |
 | `ffmpeg -i talk.mp4 -vn -c copy talk.m4a` | `rmedia extract talk.mp4 talk.m4a --audio` |
 | `ffmpeg -i talk.mp4 -map 0:1 -c copy new.mp4` | `rmedia extract talk.mp4 new.mp4 --track 1` |
+| `ffmpeg -i talk.webm -map 0:v:0 -map 0:a -c:v libx264 -qp 26 -g 60 -c:a copy movie.mp4` | `rmedia convert talk.webm movie.mp4 --video h264 --audio copy` |
 | `ffmpeg -i talk.webm -map 0:v:0 -c:v libx264 -qp 26 -g 60 silent.mp4` | `rmedia convert talk.webm silent.mp4 --video-only h264` |
 | `ffmpeg -i talk.flac talk.wav` | `rmedia convert talk.flac talk.wav` |
 | `ffmpeg -i talk.flac -c:a pcm_s24le talk.wav`, if it has 24 bits | the same |
