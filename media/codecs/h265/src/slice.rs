@@ -125,7 +125,7 @@ impl Slice {
             (0, References::default(), false)
         } else {
             let poc = bits.word(u32::from(seq.poc_bits))?;
-            let refs = References::read(bits, seq, limit)?;
+            let refs = References::read(bits, seq, limit, poc)?;
             (poc, refs, seq.temporal_mvp && bits.flag()?)
         };
         let used = references.used();

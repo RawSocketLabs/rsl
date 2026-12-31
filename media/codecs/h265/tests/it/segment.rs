@@ -546,6 +546,202 @@ fn malformed_slice_fields_do_not_consume_data_or_padding() {
     );
 }
 
+#[test]
+fn entry_counts_depend_on_the_starting_tile_and_row() {
+    let dependent = |address| {
+        Put::default()
+            .bits("0")
+            .ue(0)
+            .bits("1")
+            .u(3, address)
+            .ue(1)
+            .ue(0)
+            .bits("0")
+    };
+    let sets = tiled();
+
+    // Starting inside the first tile or at the final tile leaves no transition.
+    for at in [1, 6] {
+        let bytes = segment(dependent(at).ue(0), 1);
+        assert_eq!(
+            reject(&sets, &bytes),
+            Error::Value("num_entry_point_offsets")
+        );
+    }
+    let p = tools().bits("0 0 0 0 0 1 0 0 0 0").ue(0).bits("0 0");
+    let wave = parameters(Put::sequence(0, 64, 32, 8), p);
+    assert_eq!(
+        reject(&wave, &segment(dependent(1), 1)),
+        Error::Value("num_entry_point_offsets")
+    );
+    let row = segment(idr().ue(1).ue(0).bits("0"), 19);
+    assert_eq!(
+        wave.slice(&Unit::new(&row).unwrap())
+            .unwrap()
+            .entries()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn positive_temporal_ids_obey_nesting() {
+    let prefix = Put::default().bits("0000 001 1").profile().u(16, 0);
+    let video = Put::default()
+        .bits("0000 1 1 000000 001 1")
+        .u(16, 0xffff)
+        .profile()
+        .u(16, 0)
+        .bits("0")
+        .ue(3)
+        .ue(1)
+        .ue(0)
+        .u(6, 0)
+        .ue(0)
+        .bits("0 0");
+    let seq = prefix
+        .ue(0)
+        .ue(1)
+        .ue(32)
+        .ue(32)
+        .bits("0")
+        .ue(0)
+        .ue(0)
+        .ue(4)
+        .bits("0")
+        .ue(3)
+        .ue(1)
+        .ue(0)
+        .ue(0)
+        .ue(1)
+        .ue(0)
+        .ue(2)
+        .ue(0)
+        .ue(0)
+        .bits("0 0 0 0")
+        .ue(0)
+        .bits("0 0 0 0 0");
+    let mut sets = parameters(seq, Put::picture(0, 0));
+    sets.add(&Unit::new(&video.finish(32)).unwrap()).unwrap();
+    let data = Put::default()
+        .bits("1")
+        .ue(0)
+        .ue(2)
+        .u(8, 2)
+        .bits("0")
+        .ue(0)
+        .ue(0)
+        .se(0);
+    for number in 0..=9 {
+        let mut bytes = segment(data.clone(), number);
+        bytes[1] = 2;
+        let result = sets.slice(&Unit::new(&bytes).unwrap());
+        if matches!(number, 2 | 3 | 6..=9) {
+            assert!(result.is_ok());
+        } else {
+            assert_eq!(result.unwrap_err(), Error::Value("TemporalId"));
+        }
+    }
+}
+
+#[test]
+fn references_must_select_distinct_pictures() {
+    let seq = sequence().ue(0).bits("1").ue(0).bits("0 0 0 0");
+    let sets = parameters(seq, Put::picture(0, 0));
+    let prefix = Put::default()
+        .bits("1")
+        .ue(0)
+        .ue(1)
+        .u(8, 2)
+        .bits("0")
+        .ue(1)
+        .ue(0)
+        .ue(0)
+        .bits("1")
+        .ue(1)
+        .u(8, 1)
+        .bits("1");
+    let tail = |data: Put| segment(data.bits("0").ue(0).se(0), 1);
+    for data in [prefix.clone().bits("0"), prefix.clone().bits("1").ue(0)] {
+        assert_eq!(
+            reject(&sets, &tail(data)),
+            Error::Value("duplicate reference picture")
+        );
+    }
+    let other = tail(prefix.bits("1").ue(1));
+    assert!(sets.slice(&Unit::new(&other).unwrap()).is_ok());
+    let two = Put::default()
+        .bits("1")
+        .ue(0)
+        .ue(1)
+        .u(8, 2)
+        .bits("0")
+        .ue(0)
+        .ue(0)
+        .ue(2)
+        .u(8, 7)
+        .bits("1 0")
+        .u(8, 7)
+        .bits("0 0");
+    assert_eq!(
+        reject(&sets, &tail(two)),
+        Error::Value("duplicate reference picture")
+    );
+}
+
+#[test]
+fn absent_chroma_delta_inherits_luma_denominator() {
+    let seq = Put::default()
+        .bits("0000 000 1")
+        .profile()
+        .ue(0)
+        .ue(0)
+        .ue(64)
+        .ue(32)
+        .bits("0")
+        .ue(0)
+        .ue(0)
+        .ue(4)
+        .bits("0")
+        .ue(7)
+        .ue(1)
+        .ue(0)
+        .ue(0)
+        .ue(1)
+        .ue(0)
+        .ue(2)
+        .ue(0)
+        .ue(0)
+        .bits("0 0 0 0")
+        .ue(0)
+        .bits("0 0 0 0 0");
+    let picture = tools().bits("0 1 0 0 0 0 0 0 0 0").ue(0).bits("0 0");
+    let sets = parameters(seq, picture);
+    let data = Put::default()
+        .bits("1")
+        .ue(0)
+        .ue(1)
+        .u(8, 1)
+        .bits("0")
+        .ue(1)
+        .ue(0)
+        .ue(0)
+        .bits("1 0")
+        .ue(4)
+        .bits("0")
+        .ue(0)
+        .se(0);
+    let bytes = segment(data, 1);
+    let slice = sets
+        .slice(&Unit::new(&bytes).unwrap())
+        .unwrap()
+        .slice
+        .unwrap();
+    let weights = slice.prediction.unwrap().weights.unwrap();
+    assert_eq!(weights.denominators, [4, 4]);
+    assert_eq!(weights.lists[0][0].map(|w| w.factor), [16, 16, 16]);
+}
+
 proptest! {
     #[test]
     fn any_accepted_entries_partition_the_payload_after_the_header(

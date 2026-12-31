@@ -39,7 +39,12 @@ pub struct LongReference {
 }
 
 impl References {
-    pub(crate) fn read(bits: &mut Bits<'_>, seq: &SequenceSet, limit: u8) -> Result<Self, Error> {
+    pub(crate) fn read(
+        bits: &mut Bits<'_>,
+        seq: &SequenceSet,
+        limit: u8,
+        poc: u16,
+    ) -> Result<Self, Error> {
         let candidates = &seq.short_term;
         let (short_term_index, short_term) = if bits.flag()? {
             let id = bits.choice(candidates.len(), "short_term_ref_pic_set_idx")?;
@@ -58,6 +63,22 @@ impl References {
         } else {
             Vec::new()
         };
+        // Compare relative to the current POC cycle. An entry without
+        // an explicit high part matches by low bits only (section 8.3.2).
+        for (i, entry) in long_term.iter().enumerate() {
+            if short_term
+                .iter()
+                .any(|short| entry.matches(poc, seq.poc_bits, short.delta))
+                || long_term[..i].iter().any(|other| {
+                    entry.poc_lsb == other.poc_lsb
+                        && (entry.cycles.is_none()
+                            || other.cycles.is_none()
+                            || entry.cycles == other.cycles)
+                })
+            {
+                return Err(Error::Value("duplicate reference picture"));
+            }
+        }
         Ok(Self {
             short_term_index,
             short_term,
@@ -74,6 +95,15 @@ impl References {
 }
 
 impl LongReference {
+    fn matches(self, poc: u16, width: u8, delta: i32) -> bool {
+        let relative = i64::from(poc) + i64::from(delta);
+        if let Some(cycles) = self.cycles {
+            relative == i64::from(self.poc_lsb) - (i64::from(cycles) << width)
+        } else {
+            relative & ((1_i64 << width) - 1) == i64::from(self.poc_lsb)
+        }
+    }
+
     fn read(
         bits: &mut Bits<'_>,
         choices: &[LongTerm],

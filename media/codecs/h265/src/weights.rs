@@ -42,7 +42,7 @@ impl Weights {
                 .filter(|&n| n <= 7)
                 .ok_or(Error::Value("ChromaLog2WeightDenom"))?
         } else {
-            0
+            luma
         };
         let precision = seq.range.is_some_and(|r| r.high_precision_offsets);
         let half = |depth: u8| if precision { 1_i32 << (depth - 1) } else { 128 };

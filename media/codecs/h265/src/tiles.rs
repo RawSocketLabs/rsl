@@ -172,6 +172,31 @@ impl Grid {
         self.ctbs
     }
 
+    /// Number of additional subsets that can follow a segment's first
+    /// CTB. A segment starting inside a tile cannot leave it (6.3.1).
+    /// With wavefront synchronization it can leave a row only when it
+    /// starts on that row's first CTB in the tile (7.4.3.3.1).
+    pub(crate) fn max_offsets(&self, raster: u32, sync: bool) -> usize {
+        let x = raster % self.width();
+        let y = raster / self.width();
+        let Ok(column) = self.columns.binary_search(&x) else {
+            return 0;
+        };
+        let columns = self.columns.len() - 1;
+        let row = self.rows.partition_point(|&b| b <= y) - 1;
+        let top = self.rows[row];
+        let bottom = self.rows[row + 1];
+        if y != top {
+            return if sync { (bottom - y - 1) as usize } else { 0 };
+        }
+        if sync {
+            let later_rows = (self.height() - bottom) as usize * columns;
+            later_rows + (columns - column) * (bottom - top) as usize - 1
+        } else {
+            (self.rows.len() - 1 - row) * columns - column - 1
+        }
+    }
+
     /// Tile scan address of a CTB given its picture raster address.
     /// Returns `None` outside the picture.
     #[must_use]

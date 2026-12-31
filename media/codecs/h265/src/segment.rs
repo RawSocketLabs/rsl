@@ -76,6 +76,9 @@ impl Sets {
         let sets = self.resolve(picture_id)?;
         if unit.temporal < sets.picture.temporal
             || usize::from(unit.temporal) >= sets.sequence.ordering.len()
+            || (unit.temporal > 0
+                && sets.sequence.temporal_nesting
+                && !matches!(number, 2 | 3 | 6..=9))
         {
             return Err(Error::Value("TemporalId"));
         }
@@ -102,7 +105,7 @@ impl Sets {
         let slice = (!dependent)
             .then(|| Slice::read(bits, &sets, number, unit.temporal))
             .transpose()?;
-        let mut entries = EntryPoint::offsets(bits, &sets)?;
+        let mut entries = EntryPoint::offsets(bits, &sets, address)?;
         let extension = if sets.picture.header_extension {
             let length = bits.limited(256, "slice_segment_header_extension_length")?;
             let data = (0..length)
@@ -158,17 +161,11 @@ impl Segment<'_, '_> {
 
 impl EntryPoint {
     /// Initially the stored positions are relative to the first subset.
-    fn offsets(bits: &mut Bits<'_>, sets: &Resolved<'_>) -> Result<Vec<Self>, Error> {
+    fn offsets(bits: &mut Bits<'_>, sets: &Resolved<'_>, address: u32) -> Result<Vec<Self>, Error> {
         let grid = &sets.grid;
         let sync = sets.picture.entropy_sync;
         let count = if sync || sets.picture.tiles.is_some() {
-            let columns = grid.columns().len() - 1;
-            let rows = if sync {
-                grid.height() as usize
-            } else {
-                grid.rows().len() - 1
-            };
-            let max = columns * rows - 1;
+            let max = grid.max_offsets(address, sync);
             bits.limited(
                 u32::try_from(max).map_err(|_| Error::Limit("slice entry points"))?,
                 "num_entry_point_offsets",
