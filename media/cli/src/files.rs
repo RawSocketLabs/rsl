@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{Args, ValueEnum};
-use media::{Container, Conversion, Image, Plan, Source, Thumbnail};
+use media::{Container, Conversion, ElementaryPlan, Image, Plan, Source, Thumbnail};
 
 use crate::with_causes;
 
@@ -93,6 +93,22 @@ impl Unnamed for Plan<Container> {
     }
 
     fn run(named: &Plan) -> Result<(), media::Error> {
+        named.run()
+    }
+
+    fn write(&self, out: File) -> Result<(), media::Error> {
+        self.write(out)
+    }
+}
+
+impl Unnamed for ElementaryPlan<()> {
+    type Named = ElementaryPlan;
+
+    fn named(self, path: &Path) -> Result<ElementaryPlan, media::Error> {
+        self.named(path)
+    }
+
+    fn run(named: &ElementaryPlan) -> Result<(), media::Error> {
         named.run()
     }
 
@@ -263,7 +279,7 @@ impl Files {
     }
 
     /// The name of the new file, unless it goes into a pipe, which has to be able to take it.
-    fn path(&self) -> Result<Option<&Path>, Box<dyn Error>> {
+    pub(crate) fn path(&self) -> Result<Option<&Path>, Box<dyn Error>> {
         match &self.new {
             Place::Path(path) => Ok(Some(path)),
             Place::Pipe if !self.plan && io::stdout().is_terminal() => Err(

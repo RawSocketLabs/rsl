@@ -7,7 +7,7 @@ use std::ops::Bound;
 use std::time::Duration;
 
 use clap::{ArgGroup, Args};
-use media::{Caveat, Container, Kind, Selection, Source};
+use media::{Caveat, Container, ElementaryPlan, Kind, Selection, Source};
 
 use crate::files::{FileKind, Files};
 
@@ -41,13 +41,26 @@ pub(crate) struct Remux {
 
 /// Copy some of the tracks into a new file
 ///
-/// `rmedia inspect` lists them.
+/// `rmedia inspect` lists them. For MPEG-TS, use --elementary with one --track number to
+/// copy the stream without transport headers or packet timestamps. The destination
+/// extension has no effect in this mode.
 #[derive(Args)]
-#[command(group = ArgGroup::new("tracks").required(true))]
 pub(crate) struct Extract {
     #[command(flatten)]
     files: CopyFiles,
 
+    #[command(flatten)]
+    selection: Tracks,
+
+    /// Extract one MPEG-TS audio or video track in its original elementary framing
+    #[arg(long, conflicts_with_all = ["kind", "fragments"])]
+    elementary: bool,
+}
+
+/// Select by kind or by one or more explicit track numbers.
+#[derive(Args)]
+#[command(group = ArgGroup::new("tracks").required(true))]
+struct Tracks {
     /// All that are sound
     #[arg(long, group = "tracks")]
     audio: bool,
@@ -116,15 +129,26 @@ impl Remux {
 
 impl Extract {
     pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
+        if self.elementary {
+            let [track] = self.selection.track.as_slice() else {
+                return Err(Files::wrong("--elementary needs exactly one --track"));
+            };
+            let files = &self.files.files;
+            if let Some(path) = files.path()? {
+                ElementaryPlan::check_destination(path)?;
+            }
+            let plan = files.open_tracks()?.elementary(*track)?;
+            return files.finish(plan, None, out);
+        }
         let job = self.files.open()?;
-        let part = if self.audio {
+        let part = if self.selection.audio {
             job.source.only(Kind::Audio)
-        } else if self.video {
+        } else if self.selection.video {
             job.source.only(Kind::Video)
-        } else if self.subtitles {
+        } else if self.selection.subtitles {
             job.source.only(Kind::Subtitle)
         } else {
-            job.source.keep(self.track.iter().copied())
+            job.source.keep(self.selection.track.iter().copied())
         };
         job.finish(&part, out)
     }

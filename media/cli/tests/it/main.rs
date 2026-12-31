@@ -1683,6 +1683,115 @@ fn a_short_transport_distinguishes_a_missing_map_from_the_fault() {
     );
 }
 
+/// The payload is an Annex B access unit delimiter. No frame decoding is required.
+fn elementary_sample() -> Vec<u8> {
+    let mut input = transport_headers();
+    let mut packet = [0xff; 188];
+    packet[..6].copy_from_slice(&[0x47, 0x41, 0, 0x30, 168, 0]);
+    packet[173..].copy_from_slice(&[0, 0, 1, 0xe0, 0, 9, 0x80, 0, 0, 0, 0, 0, 1, 9, 0xf0]);
+    input.extend(packet);
+    input
+}
+
+#[test]
+fn elementary_extraction_preserves_framing_through_files_and_pipes() {
+    let folder = folder(&[]);
+    let bytes = elementary_sample();
+    fs::write(folder.path().join("in.ts"), &bytes).unwrap();
+    let want = [0, 0, 0, 1, 9, 0xf0];
+    let path = folder.path().join("video.h264");
+    let command = [
+        "extract",
+        "in.ts",
+        "video.h264",
+        "--track",
+        "0",
+        "--elementary",
+    ];
+    let planned = run_in(&folder, &[&command[..], &["--plan"]].concat());
+    assert_eq!(planned, (
+        "video.h264  H.264 elementary stream  6 bytes\ncopies track 0 (PID 256) from in.ts, 1 PES packet without timestamps\n".into(),
+        String::new(), Some(0),
+    ));
+    assert!(!path.exists());
+    assert_eq!(run_in(&folder, &command), planned);
+    assert_eq!(fs::read(&path).unwrap(), want);
+
+    let command = ["extract", "-", "-", "--elementary", "--track", "0"];
+    let (out, report, code) = pipe(&folder, &command, &bytes);
+    assert_eq!((out, code), (want.to_vec(), Some(0)));
+    assert!(report.contains("copies track 0 (PID 256) from piped input"));
+    let (out, error, code) = pipe(&folder, &[&command[..], &["--plan"]].concat(), &bytes);
+    assert_eq!(
+        (out, error, code),
+        (report.into_bytes(), String::new(), Some(0))
+    );
+}
+
+#[test]
+fn a_late_error_emits_no_elementary_bytes() {
+    let folder = folder(&[]);
+    let mut bytes = elementary_sample();
+    bytes.extend([0x47, 0x41, 0, 0x11]);
+    for destination in ["-", "out.h264"] {
+        let command = ["extract", "-", destination, "--elementary", "--track", "0"];
+        let (out, error, code) = pipe(&folder, &command, &bytes);
+        assert_eq!((out, code), (Vec::new(), Some(1)));
+        assert!(error.contains("byte 564"), "{error}");
+        assert!(!folder.path().join("out.h264").exists());
+    }
+}
+
+#[test]
+fn an_elementary_destination_and_track_are_checked_before_reading_the_pipe() {
+    let folder = folder(&["talk.mp4"]);
+    let one = "error: --elementary needs exactly one --track\n";
+    rejected_before_reading(
+        &folder,
+        &["extract", "-", "-", "--audio", "--elementary"],
+        one,
+        2,
+    );
+    rejected_before_reading(
+        &folder,
+        &[
+            "extract",
+            "-",
+            "-",
+            "--track",
+            "0",
+            "--track",
+            "1",
+            "--elementary",
+        ],
+        one,
+        2,
+    );
+    rejected_before_reading(
+        &folder,
+        &["extract", "-", "talk.mp4", "--track", "0", "--elementary"],
+        "rmedia: can't write talk.mp4: it exists already\n",
+        1,
+    );
+    for flags in [["--as", "mp4"], ["--fragments", "1"]] {
+        let (_, error, code) = run_in(
+            &folder,
+            &[
+                "extract",
+                "in.ts",
+                "-",
+                "--track",
+                "0",
+                "--elementary",
+                flags[0],
+                flags[1],
+            ],
+        );
+        assert_eq!(code, Some(2));
+        assert!(error.contains("cannot be used with"), "{error}");
+    }
+}
+
 #[test]
 fn a_matroska_file_as_json() {
     let report = report("talk.mkv");

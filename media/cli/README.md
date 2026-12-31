@@ -143,6 +143,27 @@ copies track 1 of talk.mp4
 `--video` and `--subtitles` do the same for those, and `--track 1` takes the one that `rmedia inspect` lists
 under that number. It can be given more than once.
 
+### Extract an elementary stream from MPEG-TS
+
+```sh
+rmedia inspect news.ts
+rmedia extract news.ts video.h264 --track 0 --elementary --plan
+rmedia extract news.ts video.h264 --track 0 --elementary
+rmedia extract news.ts - --track 1 --elementary > audio.aac
+```
+
+Here track 0 is H.264 and track 1 is AAC in ADTS. Use the track number from `inspect`, even
+when several programs share its PID. The output keeps the stream's own framing, including
+H.264 start codes or ADTS headers. Transport packets, PES headers, timestamps and program
+metadata are left behind. The name does not convert the stream. Choose exactly one audio
+or video track and omit `--as` and `--fragments`.
+
+Planning reads the entire recording before the first byte of output, then writing reads it
+again. A gap on the selected PID, scrambling, an incomplete declared payload or loss of its
+program assignment stops extraction. A final video PES can omit its length. The plan reports
+that case because the last picture could be incomplete even at a packet boundary. For file
+output use a destination name directly, so a failed copy cannot leave a partial file behind.
+
 ## Make a file ready to be streamed
 
 ```console
@@ -930,6 +951,7 @@ what the file only says from what was worked out from its frames.
 | | |
 |---|---|
 | `ffprobe -show_programs -of json news.ts` | `rmedia inspect news.ts --json` |
+| `ffmpeg -i news.ts -map 0:0 -c copy -f data video.h264` | `rmedia extract news.ts video.h264 --track 0 --elementary` |
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.mp4 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 2:00` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -t 30 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 1:30` |
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.webm -map 0 -c copy clip.webm` | `rmedia cut talk.webm clip.webm --from 1:00 --to 2:00` |
