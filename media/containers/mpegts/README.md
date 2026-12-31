@@ -83,6 +83,36 @@ The reader checks its CRC when present and returns the whole section as
 duplicates, discards partial data on loss and resumes at a known pointer.
 The [crate examples](src/lib.rs) show the packet and section calls.
 
+## Extract one audio or video stream
+
+After finding PID 256 with `list_programs`, run the following command in
+Bash to copy its elementary stream. Choose an unused output name. The
+subshell enables `noclobber` to protect an existing file.
+
+```sh
+(set -o noclobber && cargo run -q -p media-mpegts --example extract_pes -- recording.ts 256 > picture.h264)
+```
+
+The example writes clear payload bytes to stdout and the transport offset,
+stream ID and stored timestamps to stderr. A dash means that timestamp was
+absent. It stops at the first error on the selected stream. Discard partial
+output if it fails. Use a name appropriate to the stream type. For PID 257
+in the example above, the output would be ADTS audio.
+
+In Rust, call `Pes::new(pid)` and pass each packet and its continuity result
+to `push`. Consume all results, including those after an error. If a damaged
+PES ends just as the next one starts, the same call reports both. A header
+event owns at most 264 bytes. Data events borrow the tail of the transport
+packet. The end event closes a declared payload or marks the start of a new
+one. At EOF use `finish()` to check for truncation. Video can omit the length,
+so EOF alone cannot establish that the last picture is complete.
+
+The reader handles stream IDs 0xc0 through 0xef. Each PTS or DTS is an
+unsigned 33-bit count at 90 kHz. The PTS belongs to the first access unit
+that starts in the PES. A frame can continue from the preceding PES before
+that unit starts. Neither DTS inference nor clock unwrapping changes these
+raw fields.
+
 ## Specification
 
 The workspace pins the open August 2023 edition of ITU-T H.222.0. To read the

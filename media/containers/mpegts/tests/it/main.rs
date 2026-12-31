@@ -1,5 +1,6 @@
 //! Transport packets assembled independently of the reader.
 
+mod pes;
 mod programs;
 mod sections;
 
