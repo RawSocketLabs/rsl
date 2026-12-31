@@ -401,6 +401,8 @@ media/scripts/h264check.py video.h264          # media-h264 must read the number
 media/scripts/h264pictures.py --random 10000   # and decode streams that the script makes up to the samples that ffmpeg does
 cargo build --release -p media-av1 --example headers --example av1_encode --example decode
 uv run media/scripts/av1encode.py target/release/examples --aom --quality
+uv run media/scripts/videocheck.py target/release --video av1 --generate --aom  # MP4, fragments, Matroska and WebM with dav1d and libaom
+uv run media/scripts/soundcheck.py target/release/rmedia --video av1  # MP4 with copied audio
 media/scripts/av1check.py target/release/examples/headers "$TMPDIR/av1" --random 3000    # media-av1 must read what ffmpeg does
 media/scripts/av1pictures.py target/release/examples/decode "$TMPDIR/av1p" --random 3000    # and decode what dav1d does
 media/scripts/av1argon.py target/release/examples/decode "$TMPDIR/argon.zip"   # optional AOMedia verification streams

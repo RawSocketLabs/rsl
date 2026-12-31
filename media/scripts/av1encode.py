@@ -64,6 +64,11 @@ def output(command, data=b""):
 def rust(examples, frames, w, h, index, interval):
     stream = output([examples / "av1_encode", str(w), str(h), str(index), str(interval)], b"".join(frames))
 
+    check_indices(stream, index, len(frames))
+    return stream
+
+
+def check_indices(stream, index, count):
     # Check the bitstream even in quality runs. Decoders can all agree
     # with each other when an encoder silently ignores the requested index.
     model = av1check.Model()
@@ -73,9 +78,8 @@ def rust(examples, frames, w, h, index, interval):
         reader = av1check.Reader(av1check.Given(body[:4096]))
         model.unit(reader, kind, layer)
         indices.extend(value for _, name, _, value in reader.log if name == "base_q_idx")
-    if indices != [index] * len(frames):
-        raise ValueError(f"expected {len(frames)} pictures at index {index}, got {indices}")
-    return stream
+    if indices != [index] * count:
+        raise ValueError(f"expected {count} pictures at index {index}, got {indices}")
 
 
 def check(args, path, frames, w, h, index):

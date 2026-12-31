@@ -6,6 +6,21 @@ The [decoder example](examples/decode.rs) takes a raw stream and writes
 the visible planes in display order. To inspect headers without decoding,
 see [Units and Headers](src/lib.rs).
 
+## Convert a file
+
+For video already in a container, use [rmedia](../../cli/README.md#convert-video-to-av1).
+The first command below makes a silent WebM preview. The second keeps
+the original audio packets in an MP4.
+
+```sh
+rmedia convert talk.mp4 preview.webm --video-only av1 --from 0.25 --to 1.25
+rmedia convert talk.mp4 av1.mp4 --video av1 --audio copy
+```
+
+The CLI and the [Rust builder](../../media/src/video.rs) default to index 90
+and at most 60 pictures between keyframes. Use `--plan` to check the size,
+timing and any color or precision changes before writing a file.
+
 ## Encode planar video
 
 From the workspace root, build the examples and pipe in 320×180 I420.
@@ -50,6 +65,26 @@ multiples of 64. It signals Main profile and level index 31 (maximum
 parameters). Check the intended player's limits. Unspecified range becomes
 limited. Chroma may be left, top left or unspecified. With unspecified
 chroma siting, supply the transfer function outside the bitstream too.
+
+## Check converted files
+
+```sh
+cargo build --release -p media-cli -p media-av1 --bin rmedia --example av1_encode
+uv run media/scripts/videocheck.py target/release --video av1 --generate --aom
+uv run media/scripts/soundcheck.py target/release/rmedia --video av1
+```
+
+The [video check](../../scripts/videocheck.py) decodes the input independently
+and compares a direct encode with every picture decoded from MP4, fragmented
+MP4, Matroska and WebM. It also checks the quantizer, colors, keyframe flags
+and timestamps. `--generate` adds motion, odd sizes and deeper inputs.
+`--aom` adds a second decoder to dav1d. These options need the system FFmpeg
+with high bit depth libvpx and libaom respectively.
+
+The [audio check](../../scripts/soundcheck.py) compares the MP4 edits, packet
+bytes and decoded samples against the input. It counts playback differences
+separately when a player trims the end of a delayed track. They must be
+covered by a warning in the plan.
 
 ## Compare encoders
 

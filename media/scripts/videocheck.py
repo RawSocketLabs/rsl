@@ -5,10 +5,11 @@
 # ///
 """Check video conversion against independent input decoding and a direct encode.
 
-Run after building rmedia and the media-h264 encode example in release mode.
+Build rmedia and the matching example (media-h264 encode or media-av1 av1_encode) in release mode.
 Pass their parent directory (usually target/release). Use --generate to add
 8 and 10 bit synthetic inputs produced by libx264, libx265, libvpx and SVT-AV1.
-The 10-bit VP9 case uses the system ffmpeg with high bit depth libvpx.
+The 10-bit and odd-sized VP9 cases use the system ffmpeg with libvpx.
+With --video av1, --aom checks every file with libaom as well as dav1d.
 All generated files are temporary. No network access or external clips needed.
 """
 
@@ -22,13 +23,28 @@ from tempfile import TemporaryDirectory
 import av
 import numpy as np
 
+import av1encode
 import h264encode
 
 
-def generated(folder):
+def generated(folder, codec):
     """A full second of motion, including B pictures, a scene cut and a short last GOP."""
     width, height, rate = 160, 96, 24
     raw = h264encode.motion(width, height, rate)
+    if codec == "av1":
+        # Removing one luma row and column keeps both chroma planes intact.
+        path = folder / "odd.webm"
+        cropped = []
+        for frame in raw:
+            luma = np.frombuffer(frame, np.uint8, width * height).reshape(height, width)
+            cropped.append(luma[:-1, :-1].tobytes() + frame[width * height:])
+        run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo",
+             "-pix_fmt", "yuv420p", "-s", f"{width - 1}x{height - 1}", "-r", str(rate),
+             "-i", "-", "-c:v", "libvpx-vp9", "-g", "9", "-cpu-used", "5", "-threads", "1", path],
+            input=b"".join(cropped), check=True,
+        )
+        yield path
     options = {
         "libx264": {"x264-params": "keyint=9:bframes=3:threads=1"},
         "libx265": {"x265-params": "keyint=9:bframes=3:pools=none:frame-threads=1:log-level=error"},
@@ -96,7 +112,10 @@ def decoded(path, interval=None):
                 raise ValueError(f"{path.name}: expected 10 bits, got {frame.format.name}")
             if (interval is not None or path.stem.endswith("-8")) and frame.format.name not in ("yuv420p", "yuvj420p"):
                 raise ValueError(f"{path.name}: expected 8 bits, got {frame.format.name}")
-            image = frame.to_ndarray()
+            if frame.width % 2 or frame.height % 2:
+                image = np.frombuffer(av1encode.visible(frame, frame.width, frame.height), np.uint8)
+            else:
+                image = frame.to_ndarray()
             if frame.format.name == "yuv420p10le":
                 if frame.color_range == 2:
                     image = (image.astype(np.uint32) * 255 + 511) // 1023
@@ -111,6 +130,10 @@ def decoded(path, interval=None):
             raise ValueError(f"{path.name}: no display interval")
         times.append(times[-1] + last)
         codec = video.codec_context
+        # The VP9 4:2:0 fixtures use top-left chroma. FFmpeg reports
+        # no location when the container omits it.
+        if codec.codec.canonical_name == "vp9" and not color[4]:
+            color = (*color[:4], 3)
         origin = Fraction(movie.start_time, av.time_base) if movie.start_time is not None else times[0]
         return codec.width, codec.height, pixels, [t - origin for t in times], color
 
@@ -166,16 +189,22 @@ def fragment_starts(path):
             file.seek(pos + size)
 
 
-def check_packets(path, mode, times, interval, size, tick, trimmed=0):
+def check_packets(path, mode, times, interval, size, tick, trimmed, codec, qp):
+    if mode in ("mkv", "webm"):
+        # Both use the same demuxer. Check the actual EBML DocType.
+        doc = b"webm" if mode == "webm" else b"matroska"
+        with path.open("rb") as file:
+            if b"\x42\x82" + bytes([0x80 | len(doc)]) + doc not in file.read(128):
+                raise ValueError(f"{path.name}: expected DocType {doc!r}")
     count = len(times) - 1
     # FFmpeg's parser can repair an incorrect stss using the slice headers.
     # Inspect container markings first, then decode normally in decoded().
     with av.open(str(path), options={"fflags": "+noparse+nofillin"}) as movie:
-        kind = "matroska" if mode == "mkv" else "mp4"
+        kind = "matroska" if mode in ("mkv", "webm") else "mp4"
         if kind not in movie.format.name.split(","):
             raise ValueError(f"{path.name}: expected {kind}, got {movie.format.name}")
-        if len(movie.streams) != 1 or movie.streams[0].codec_context.name != "h264":
-            raise ValueError(f"{path.name}: expected one H.264 stream")
+        if len(movie.streams) != 1 or movie.streams[0].codec_context.codec.canonical_name != codec:
+            raise ValueError(f"{path.name}: expected one {codec} stream")
         video = movie.streams.video[0]
         if (video.codec_context.width, video.codec_context.height) != size:
             raise ValueError(f"{path.name}: wrong dimensions")
@@ -193,7 +222,9 @@ def check_packets(path, mode, times, interval, size, tick, trimmed=0):
             end = times[i + 1] + (trimmed if i == 0 else 0)
             if p.pts != times[i] or p.pts + p.duration != end:
                 raise ValueError(f"{path.name}: picture {i} starts at {p.pts} for {p.duration}, expected {times[i:i+2]}")
-        if mode != "mkv":
+        if codec == "av1":
+            av1encode.check_indices(b"".join(map(bytes, packets)), qp, count)
+        if kind == "mp4":
             moofs = list(fragment_starts(path))
             needed = ceil(count / interval) if mode == "fragments" else 0
             if len(moofs) != needed:
@@ -213,17 +244,57 @@ def check_pictures(path, expected, interval, color):
         h264encode.compare(f"{path.name} picture {i}", picture, reference)
 
 
-def check(build, folder, source):
+def direct_h264(build, setup, frames, w, h, qp, interval, positions, tick, trimmed):
+    positions[0] -= trimmed
+    durations = [(b - a) * tick for a, b in zip(positions[:-1], positions[1:], strict=True)]
+    peak = 1 / min(durations[:-1]) if len(durations) > 1 else Fraction(1)
+    # Timing and colors change the size of the sequence parameter set.
+    # Reproduce its exact byte budget, including at quantizer thresholds.
+    annex = run(
+        [build / "examples/encode", "--like", setup, str(peak.numerator),
+         str(peak.denominator), str(qp), str(interval)],
+        input=b"".join(frames), capture_output=True,
+    )
+    if annex.returncode or annex.stderr or not annex.stdout:
+        raise ValueError(f"direct encode failed: {annex.stderr[:300]!r}")
+    fixed = peak if len(set(durations)) == 1 and len(durations) > 1 else Fraction(0)
+    return h264encode.reference(annex.stdout, w, h, fixed, len(frames), interval)
+
+
+def direct_av1(build, frames, w, h, index, interval):
+    stream = av1encode.rust(build / "examples", frames, w, h, index, interval)
+    pictures = av1encode.reference(stream, w, h, len(frames), interval)
+    if index == 0:
+        h264encode.compare("lossless input", b"".join(pictures), b"".join(frames))
+    return pictures
+
+
+def check_aom(path, expected, tick):
+    # Use the source clock for raw output. Rounding to an average frame
+    # rate can give two pictures the same timestamp on a short first cut.
+    samples = av1encode.output(
+        ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "1", "-c:v", "libaom-av1",
+         "-i", path, "-fps_mode", "passthrough", "-enc_time_base", str(tick), "-threads", "1",
+         "-f", "rawvideo", "-"]
+    )
+    h264encode.compare(f"{path.name} libaom", samples, b"".join(expected))
+
+
+def check(build, folder, source, codec, aom):
     w, h, pixels, times, color = decoded(source)
     source_tick, times = timeline(source, times)
     files = pictures = samples = 0
-    cases = [("all", 26, 7), ("cut", 20, 3)]
+    av1 = codec == "av1"
+    assumed = av1 and not color[4] and color[2] == 2
+    if assumed:
+        color = (*color[:2], 1, *color[3:])
+    cases = [("all", 90, 7), ("cut", 0, 3)] if av1 else [("all", 26, 7), ("cut", 20, 3)]
     if source.name == "talk.mp4":
         cases.append(("first", 26, 1))
     if times[0] > 0:
         cases.append(("wait", 23, 4))
     for cut, qp, interval in cases:
-        options = ["--video-only", "h264", "--quantizer", str(qp), "--key-interval", str(interval)]
+        options = ["--video-only", codec, "--quantizer", str(qp), "--key-interval", str(interval)]
         if cut == "first":
             options.extend(["--from", "0.032", "--to", "0.81"])
             frames, boundaries = select(pixels, times, Fraction(32, 1000), Fraction(81, 100))
@@ -235,35 +306,33 @@ def check(build, folder, source):
             frames, boundaries = select(pixels, times, Fraction(1, 4), Fraction(81, 100))
         else:
             frames, boundaries = pixels, times
-        modes = ("mp4",) if cut == "first" else ("mp4", "fragments", "mkv")
+        modes = ("mp4", "fragments", "mkv")
+        if av1:
+            modes += ("webm",)
+            expected = direct_av1(build, frames, w, h, qp, interval)
+        elif cut == "first":
+            modes = ("mp4",)
         for mode in modes:
-            suffix = "mkv" if mode == "mkv" else "mp4"
+            suffix = "mp4" if mode == "fragments" else mode
             dst = folder / f"{source.name}-{cut}-{mode}.{suffix}"
             extra = ["--fragments", "0"] if mode == "fragments" else []
             command = [build / "rmedia", "convert", source, dst, *options, *extra]
             result = run(command, capture_output=True, text=True)
             if result.returncode or result.stderr:
                 raise ValueError(f"{command}: {result.stderr}")
-            tick = Fraction(1, 1000) if mode == "mkv" else source_tick
+            if assumed != ("assuming BT.709 transfer for AV1" in result.stdout):
+                raise ValueError(f"{dst.name}: unexpected transfer report in {result.stdout}")
+            tick = Fraction(1, 1000) if mode in ("mkv", "webm") else source_tick
             positions = [floor(t / tick + Fraction(1, 2)) for t in boundaries]
-            setup = folder / "parameters.avcc"
-            trimmed = int(Fraction(32, 1000) / tick) if cut == "first" else 0
-            setup.write_bytes(check_packets(dst, mode, positions, interval, (w, h), tick, trimmed))
-            positions[0] -= trimmed
-            durations = [(b - a) * tick for a, b in zip(positions[:-1], positions[1:], strict=True)]
-            peak = 1 / min(durations[:-1]) if len(durations) > 1 else Fraction(1)
-            # Timing and colors change the size of the sequence parameter set.
-            # Reproduce its exact byte budget, including at quantizer thresholds.
-            annex = run(
-                [build / "examples/encode", "--like", setup, str(peak.numerator),
-                 str(peak.denominator), str(qp), str(interval)],
-                input=b"".join(frames), capture_output=True,
-            )
-            if annex.returncode or annex.stderr or not annex.stdout:
-                raise ValueError(f"{dst.name}: direct encode failed: {annex.stderr[:300]!r}")
-            fixed = peak if len(set(durations)) == 1 and len(durations) > 1 else Fraction(0)
-            expected = h264encode.reference(annex.stdout, w, h, fixed, len(frames), interval)
+            trimmed = int(Fraction(32, 1000) / tick) if cut == "first" and not av1 else 0
+            config = check_packets(dst, mode, positions, interval, (w, h), tick, trimmed, codec, qp)
+            if not av1:
+                setup = folder / "parameters.avcc"
+                setup.write_bytes(config)
+                expected = direct_h264(build, setup, frames, w, h, qp, interval, positions, tick, trimmed)
             check_pictures(dst, expected, interval, color)
+            if aom:
+                check_aom(dst, expected, tick)
             files += 1
             pictures += len(frames)
             samples += sum(map(len, frames))
@@ -273,16 +342,26 @@ def check(build, folder, source):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
+    parser.add_argument("--video", choices=("h264", "av1"), default="h264")
     parser.add_argument("--generate", action="store_true")
+    parser.add_argument("--aom", action="store_true")
     args = parser.parse_args()
+    if args.aom and args.video != "av1":
+        parser.error("--aom needs --video av1")
     clips = Path(__file__).resolve().parents[1] / "media/tests/clips"
     files = ["talk.mp4", "talk.frag.mp4", "x264.mp4", "talk.mkv", "talk.webm", "turn.mp4", "av1.webm"]
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
         sources = [clips / name for name in files]
         if args.generate:
-            sources.extend(generated(folder))
-        counts = [check(args.build, folder, source) for source in sources]
+            sources.extend(generated(folder, args.video))
+        counts = []
+        for source in sources:
+            try:
+                counts.append(check(args.build, folder, source, args.video, args.aom))
+            except Exception as error:
+                error.add_note(f"{source.name} to {args.video}")
+                raise
         written, pictures, samples = map(sum, zip(*counts, strict=True))
         print(f"Verified {written} files, {pictures} pictures and {samples} samples")
 

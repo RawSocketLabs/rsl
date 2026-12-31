@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["av", "numpy", "pillow"]
 # ///
-"""Check copied sound in `rmedia convert --video h264 --audio copy`.
+"""Check copied sound in `rmedia convert --video CODEC --audio copy`.
 
 Pass the path of the release rmedia binary. Work on the shipped clips and
 temporary output only. Check the edit list against decoded source samples
@@ -11,6 +11,7 @@ even when the player itself implements different end trimming.
 """
 
 from argparse import ArgumentParser
+from fractions import Fraction
 from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
@@ -115,7 +116,7 @@ def check(source, made, i, cut, edit, warning):
     return len(want), len(want) != len(data)
 
 
-def test(exe, folder, source, cut):
+def test(exe, folder, source, cut, video):
     before = packets(source)
     movie, silent = folder / "movie.mp4", folder / "silent.mp4"
     flags = []
@@ -123,19 +124,26 @@ def test(exe, folder, source, cut):
         flags = ["--from", str(cut[0] / 1000)]
         if cut[1] is not None:
             flags.extend(["--to", str(cut[1] / 1000)])
-    log = run([exe, "convert", source, movie, "--video", "h264", "--audio", "copy", *flags],
+    log = run([exe, "convert", source, movie, "--video", video, "--audio", "copy", *flags],
               capture_output=True, text=True, check=True)
-    run([exe, "convert", source, silent, "--video-only", "h264", *flags],
+    run([exe, "convert", source, silent, "--video-only", video, *flags],
         capture_output=True, check=True)
     after = packets(movie)
     assert len(after) == len(before)
     assert after[0] == packets(silent)[0]
     timeline = edit_lists(movie)
     assert timeline[0] == edit_lists(silent)[0]
-    if cut == (32, 791):
+    if cut == (32, 791) and video == "h264":
         assert len(timeline[0][1]) == 2
         assert "0:00.032 between edits" in log.stdout, log.stdout
         assert after[0][1][3]  # Second edit starts with a keyframe.
+    elif cut == (32, 791):
+        # AV1 stores the remaining 41 ticks of the first picture directly.
+        assert timeline[0] == (0, [])
+        assert "between edits" not in log.stdout
+        end = Fraction(1001, 30000) - Fraction(32, 1000)
+        assert after[0][0][:4] == (0, 0, end, True)
+        assert after[0][1][0] == end
     checked = differences = 0
     for i in range(1, len(before)):
         if not cut:
@@ -161,6 +169,7 @@ def test(exe, folder, source, cut):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("rmedia", type=Path)
+    parser.add_argument("--video", choices=("h264", "av1"), default="h264")
     args = parser.parse_args()
     movies = total = differences = 0
     for name in ("talk.mp4", "talk.frag.mp4", "talk.mkv", "talk.webm", "voices.mkv"):
@@ -172,7 +181,7 @@ def main():
         for cut in cuts:
             with TemporaryDirectory() as folder:
                 try:
-                    n, player = test(args.rmedia.resolve(), Path(folder), CLIPS / name, cut)
+                    n, player = test(args.rmedia.resolve(), Path(folder), CLIPS / name, cut, args.video)
                 except Exception as error:
                     error.add_note(f"{name}, cut in milliseconds {cut}")
                     raise
