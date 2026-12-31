@@ -20,7 +20,7 @@ pub enum EncodeError {
     /// The matrix, color codes or chroma positions cannot be signalled.
     Color,
 
-    /// The coded picture exceeds the supported dimensions of one tile.
+    /// The coded picture exceeds the encoder's dimension or area limit.
     Size,
 
     /// The input has a different format from the sequence.
@@ -35,7 +35,7 @@ impl fmt::Display for EncodeError {
         f.write_str(match self {
             Self::Format => "expected 8-bit YUV 4:2:0 with positive dimensions",
             Self::Color => "the color description cannot be stored in this AV1 stream",
-            Self::Size => "the picture is too large for single-tile AV1 encoding",
+            Self::Size => "the picture is too large for AV1 encoding",
             Self::Changed => "the picture format changed during AV1 encoding",
             Self::Memory => "could not reserve memory for AV1 encoding",
         })
@@ -74,8 +74,21 @@ pub struct Encoder {
     /// Container configuration record including the sequence header.
     setup: Vec<u8>,
 
-    /// Compressed tile, reused between pictures.
-    tile: Vec<u8>,
+    /// One or two compressed tiles, reused between pictures.
+    tiles: [Vec<u8>; 2],
+}
+
+/// Tile width in 8×8 blocks. Under section 6.8.14 the width and
+/// area in superblocks must both be strictly below the maxima. At
+/// equality two uniform columns suffice for every accepted frame.
+fn tile_width(format: Format) -> usize {
+    let columns = format.width.div_ceil(64);
+    let rows = format.height.div_ceil(64);
+    if columns == 64 || columns * rows == 64 * 36 {
+        columns.div_ceil(2) as usize * 8
+    } else {
+        format.width.div_ceil(8) as usize
+    }
 }
 
 impl Encoder {
@@ -109,7 +122,7 @@ impl Encoder {
         Ok(Self {
             format,
             setup: header::setup(format)?,
-            tile: Vec::new(),
+            tiles: [Vec::new(), Vec::new()],
         })
     }
 
@@ -137,8 +150,22 @@ impl Encoder {
         if frame.format() != &self.format {
             return Err(EncodeError::Changed);
         }
-        tile::encode::lossless(frame, &mut self.tile)?;
-        header::frame(self.format, &self.setup, &self.tile, sample)?;
+        let columns = self.format.width.div_ceil(8) as usize;
+        let step = tile_width(self.format);
+        for (start, bytes) in (0..columns).step_by(step).zip(&mut self.tiles) {
+            tile::encode::lossless(frame, start..(start + step).min(columns), bytes)?;
+        }
+        header::frame(self.format, &self.setup, &self.tiles, sample)?;
         Ok(FrameKind::Key)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_full_area_also_splits_even_when_the_width_is_below_the_limit() {
+    let width = |w, h| tile_width(Format::new(w, h, Layout::Yuv420, 8));
+    assert_eq!(width(3072, 3008), 384);
+    assert_eq!(width(3072, 3009), 192);
+    assert_eq!(width(2304, 4096), 144);
+    assert_eq!(width(4096, 2304), 256);
 }

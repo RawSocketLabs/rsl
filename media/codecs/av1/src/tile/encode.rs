@@ -5,7 +5,7 @@ mod range;
 
 use alloc::collections::TryReserveError;
 use alloc::vec::Vec;
-use core::array;
+use core::{array, ops::Range};
 
 use media_picture::{Frame, Plane};
 
@@ -22,8 +22,8 @@ struct Tile<'a> {
     /// One plane of luma and two subsampled chroma planes.
     planes: [Plane<'a, u8>; 3],
 
-    /// Width rounded up to whole 8×8 blocks.
-    columns: usize,
+    /// This tile's column range, in 8×8 blocks.
+    columns: Range<usize>,
 
     /// Height rounded up to whole 8×8 blocks.
     rows: usize,
@@ -42,15 +42,18 @@ struct Tile<'a> {
 }
 
 /// Encode a keyframe without quantization. Every block splits to 8×8.
-pub(crate) fn lossless(frame: &Frame<u8>, bytes: &mut Vec<u8>) -> Result<(), TryReserveError> {
-    let columns = (frame.format().width as usize).div_ceil(8);
+pub(crate) fn lossless(
+    frame: &Frame<u8>,
+    columns: Range<usize>,
+    bytes: &mut Vec<u8>,
+) -> Result<(), TryReserveError> {
     let rows = (frame.format().height as usize).div_ceil(8);
     let mut above = Vec::new();
-    above.try_reserve_exact(4 * columns)?;
-    above.resize(4 * columns, Trace::default());
+    above.try_reserve_exact(4 * columns.end)?;
+    above.resize(4 * columns.end, Trace::default());
     let mut tile = Tile {
         planes: array::from_fn(|index| frame.plane(index)),
-        columns,
+        columns: columns.clone(),
         rows,
         above,
         left: [Trace::default(); 4 * SIDE],
@@ -59,7 +62,7 @@ pub(crate) fn lossless(frame: &Frame<u8>, bytes: &mut Vec<u8>) -> Result<(), Try
     };
     for y in (0..rows).step_by(SIDE) {
         tile.left.fill(Trace::default());
-        for x in (0..columns).step_by(SIDE) {
+        for x in columns.clone().step_by(SIDE) {
             tile.square(x, y, SIDE)?;
         }
     }
@@ -78,10 +81,10 @@ impl Tile<'_> {
         }
 
         // Every adjacent block is 8×8, hence smaller than this square.
-        let context = 2 * usize::from(x != 0) + usize::from(y != 0);
+        let context = 2 * usize::from(x != self.columns.start) + usize::from(y != 0);
         let cdf = &mut modes.partition[side.ilog2() as usize - 1][context];
         let half = side / 2;
-        let (right, below) = (x + half < self.columns, y + half < self.rows);
+        let (right, below) = (x + half < self.columns.end, y + half < self.rows);
         match (right, below) {
             (true, true) => self.writer.put(cdf, Partition::Squares as usize)?,
             (true, false) => self.writer.binary(cdf.any(&Partition::CUT_ACROSS), true)?,
@@ -112,7 +115,12 @@ impl Tile<'_> {
             let offset = [0, 2, 3][plane];
             for row in 0..count {
                 for column in 0..count {
-                    let values = transform(source, 4 * (x * count + column), 4 * (y * count + row));
+                    let values = transform(
+                        source,
+                        4 * (x * count + column),
+                        4 * (y * count + row),
+                        x != self.columns.start || column != 0,
+                    );
                     let above = &mut self.above[4 * x + offset + column];
                     let left = &mut self.left[4 * (y % SIDE) + offset + row];
                     let trace = self.writer.coefficients(
@@ -133,7 +141,7 @@ impl Tile<'_> {
 
 /// Lossless neighbors are exactly the input samples. Extend the last
 /// visible row and column through the padded part of the frame.
-fn transform(source: Plane<'_, u8>, x: usize, y: usize) -> [i32; 16] {
+fn transform(source: Plane<'_, u8>, x: usize, y: usize, has_left: bool) -> [i32; 16] {
     let sample = |x: usize, y: usize| {
         let row = source.row(y.min(source.height() - 1));
         i32::from(row[x.min(row.len() - 1)])
@@ -143,7 +151,7 @@ fn transform(source: Plane<'_, u8>, x: usize, y: usize) -> [i32; 16] {
         sum += (0..4).map(|i| sample(x + i, y - 1)).sum::<i32>();
         count += 4;
     }
-    if x > 0 {
+    if has_left {
         sum += (0..4).map(|i| sample(x - 1, y + i)).sum::<i32>();
         count += 4;
     }

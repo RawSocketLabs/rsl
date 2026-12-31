@@ -94,11 +94,11 @@ pub(super) fn setup(format: Format) -> Result<Vec<u8>, EncodeError> {
     Ok(setup)
 }
 
-/// Append the frame OBU with the single tile directly after its aligned header.
+/// Append the frame OBU and a single group containing all its tiles.
 pub(super) fn frame(
     format: Format,
     setup: &[u8],
-    tile: &[u8],
+    tiles: &[Vec<u8>; 2],
     sample: &mut Vec<u8>,
 ) -> Result<(), EncodeError> {
     let mut out = Bits::default();
@@ -106,21 +106,29 @@ pub(super) fn frame(
     out.put(3, 0); // Adaptive CDFs, sequence dimensions, no render resize.
     out.put(1, 1); // Discard probabilities at frame end.
     out.put(1, 1); // Uniform tiling.
-    if format.width > 64 {
+    let split = !tiles[1].is_empty();
+    if split {
+        // Two uniform columns. Frames that need this have at least 36 superblock columns.
+        out.put(2, 2);
+    } else if format.width > 64 {
         out.put(1, 0);
     }
     if format.height > 64 {
         out.put(1, 0);
+    }
+    if split {
+        out.put(1, 0); // Tile zero provides the unused frame-end probabilities.
+        out.put(2, 3); // Four bytes for the first tile's length minus one.
     }
     out.put(8, 0); // Quantizer index zero.
     out.put(3, 0); // No deltas.
     out.put(2, 0); // No matrix or segmentation.
     out.put(1, 1); // Reduced transform set.
 
-    // The tile contains its own trailing bit. The uncompressed frame
+    // Each tile contains its own trailing bit. The uncompressed frame
     // header only has zero padding up to the next byte.
     let header = out.bytes();
-    let mut len = header.len() + tile.len();
+    let mut len = header.len() + tiles[0].len() + tiles[1].len() + if split { 5 } else { 0 };
     let sequence = &setup[4..];
     let size_bytes = len.bit_width().div_ceil(7) as usize;
     let total = sequence.len() + 1 + size_bytes + len;
@@ -134,6 +142,13 @@ pub(super) fn frame(
     }
     sample.push(len.to_le_bytes()[0]);
     sample.extend_from_slice(header);
-    sample.extend_from_slice(tile);
+    if split {
+        sample.push(0); // The whole group, padded to the next byte.
+        let first = tiles[0].len() - 1;
+        sample.extend_from_slice(&first.to_le_bytes()[..4]);
+    }
+    for tile in tiles {
+        sample.extend_from_slice(tile);
+    }
     Ok(())
 }

@@ -1,6 +1,6 @@
 //! Encode from visible samples and decode each random access point independently.
 
-use media_av1::{Decoder, EncodeError, Encoder, FrameKind, Headers, Kind, Setup, Units};
+use media_av1::{Decoder, EncodeError, Encoder, FrameKind, Header, Headers, Kind, Setup, Units};
 use media_picture::{Color, Edges, Format, Frame, Layout, Picture, Range, Siting};
 
 fn picture(format: Format, edges: Edges, seed: u32) -> Picture {
@@ -105,6 +105,7 @@ fn lossless_keyframes_keep_each_visible_sample() {
         (63, 130),
         (130, 63),
         (320, 181),
+        (4033, 5),
     ] {
         check(
             Format::new(width, height, Layout::Yuv420, 8),
@@ -185,4 +186,31 @@ fn rejects_bad_formats_before_changing_the_sample() {
         .encode(&input, &mut other)
         .expect("encode");
     assert_eq!(other, bytes);
+}
+
+#[test]
+fn width_limit_starts_a_second_independent_tile() {
+    for (width, starts) in [
+        (4032, &[0, 1008][..]),
+        (4033, &[0, 512, 1010]),
+        (4096, &[0, 512, 1024]),
+    ] {
+        let format = Format::new(width, 9, Layout::Yuv420, 8);
+        let mut encoder = Encoder::lossless(format).expect("encoder");
+        let mut sample = Vec::new();
+        encoder
+            .encode(&picture(format, Edges::default(), 2), &mut sample)
+            .expect("encode");
+        let mut headers = Headers::new();
+        let mut frames = 0;
+        for unit in Units::new(&sample) {
+            if let Some(Header::New(frame)) = headers.read(&unit.expect("unit")).expect("header") {
+                assert_eq!(frame.tiles.columns, starts);
+                assert_eq!(frame.tiles.rows, [0, 4]);
+                assert_eq!(frame.tiles.count(), if width <= 4032 { 1 } else { 2 });
+                frames += 1;
+            }
+        }
+        assert_eq!(frames, 1);
+    }
 }
