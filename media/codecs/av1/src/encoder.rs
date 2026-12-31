@@ -82,6 +82,8 @@ impl Encoder {
     /// Start a lossless AV1 Main profile stream. Each sample is independently
     /// decodable. The visible dimensions may be odd. Unspecified range becomes
     /// limited, and unspecified chroma siting remains unspecified.
+    /// With unspecified siting, signal the source transfer function
+    /// outside the AV1 bitstream (section 6.4.2).
     /// Signals maximum parameters (level index 31), so check that the
     /// intended decoder accepts the picture size and data rate.
     ///
@@ -118,7 +120,9 @@ impl Encoder {
     }
 
     /// Replace `sample` with the low-overhead sequence and frame OBUs,
-    /// without a temporal delimiter. Only the visible samples are read.
+    /// without a temporal delimiter. Only the visible samples of a
+    /// [`Picture::Eight`] are read. A 16-bit buffer is rejected even when
+    /// its format declares just eight significant bits.
     ///
     /// # Errors
     /// A format change or an allocation failure leaves `sample` untouched.

@@ -1,5 +1,8 @@
 //! Encode successive planar 8-bit YUV 4:2:0 pictures on stdin as an AV1 OBU stream.
 //!
+//! This raw example leaves chroma siting unspecified. Supply the source
+//! transfer function separately.
+//!
 //! ```console
 //! $ cargo run --release -p media-av1 --example av1_encode -- 321 181 < clip.yuv > clip.obu
 //! ```

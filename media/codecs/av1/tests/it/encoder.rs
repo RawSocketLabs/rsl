@@ -40,6 +40,13 @@ fn check(format: Format, edges: Edges) {
         let setup = Setup::new(encoder.setup()).expect("setup");
         assert_eq!((setup.bits, setup.profile, setup.level), (8, 0, 31));
         assert_eq!(setup.subsampling, (true, true));
+        let position = match format.siting {
+            Siting::Unspecified => 0,
+            Siting::Left => 1,
+            Siting::TopLeft => 2,
+            _ => panic!("unexpected siting"),
+        };
+        assert_eq!(setup.chroma_sample_position, position);
         assert!(sample.starts_with(&encoder.setup()[4..]));
 
         let mut headers = Headers::new();
@@ -166,6 +173,9 @@ fn rejects_bad_formats_before_changing_the_sample() {
         encoder.encode(&wrong, &mut bytes),
         Err(EncodeError::Changed)
     );
+    assert_eq!(bytes, [1, 2, 3]);
+    let wide = Picture::from(Frame::<u16>::new(format, Edges::default(), 1024).expect("wide"));
+    assert_eq!(encoder.encode(&wide, &mut bytes), Err(EncodeError::Format));
     assert_eq!(bytes, [1, 2, 3]);
     let input = picture(format, Edges::default(), 2);
     encoder.encode(&input, &mut bytes).expect("retry");
