@@ -333,7 +333,7 @@ impl<S: Sample> Blocks<'_, S> {
                         let data = &mut data[..side * side];
                         nonzero = tokens.read(b, transform, start, data)?;
                         if nonzero {
-                            transform.inverse(data, lossless);
+                            transform.inverse(data, lossless, plane.depth)?;
                             plane.add(x, y, side, data);
                         }
                     }

@@ -132,6 +132,54 @@ fn an_inter_frame_needs_its_references() {
     ));
 }
 
+#[test]
+fn out_of_range_transform_intermediates_are_rejected() {
+    // The dequantized inputs fit in 16 signed bits. The 4 by 4 DCT sum reaches
+    // 51383 in the first frame. In the second, ADST4 v reaches 32901 even
+    // though all four rounded results fit.
+    let cosine = &[
+        0x82, 0x49, 0x83, 0x42, 0x20, 0x00, 0x70, 0x00, 0x72, 0x00, 0x1f, 0xe0, 0x00, 0x02, 0x00,
+        0x00, 0x11, 0xbf, 0xfd, 0x7b, 0xa2, 0x00, 0x00, 0x00,
+    ][..];
+    let sine = &[
+        0x82, 0x49, 0x83, 0x42, 0x20, 0x00, 0x70, 0x00, 0x72, 0x00, 0x1f, 0xa0, 0x00, 0x02, 0x00,
+        0x00, 0x29, 0xcf, 0xec, 0x04, 0x46, 0xff, 0xc6, 0x90, 0x00, 0x00,
+    ][..];
+    for bytes in [cosine, sine] {
+        let mut decoder = Decoder::new(1 << 20);
+        assert!(matches!(
+            decoder.decode(bytes),
+            Err(Error::Value("inverse transform"))
+        ));
+        assert!(matches!(decoder.decode(&[0x88]), Err(Error::NoReference)));
+    }
+}
+
+#[test]
+fn a_failed_keyframe_does_not_reset_adapted_probabilities() {
+    // The hidden intra-only frame loads probabilities learned by the preceding key.
+    // Redisplay it from slot 2 and then show the original again from slot 0.
+    let key = &[
+        0x82, 0x49, 0x83, 0x42, 0x20, 0x00, 0x70, 0x00, 0x74, 0x00, 0x00, 0x20, 0x00, 0x02, 0x00,
+        0x00, 0x11, 0xbf, 0xfd, 0x7b, 0xa2, 0x00, 0x00, 0x00,
+    ];
+    let hidden = &[
+        0x84, 0x89, 0x30, 0x68, 0x40, 0x80, 0x00, 0xe0, 0x00, 0xe4, 0x00, 0x00, 0x40, 0x00, 0x04,
+        0x00, 0x00, 0x11, 0xbf, 0xd2, 0xfa, 0xa0, 0x00, 0x00,
+    ];
+    let mut decoder = Decoder::new(4 << 20);
+    let first = decoder.decode(key).unwrap().unwrap();
+    assert_eq!(checksum(&first.picture), 0x5c14_48e5);
+    let mut damaged = KEY.to_vec();
+    *damaged.last_mut().unwrap() = 1;
+    assert!(decoder.decode(&damaged).is_err());
+    assert!(decoder.decode(hidden).unwrap().is_none());
+    for (command, expected) in [(0x8a, 0x5c6d_e039), (0x88, 0x5c14_48e5)] {
+        let shown = decoder.decode(&[command]).unwrap().unwrap();
+        assert_eq!(checksum(&shown.picture), expected);
+    }
+}
+
 proptest! {
     /// A damaged frame may still be decodable. If it fails, the complete input must work next.
     #[test]
