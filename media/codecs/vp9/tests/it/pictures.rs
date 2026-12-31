@@ -1,5 +1,8 @@
 //! Decoded pictures, including what the decoder retains and what errors leave unchanged.
 
+#[path = "../../examples/ivf/mod.rs"]
+mod ivf;
+
 use std::sync::Arc;
 
 use media_picture::{Frame, Picture, Sample};
@@ -99,19 +102,49 @@ fn a_damaged_refresh_never_replaces_a_picture_or_its_header() {
     assert_eq!(checksum(&retried.picture), 0x9d41_7e11);
 }
 
-#[test]
-fn unique_picture_storage_is_charged_once_and_before_replacement() {
-    // Find the exact cost of this keyframe, including the platform's scratch buffers.
+fn minimum_budget(frames: &[&[u8]]) -> u64 {
     let mut low = 0;
     let mut high = 1 << 18;
     while low + 1 < high {
         let mid = u64::midpoint(low, high);
-        if Decoder::new(mid).decode(KEY).is_ok() {
+        let mut decoder = Decoder::new(mid);
+        if frames.iter().all(|frame| decoder.decode(frame).is_ok()) {
             high = mid;
         } else {
             low = mid;
         }
     }
+    high
+}
+
+#[test]
+fn both_old_and_new_motion_count_toward_the_budget() {
+    // Each inter frame replaces slot 0. Slots 1 to 7 still share the keyframe.
+    let third = &[134, 0, 64, 146, 152, 0, 78, 224, 0, 3, 32, 0, 0, 65, 192, 0][..];
+    let saved = 64 * 64 * 3 / 2;
+    let one = minimum_budget(&[KEY]);
+    let two = minimum_budget(&[KEY, NEXT]);
+    let three = minimum_budget(&[KEY, NEXT, third]);
+    let field = two - one - saved;
+    assert!(field > 0);
+    assert_eq!(three, two + saved + field);
+
+    // Exhaust the limit when saving the last motion field.
+    let mut decoder = Decoder::new(three - 1);
+    decoder.decode(KEY).unwrap();
+    let next = decoder.decode(NEXT).unwrap().unwrap();
+    assert!(matches!(decoder.decode(third), Err(Error::Limit(n)) if n == three - 1));
+    let again = decoder.decode(&[0x88]).unwrap().unwrap();
+    let (Picture::Eight(a), Picture::Eight(b)) = (next.picture, again.picture) else {
+        panic!()
+    };
+    assert!(Arc::ptr_eq(&a, &b));
+}
+
+#[test]
+fn unique_picture_storage_is_charged_once_and_before_replacement() {
+    let high = minimum_budget(&[KEY]);
+    let low = high - 1;
     assert!(matches!(Decoder::new(low).decode(KEY), Err(Error::Limit(n)) if n == low));
     let saved = 64 * 64 * 3 / 2;
     let mut short = Decoder::new(low + saved);
@@ -180,7 +213,110 @@ fn a_failed_keyframe_does_not_reset_adapted_probabilities() {
     }
 }
 
+#[test]
+fn full_rotations_preserve_the_range_of_the_rounded_result() {
+    // A sum in the optional two-product shortcut would be 32800. No value
+    // written by the full rotation exceeds 16 signed bits.
+    let bytes = &[
+        0x82, 0x49, 0x83, 0x42, 0x20, 0x00, 0x70, 0x00, 0x72, 0x00, 0x00, 0x20, 0x00, 0x02, 0x00,
+        0x00, 0x11, 0xbf, 0xff, 0xff, 0xf9, 0xff, 0xf5, 0x03, 0xab, 0xbf, 0xff, 0xff, 0xfc, 0xff,
+        0xfa, 0x81, 0xc0, 0x00, 0x00,
+    ];
+    let picture = Decoder::new(1 << 20)
+        .decode(bytes)
+        .unwrap()
+        .unwrap()
+        .picture;
+    assert_eq!(checksum(&picture), 0x2074_99eb);
+}
+
+#[test]
+fn motion_and_segment_history_survive_failed_decodes_and_redisplay() {
+    // Two tile rows, 12-bit 4:2:2, three hidden references, compound prediction
+    // and adaptive probabilities. Checksums cover only the visible samples.
+    let expected = [
+        0xebcb_0868,
+        0xbbf5_0188,
+        0x0cac_590e,
+        0xbb9c_7a4c,
+        0x6600_f2e7,
+        0xd4b6_0301,
+        0xde9c_c531,
+        0x357b_4b70,
+        0x77cb_f35e,
+        0x8675_08f3,
+        0xe78e_8ac9,
+        0xe0ff_c3e3,
+        0x2f0b_3af1,
+        0xb728_6e23,
+        0x267d_7373,
+        0xd2ba_2ea0,
+        0x9d8d_67e3,
+        0x7e94_927b,
+        0x246d_c8d8,
+        0x96b1_cd3b,
+        0x0883_5c51,
+        0x4471_30f9,
+        0xb651_b4c9,
+        0x3592_f893,
+        0x0f1e_ef17,
+        0x0d19_c1db,
+        0xf8d3_046f,
+        0x1f31_29c8,
+        0x2bd3_3f73,
+        0xfb89_7528,
+        0x86a6_951e,
+        0x4147_074e,
+    ];
+    let mut decoder = Decoder::new(2 << 20);
+    let mut shown = 0_usize;
+    let mut hidden = Vec::new();
+    ivf::read(&include_bytes!("../clips/motion.ivf")[..], |packet| {
+        for frame in Frames::new(packet)? {
+            // Fail after decoding the last block of the last tile. Repeating the
+            // previous picture must not advance the motion or probability history.
+            let mut damaged = frame.to_vec();
+            damaged.push(1);
+            assert!(matches!(
+                decoder.decode(&damaged),
+                Err(Error::Value("padding"))
+            ));
+            if shown != 0 && shown.is_multiple_of(8) {
+                let again = decoder.decode(&[0x88])?.unwrap();
+                assert_eq!(checksum(&again.picture), expected[shown - 1]);
+            }
+            if let Some(display) = decoder.decode(frame)? {
+                assert_eq!(
+                    checksum(&display.picture),
+                    expected[shown],
+                    "picture {shown}"
+                );
+                shown += 1;
+            } else {
+                hidden.push(shown);
+            }
+        }
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(shown, expected.len());
+    assert_eq!(hidden, [1, 13, 25]);
+}
+
 proptest! {
+    #[test]
+    fn retry_after_damaged_inter_frame(position in any::<usize>(), bit in 0..8_u8) {
+        let mut decoder = Decoder::new(1 << 20);
+        let key = decoder.decode(KEY).unwrap().unwrap();
+        let mut damaged = NEXT.to_vec();
+        damaged[position % NEXT.len()] ^= 1 << bit;
+        if decoder.decode(&damaged).is_err() {
+            prop_assert_eq!(decoder.headers().slot(0), Some(key.image));
+            let next = decoder.decode(NEXT).unwrap().unwrap();
+            prop_assert_eq!(checksum(&next.picture), checksum(&key.picture));
+        }
+    }
+
     /// A damaged frame may still be decodable. If it fails, the complete input must work next.
     #[test]
     fn a_failed_read_accepts_a_retry(index in 0..8_usize, position in any::<usize>(), bit in 0..8_u8) {

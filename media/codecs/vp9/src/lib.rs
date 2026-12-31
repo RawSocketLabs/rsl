@@ -25,8 +25,8 @@
 //! For a new frame, [`Frame::coding`] also checks the compressed header. It reports how
 //! the frame chooses transform sizes and whether a block can use more than one reference.
 //!
-//! To reconstruct a picture, give the bytes to [`Decoder::decode`] instead. This decodes keyframes,
-//! intra-only frames and redisplays. Inter prediction is still unsupported.
+//! To reconstruct pictures, feed [`Decoder::decode`] the same sequence in coding order.
+//! The decoder keeps the pictures, motion and probability tables that later frames need.
 //!
 //! ```no_run
 //! use media_vp9::{Decoder, Frames};
@@ -66,9 +66,12 @@ mod filter;
 mod frames;
 mod header;
 mod image;
+mod inter;
 mod intra;
 mod inverse;
+mod motion;
 mod probabilities;
+mod references;
 mod tables;
 mod tiles;
 mod tools;

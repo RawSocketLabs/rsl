@@ -1,9 +1,9 @@
 //! Backward adaptation. Only the two adaptive branches of the token tree are counted,
 //! separately from the end-of-block decision (sections 8.4 and 9.3.4).
 
-use crate::Error;
 use crate::boolean::Boolean;
-use crate::probabilities::{Coefficients, Probabilities};
+use crate::probabilities::Probabilities;
+use crate::{Error, FrameKind};
 
 /// Counts on the two branches of a decision. The two chroma planes share a model,
 /// so at the largest 4:4:4 dimensions a count can exceed 32 bits.
@@ -13,8 +13,13 @@ pub(super) struct Counts([u64; 2]);
 impl Counts {
     pub(super) fn read(&mut self, b: &mut Boolean<'_>, p: u8) -> Result<bool, Error> {
         let bit = b.read(p)?;
-        self.0[usize::from(bit)] += 1;
+        self.record(bit);
         Ok(bit)
+    }
+
+    /// Count inferred decisions too, even if an edge shortened the tree.
+    pub(super) fn record(&mut self, bit: bool) {
+        self.0[usize::from(bit)] += 1;
     }
 
     /// The count saturates for the weight only. Use every observation for the estimate.
@@ -31,28 +36,112 @@ impl Counts {
 }
 
 /// Counts accumulated across all the tiles of one picture.
-#[derive(Default)]
-pub(super) struct Observed {
-    /// End of block, nonzero and magnitude greater than one.
-    pub(super) coefficient: Coefficients<Counts>,
+pub(super) type Observed = Probabilities<Counts>;
+
+/// Merge a table of any of the dimensions used by section 10.5.
+trait Merge {
+    /// The same table with one probability per node.
+    type Values;
+
+    fn merge(&self, values: &mut Self::Values, saturation: u64, weight: u64);
+}
+
+impl Merge for Counts {
+    type Values = u8;
+
+    fn merge(&self, value: &mut u8, saturation: u64, weight: u64) {
+        *value = self.merged(*value, saturation, weight);
+    }
+}
+
+impl<T: Merge, const N: usize> Merge for [T; N] {
+    type Values = [T::Values; N];
+
+    fn merge(&self, values: &mut Self::Values, saturation: u64, weight: u64) {
+        for (counts, out) in self.iter().zip(values) {
+            counts.merge(out, saturation, weight);
+        }
+    }
 }
 
 impl Observed {
     /// Start from the saved probabilities, before this frame's header updates.
     /// On an intra frame, the forward updates to transform and skip remain in force.
-    pub(super) fn adapt(&self, prior: &Probabilities, current: &mut Probabilities) {
-        let old = prior.coefficient.as_flattened().as_flattened();
-        let result = current.coefficient.as_flattened_mut().as_flattened_mut();
-        let counts = self.coefficient.as_flattened().as_flattened();
-        for ((from, to), observed) in old.iter().zip(result).zip(counts) {
-            let old = from.as_flattened().as_flattened();
-            let new = to.as_flattened_mut().as_flattened_mut();
-            let taken = observed.as_flattened().as_flattened();
-            for ((&p, out), &n) in old.iter().zip(new).zip(taken) {
-                *out = n.merged(p, 24, 112);
+    pub(super) fn adapt(
+        &self,
+        prior: &Probabilities,
+        current: &mut Probabilities,
+        kind: FrameKind,
+        after_key: bool,
+    ) {
+        if let FrameKind::Inter(inter) = kind {
+            current.clone_from(prior);
+            self.tx.merge(&mut current.tx, 20, 128);
+            self.skip.merge(&mut current.skip, 20, 128);
+            self.inter_mode.merge(&mut current.inter_mode, 20, 128);
+            self.filter.merge(&mut current.filter, 20, 128);
+            self.is_inter.merge(&mut current.is_inter, 20, 128);
+            self.compound.merge(&mut current.compound, 20, 128);
+            self.single_reference
+                .merge(&mut current.single_reference, 20, 128);
+            self.compound_reference
+                .merge(&mut current.compound_reference, 20, 128);
+            self.luma.merge(&mut current.luma, 20, 128);
+            self.chroma.merge(&mut current.chroma, 20, 128);
+            self.partition.merge(&mut current.partition, 20, 128);
+            self.joint.merge(&mut current.joint, 20, 128);
+            self.sign.merge(&mut current.sign, 20, 128);
+            self.class.merge(&mut current.class, 20, 128);
+            self.small.merge(&mut current.small, 20, 128);
+            self.bits.merge(&mut current.bits, 20, 128);
+            self.small_fraction
+                .merge(&mut current.small_fraction, 20, 128);
+            self.fraction.merge(&mut current.fraction, 20, 128);
+            if inter.is_precise {
+                self.small_precise
+                    .merge(&mut current.small_precise, 20, 128);
+                self.precise.merge(&mut current.precise, 20, 128);
             }
+        } else {
+            current.coefficient = prior.coefficient;
         }
+        let weight = if matches!(kind, FrameKind::Inter(_)) && after_key {
+            128
+        } else {
+            112
+        };
+        self.coefficient.merge(&mut current.coefficient, 24, weight);
     }
+}
+
+/// Read a tree with one node per probability. Nonpositive entries are negated leaves.
+pub(super) fn tree<const N: usize>(
+    b: &mut Boolean<'_>,
+    paths: &[[i8; 2]; N],
+    p: &[u8; N],
+    counts: &mut [Counts; N],
+) -> Result<u8, Error> {
+    let mut node = 0;
+    loop {
+        let bit = counts[node].read(b, p[node])?;
+        let next = paths[node][usize::from(bit)];
+        if next <= 0 {
+            return Ok(next.unsigned_abs());
+        }
+        node = usize::from(next.cast_unsigned());
+    }
+}
+
+/// Read a linear tree in which each one advances to the next node.
+pub(super) fn chain(b: &mut Boolean<'_>, row: &[u8], counts: &mut [Counts]) -> Result<u8, Error> {
+    let mut n = 0;
+    for (&p, count) in row.iter().zip(counts) {
+        if !count.read(b, p)? {
+            break;
+        }
+        n += 1;
+    }
+    Ok(n)
 }
 
 #[cfg(test)]
@@ -74,7 +163,7 @@ mod tests {
         next.tx[1][0][0] = 17;
         next.skip[0] = 3;
         next.coefficient[0][0][0][0][0][0] = 255;
-        Observed::default().adapt(&INITIAL, &mut next);
+        Observed::default().adapt(&INITIAL, &mut next, crate::FrameKind::Key, false);
         assert_eq!(next.coefficient, INITIAL.coefficient);
         assert_eq!(next.tx[1][0][0], 17);
         assert_eq!(next.skip[0], 3);

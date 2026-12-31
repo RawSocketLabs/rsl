@@ -13,72 +13,72 @@ pub(super) type Bands<T = u8> = [[[T; 3]; 6]; 6];
 /// Transform size, plane type and prediction type for the coefficient probabilities or counts.
 pub(super) type Coefficients<T> = [[[Bands<T>; 2]; 2]; 4];
 
-/// The contents of one of four frame contexts. Each byte gives the probability
-/// of taking the zero branch of a binary decision, in units of 1/256.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Probabilities {
+/// Tables shared by all tiles. A byte gives the probability of the zero branch in units
+/// of 1/256. The same shape holds the two branch counts used in backward adaptation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Probabilities<T = u8> {
     /// Transform size by largest allowed size and surrounding transforms.
-    pub(crate) tx: [[[u8; 3]; 2]; 4],
+    pub(crate) tx: [[[T; 3]; 2]; 4],
 
     /// Coefficient trees by size, plane type, prediction type, band and context.
-    pub(crate) coefficient: Coefficients<u8>,
+    pub(crate) coefficient: Coefficients<T>,
 
     /// Whether a block has no residuals.
-    pub(crate) skip: [u8; 3],
+    pub(crate) skip: [T; 3],
 
     /// Inter prediction mode given neighboring motion.
-    pub(crate) inter_mode: [[u8; 3]; 7],
+    pub(crate) inter_mode: [[T; 3]; 7],
 
     /// Interpolation filter given neighboring filters.
-    pub(crate) filter: [[u8; 2]; 4],
+    pub(crate) filter: [[T; 2]; 4],
 
     /// Inter prediction given neighboring prediction types.
-    pub(crate) is_inter: [u8; 4],
+    pub(crate) is_inter: [T; 4],
 
     /// Compound prediction given neighboring references.
-    pub(crate) compound: [u8; 5],
+    pub(crate) compound: [T; 5],
 
     /// Which one of three references to use.
-    pub(crate) single_reference: [[u8; 2]; 5],
+    pub(crate) single_reference: [[T; 2]; 5],
 
     /// Which of two references to pair with the fixed reference.
-    pub(crate) compound_reference: [u8; 5],
+    pub(crate) compound_reference: [T; 5],
 
     /// Luma mode of intra blocks in an inter frame, by size group.
-    pub(crate) luma: [[u8; 9]; 4],
+    pub(crate) luma: [[T; 9]; 4],
 
     /// Chroma mode given the luma mode.
-    pub(crate) chroma: [[u8; 9]; 10],
+    pub(crate) chroma: [[T; 9]; 10],
 
     /// Block subdivision given size and neighbors.
-    pub(crate) partition: [[u8; 3]; 16],
+    pub(crate) partition: [[T; 3]; 16],
 
     /// Which components of the motion vector are nonzero.
-    pub(crate) joint: [u8; 3],
+    pub(crate) joint: [T; 3],
 
     /// Sign of each component.
-    pub(crate) sign: [u8; 2],
+    pub(crate) sign: [T; 2],
 
     /// Magnitude class.
-    pub(crate) class: [[u8; 10]; 2],
+    pub(crate) class: [[T; 10]; 2],
 
     /// Offset bit within class zero.
-    pub(crate) small: [u8; 2],
+    pub(crate) small: [T; 2],
 
     /// Offset bits above class zero.
-    pub(crate) bits: [[u8; 10]; 2],
+    pub(crate) bits: [[T; 10]; 2],
 
     /// Fractional offset within class zero.
-    pub(crate) small_fraction: [[[u8; 3]; 2]; 2],
+    pub(crate) small_fraction: [[[T; 3]; 2]; 2],
 
     /// Fractional offset above class zero.
-    pub(crate) fraction: [[u8; 3]; 2],
+    pub(crate) fraction: [[T; 3]; 2],
 
     /// Eighth-sample bit within class zero.
-    pub(crate) small_precise: [u8; 2],
+    pub(crate) small_precise: [T; 2],
 
     /// Eighth-sample bit above class zero.
-    pub(crate) precise: [u8; 2],
+    pub(crate) precise: [T; 2],
 }
 
 impl Probabilities {

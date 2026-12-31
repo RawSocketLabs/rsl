@@ -84,7 +84,11 @@ impl<S: Sample> Pass<'_, S> {
                 let block = usize::from(cell.size[usize::from(horizontal)]).max(8 * across);
                 let boundary = (pos * across).is_multiple_of(block);
                 let crosses_right = horizontal && self.sx == 2 && col + 8 > width && edge & 1 != 0;
-                if !boundary && (crosses_right || !edge.is_multiple_of(1 << tx)) {
+                if !boundary
+                    && (crosses_right
+                        || !edge.is_multiple_of(1 << tx)
+                        || (cell.refs[0] != 0 && cell.skip))
+                {
                     continue;
                 }
                 let level = level(self.frame, cell);
@@ -134,7 +138,12 @@ fn level(frame: &Frame<'_>, cell: Cell) -> i32 {
         strength = (strength + i32::from(value)).clamp(0, 63);
     }
     if filter.uses_deltas {
-        strength += i32::from(filter.reference[0]) << (filter.level >> 5);
+        let reference = usize::from(cell.refs[0]);
+        strength += i32::from(filter.reference[reference]) << (filter.level >> 5);
+        if reference != 0 {
+            let mode = usize::from(cell.luma[3] != 12);
+            strength += i32::from(filter.mode[mode]) << (filter.level >> 5);
+        }
     }
     strength.clamp(0, 63)
 }
