@@ -81,6 +81,19 @@ When the bound describes both accepted and emitted values, either change can
 break compatibility with v1. Raising the minimum to 10 rejects an old writer's
 7. Lowering it to 0 permits a new writer to emit 0, which v1 rejects.
 
+**Exploration — runtime validation.** In a standalone Rust probe using
+`NonZeroU64::try_from`, a minimum of 1 checked before conversion changed the
+error for zero from a domain error to a bound error. A minimum of 10 rejected
+7 even though direct construction succeeded. A minimum of 0 still could not
+make the constructor accept zero. These were hand-written checks, not macro
+output or a performance measurement.
+
+**Recommendation.** For an existing `TryFrom`, preserve its error and test
+the conversion directly against declared boundaries. A codec round-trip alone
+could hide a constructor that incorrectly accepts zero. For simple newtypes
+without a constructor, consider explicitly generating `TryFrom` from the bound.
+Both paths would let direct callers and codecs use the same constructor.
+
 **Open.** A borrowed writer cannot move a non-`Copy` value out of a reference.
 Consider `From<&T>` for that case.
 
