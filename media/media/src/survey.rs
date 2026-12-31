@@ -6,7 +6,11 @@ use std::time::Duration;
 
 use media_matroska::{Block, Id, WriteError};
 
+use media_types::Packing;
+
 use crate::exact::Exact;
+use crate::hevc::Headers;
+use crate::input::Input;
 use crate::{Caveat, ErrorKind, Kind, Matroska, Track};
 
 /// Most blocks to look at, which then take a gigabyte.
@@ -37,6 +41,10 @@ pub(crate) struct Lane {
 
     /// A lace whose first frame is hidden starts displaying later.
     late: Vec<(usize, i64)>,
+
+    /// The first frame and duration per frame of each lace inspected
+    /// separately, in the same order as the blocks.
+    laces: Vec<(usize, u64)>,
 
     /// How much sound the decoder drops at the start. Each block is heard this much before its time.
     delay: i64,
@@ -117,6 +125,10 @@ pub(crate) struct Take {
     /// First visible timestamps of laces that start with hidden frames.
     late: Vec<(usize, i64)>,
 
+    /// The first frame and duration per frame of each lace inspected
+    /// separately, in the same order as the blocks.
+    laces: Vec<(usize, u64)>,
+
     /// Last visible HEVC picture in presentation order and how late it
     /// stays on. A skipped picture cannot replace it.
     pub(crate) last: Option<(usize, i64)>,
@@ -195,6 +207,7 @@ impl Survey {
             blocks: Vec::new(),
             hevc: stored.codec == "V_MPEGH/ISO/HEVC",
             late: Vec::new(),
+            laces: Vec::new(),
             delay: i64::try_from(stored.timing.delay).unwrap_or(i64::MAX),
             tick,
             is_scaled: false,
@@ -219,6 +232,72 @@ impl Survey {
     /// When this block of a track is on.
     pub(crate) fn shown(&self, track: u32, at: usize) -> Option<&Shown> {
         self.lanes.get(track as usize)?.blocks.get(at)
+    }
+
+    /// Inspect every packet, including hidden frames and parameter sets
+    /// after the first visible frame. A timed lace can be cut inside.
+    pub(crate) fn add_hevc(
+        &mut self,
+        block: &mut Block,
+        headers: &mut Headers,
+        input: &mut Input<'_>,
+        packing: &Packing,
+    ) -> Result<(), ErrorKind> {
+        let step = self.step(block);
+        let mut first = None;
+        let mut key = block.key;
+        for (i, packet) in block.packets().enumerate() {
+            let range = packet.payload.ranges().next().unwrap_or_default();
+            let facts = headers.inspect(input, range, packing)?;
+            if let Some(step) = step {
+                let access = i == 0 || matches!(facts.slice, Some(16..=21));
+                let key = block.key && access && !facts.needs_earlier;
+                let pts = packet.pts.ok_or(ErrorKind::TimeRange)?;
+                let end = pts.checked_add_unsigned(step).ok_or(ErrorKind::TimeRange)?;
+                let shown = Shown::new(pts..end, key, !facts.suppressed);
+                self.frame(block.track, i == 0, step, shown)?;
+                continue;
+            }
+            if i == 0 && facts.needs_earlier {
+                key = false;
+            }
+            if !block.invisible && !facts.suppressed {
+                first = first.or(packet.pts).or(block.pts);
+            }
+        }
+        if step.is_none() {
+            block.key = key;
+            self.add(block, first)?;
+        }
+        Ok(())
+    }
+
+    /// A laced `SimpleBlock` can be stored frame by frame when each
+    /// timestamp is representable and there are no other block flags to keep.
+    fn step(&self, block: &Block) -> Option<u64> {
+        if block.element.id != Id::SIMPLE_BLOCK || block.invisible || block.discardable {
+            return None;
+        }
+        let second = block.packets().nth(1)?.pts?;
+        let step = second.checked_sub(block.pts?)?;
+        (step > 0 && step % self.tick == 0).then_some(step.unsigned_abs())
+    }
+
+    /// Count each frame of this lace separately on both passes.
+    fn frame(&mut self, track: u32, first: bool, step: u64, shown: Shown) -> Result<(), ErrorKind> {
+        let lane = self
+            .lanes
+            .get_mut(track as usize)
+            .ok_or(ErrorKind::Changed)?;
+        if self.count == MOST {
+            return Err(ErrorKind::refused(None, WriteError::TooMany(Id::BLOCK)));
+        }
+        self.count += 1;
+        if first {
+            lane.laces.push((lane.blocks.len(), step));
+        }
+        lane.blocks.push(shown);
+        Ok(())
     }
 
     /// Records one entry per block, even if it has no displayable frame.
@@ -271,6 +350,7 @@ impl Survey {
         for (take, lane) in cut.takes.iter_mut().zip(self.lanes) {
             if let Some(take) = take {
                 take.late = lane.late;
+                take.laces = lane.laces;
             }
         }
         Ok(cut)
@@ -389,6 +469,7 @@ impl Lane {
             kind,
             hevc: blocks.iter().any(|shown| shown.suppressed),
             late: Vec::new(),
+            laces: Vec::new(),
             blocks,
             delay,
             tick,
@@ -504,6 +585,7 @@ impl Lane {
             through: None,
             hidden: Vec::new(),
             late: Vec::new(),
+            laces: Vec::new(),
             last: None,
             from,
             to: None,
@@ -683,6 +765,20 @@ impl Cut {
 }
 
 impl Take {
+    /// How far apart to put the packets if the block at this place was surveyed as separate frames.
+    pub(crate) fn lace(&self, at: usize) -> Option<u64> {
+        let i = self
+            .laces
+            .binary_search_by_key(&at, |&(start, _)| start)
+            .ok()?;
+        Some(self.laces[i].1)
+    }
+
+    /// A new start inside a lace was checked as an independent access point.
+    pub(crate) const fn starts_at(&self, at: usize) -> bool {
+        self.first == at
+    }
+
     /// Whether the cut keeps a block only for decoding.
     pub(crate) fn hidden(&self, at: usize) -> bool {
         self.hidden.binary_search(&at).is_ok()

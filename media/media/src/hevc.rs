@@ -1,11 +1,12 @@
 //! What a copy or a seek needs from length-prefixed HEVC access units.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::io;
 use std::ops::Range;
 
 use media_h265::{Kind, Sets, Setup, Unit};
-use media_matroska::{Block, Track};
+use media_matroska::Track;
 use media_types::Packing;
 
 use crate::input::Input;
@@ -37,6 +38,9 @@ pub(crate) struct Facts {
 
     /// A skipped leading picture or one with `pic_output_flag` equal to zero.
     pub(crate) suppressed: bool,
+
+    /// NAL unit type of the first slice. Only an IRAP can restart a lace.
+    pub(crate) slice: Option<u8>,
 }
 
 /// One per HEVC track. Header inspection never needs the slice payload.
@@ -50,7 +54,10 @@ pub(crate) struct Headers {
     /// Only picture parameter sets are needed to read `pic_output_flag`.
     pictures: Sets,
 
-    /// IDs set in packets. Bits 0..16, 16..32 and 32..96 are VPS, SPS and PPS.
+    /// The last unit of each kind and ID supplied by the track.
+    defaults: BTreeMap<u32, Box<[u8]>>,
+
+    /// IDs overriding those defaults. Bits 0..16, 16..32 and 32..96 are VPS, SPS and PPS.
     in_band: u128,
 
     /// Remaining work on data stored once but repeated in many packets.
@@ -77,11 +84,15 @@ impl Headers {
         };
         let width = usize::from(setup.get(21)? & 3) + 1;
         let mut pictures = Sets::new();
+        let mut defaults = BTreeMap::new();
         if let Ok(config) = Setup::new(setup) {
             for array in &config.arrays {
-                if array.kind == Kind::PictureSet {
-                    for unit in array.units().flatten() {
+                for unit in array.units().flatten().filter(|unit| unit.layer == 0) {
+                    if unit.kind == Kind::PictureSet {
                         let _ = pictures.add(&unit);
+                    }
+                    if let Some(id) = Self::id(&unit) {
+                        defaults.insert(id, Box::from(unit.bytes));
                     }
                 }
             }
@@ -90,6 +101,7 @@ impl Headers {
             width,
             access: Access::Start,
             pictures,
+            defaults,
             in_band: 0,
             repeated: 32 << 20,
         })
@@ -117,30 +129,6 @@ impl Headers {
         Ok(())
     }
 
-    /// The first displayable frame of a block. Walk all its laces, so a
-    /// later EOS or access point is in effect for the next block too.
-    pub(crate) fn shown(
-        &mut self,
-        input: &mut Input<'_>,
-        block: &mut Block,
-        packing: &Packing,
-    ) -> io::Result<Option<i64>> {
-        let mut first = None;
-        let mut key = block.key;
-        for (i, packet) in block.packets().enumerate() {
-            let range = packet.payload.ranges().next().unwrap_or_default();
-            let facts = self.inspect(input, range, packing)?;
-            if i == 0 && facts.needs_earlier {
-                key = false;
-            }
-            if !facts.suppressed {
-                first = first.or(packet.pts).or(block.pts);
-            }
-        }
-        block.key = key;
-        Ok(first)
-    }
-
     /// The range is known to fit the restored packet. Only one unit can
     /// cross the boundary between stripped bytes and bytes in the file.
     fn bytes<'a>(
@@ -159,24 +147,35 @@ impl Headers {
         Ok(Cow::Owned([prefix, rest].concat()))
     }
 
-    /// Remember an in-band set and return its bit. An unreadable ID
-    /// cannot supersede a known one, or be relied on at any later cut.
-    fn parameter(&mut self, unit: &Unit<'_>) -> u128 {
+    /// A distinct bit for each possible kind and ID, including PPS 63.
+    fn id(unit: &Unit<'_>) -> Option<u32> {
         let start = match unit.kind {
             Kind::VideoSet => 0,
             Kind::SequenceSet => 16,
-            Kind::PictureSet => {
-                let _ = self.pictures.add(unit);
-                32
-            }
-            _ => return 0,
+            Kind::PictureSet => 32,
+            _ => return None,
         };
-        let Some(id) = unit.parameter_set_id() else {
+        Some(start + u32::from(unit.parameter_set_id()?))
+    }
+
+    /// Repeating or restoring the track's own bytes needs no earlier
+    /// packet. An unreadable ID cannot supersede a known one.
+    fn parameter(&mut self, unit: &Unit<'_>, length: u64) -> u128 {
+        if unit.kind == Kind::PictureSet {
+            let _ = self.pictures.add(unit);
+        }
+        let Some(id) = Self::id(unit) else {
             self.in_band |= 1 << 96;
             return 0;
         };
-        let bit = 1_u128 << (start + u32::from(id));
-        self.in_band |= bit;
+        let bit = 1_u128 << id;
+        if length == unit.bytes.len() as u64
+            && self.defaults.get(&id).map(AsRef::as_ref) == Some(unit.bytes)
+        {
+            self.in_band &= !bit;
+        } else {
+            self.in_band |= bit;
+        }
         bit
     }
 
@@ -232,6 +231,7 @@ impl Headers {
                 match unit.kind {
                     Kind::EndOfSequence | Kind::EndOfStream => self.access = Access::Start,
                     Kind::Slice(n) if !picture && len >= 3 && header[2] >= 128 => {
+                        found.slice = Some(n);
                         found.needs_earlier = needed != 0;
                         found.suppressed = self.access.picture(n)
                             || self.pictures.first_slice_output(&unit) == Ok(Some(false));
@@ -239,8 +239,11 @@ impl Headers {
                     }
                     Kind::VideoSet | Kind::SequenceSet | Kind::PictureSet => {
                         // 102 unescaped bytes plus worst-case emulation prevention
-                        // cover every set ID. Parse a PPS up to the decoder limit.
-                        let limit = if unit.kind == Kind::PictureSet && len <= 32 << 20 {
+                        // cover every set ID. Compare up to the largest hvcC
+                        // entry and parse a PPS up to the decoder limit.
+                        let limit = if (unit.kind == Kind::PictureSet && len <= 32 << 20)
+                            || (!self.defaults.is_empty() && u16::try_from(len).is_ok())
+                        {
                             len
                         } else {
                             len.min(160)
@@ -248,7 +251,7 @@ impl Headers {
                         let take = self.width + usize::try_from(limit).expect("at most 32 MiB");
                         let data = Self::bytes(input, prefix, at, take)?;
                         if let Ok(set) = Unit::new(&data[self.width..]) {
-                            needed &= !self.parameter(&set);
+                            needed &= !self.parameter(&set, len);
                         }
                     }
                     _ => {}

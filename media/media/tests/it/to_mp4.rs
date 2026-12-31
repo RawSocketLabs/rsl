@@ -943,6 +943,104 @@ fn flagged(visible: bool) -> Vec<u8> {
     sized(4, &[0x26, 1, flag, 0x84, 0xf0])
 }
 
+fn flagged_blocks(blocks: &[Vec<u8>]) -> Clip {
+    let mut cluster = element(&[0xe7], &[0]);
+    for block in blocks {
+        cluster.extend(element(&[0xa3], block));
+    }
+    let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &cluster);
+    matroska_with("matroska", &[flagged_track()], &cluster)
+}
+
+#[test]
+fn a_cut_part_way_through_a_lace_uses_the_picture_on_screen() {
+    let first = flagged(true);
+    let mut second = first.clone();
+    *second.last_mut().unwrap() = 0xf1;
+    let mut block = vec![0x81, 0, 0, 0x84, 1];
+    block.extend(&first);
+    block.extend(&second);
+    let mut next = vec![0x81, 0, 200, 0x80];
+    next.extend(&first);
+    let clip = flagged_blocks(&[block, next]);
+    for (start, end, count) in [(100, 200, 1), (150, 180, 1), (100, 250, 2)] {
+        let made = Made::try_to("new.mkv", &clip, |source| {
+            source.range(millis(start)..millis(end))
+        })
+        .unwrap();
+        let frames = crate::remux::frames(&made.bytes);
+        assert_eq!(frames.len(), count);
+        assert_eq!(frames[0].1, Some(0));
+        assert!(frames[0].3);
+        assert_eq!(frames[0].4, second);
+        if start == 150 {
+            assert_eq!(frames[0].2, Some(30_000_000));
+        }
+    }
+}
+
+#[test]
+fn a_container_invisible_picture_does_not_replace_the_one_on_screen() {
+    let blocks = [0, 100, 200].map(|at| {
+        let mut block = vec![0x81, 0, at, if at == 100 { 0x88 } else { 0x80 }];
+        let mut frame = flagged(true);
+        *frame.last_mut().unwrap() = at;
+        block.extend(frame);
+        block
+    });
+    let clip = flagged_blocks(&blocks);
+    let cut = Made::try_to("new.mkv", &clip, |source| {
+        source.range(millis(100)..millis(200))
+    })
+    .unwrap();
+    let frames = crate::remux::frames(&cut.bytes);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].4.last(), Some(&0));
+}
+
+#[test]
+fn whole_fragments_need_an_independent_configuration_at_each_start() {
+    let original = [0x44, 1, 0xd1, 0x71, 0xa1, 0x12];
+    let changed = [0x44, 1, 0xc1, 0x71, 0xa1, 0x12];
+    let mut setup = hevc(4, &[(0xa1, true)]);
+    setup[22] = 2;
+    setup.extend([0x22, 0, 1, 0, 6]);
+    setup.extend(original);
+    let duration = element(&[0x23, 0xe3, 0x83], &100_000_000_u32.to_be_bytes());
+    let track = video_as(HEVC, &setup, &[], &[duration]);
+    let frame = |time, set: Option<&[u8]>| {
+        let mut body = set.map_or_else(Vec::new, |pps| sized(4, pps));
+        body.extend(flagged(true));
+        Put {
+            body,
+            ..Put::new(1, time, 0)
+        }
+    };
+    for (set, expected) in [(&original, 4), (&changed, 3)] {
+        let clip = film(
+            std::slice::from_ref(&track),
+            &[
+                frame(0, Some(set)),
+                frame(100, None),
+                frame(200, Some(&original)),
+                frame(300, None),
+            ],
+        );
+        let made = Made::try_plan("new.mp4", &clip, |source, to| {
+            all(source)
+                .plan_as(media::Container::Mp4 {
+                    fragments: Some(millis(100)),
+                })?
+                .named(to)
+        })
+        .unwrap();
+        assert_eq!(
+            made.bytes.windows(4).filter(|w| *w == b"moof").count(),
+            expected
+        );
+    }
+}
+
 #[test]
 fn a_hidden_frame_at_the_start_of_a_lace_does_not_move_the_cut() {
     let mut block = vec![0x81, 0, 0, 0x84, 1];

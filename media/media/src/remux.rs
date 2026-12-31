@@ -168,14 +168,12 @@ impl<'a> Remux<'a> {
                             block.key = stored.tracks[i].timing.packing == Packing::Whole
                                 && Self::starts_both(&block, &mut scan.source)?;
                         }
-                        let shown =
-                            if let Some(headers) = hevc.get_mut(i).ok_or(ErrorKind::Changed)? {
-                                let packing = &stored.tracks[i].timing.packing;
-                                headers.shown(&mut scan.source, &mut block, packing)?
-                            } else {
-                                block.pts
-                            };
-                        survey.add(&block, shown)?;
+                        if let Some(headers) = hevc.get_mut(i).ok_or(ErrorKind::Changed)? {
+                            let packing = &stored.tracks[i].timing.packing;
+                            survey.add_hevc(&mut block, headers, &mut scan.source, packing)?;
+                        } else {
+                            survey.add(&block, block.pts)?;
+                        }
                     }
                 }
                 Some(survey.cut(range, &tracks)?)
@@ -326,9 +324,12 @@ impl<'a> Remux<'a> {
         self.blocks += 1;
         if let Some(cut) = &self.cut {
             let at = self.seen[track];
+            let take = cut.takes[track].as_ref();
+            if let Some(step) = take.and_then(|take| take.lace(at)) {
+                return self.lace(&block, place, step);
+            }
             self.seen[track] += 1;
             let shown = Shown::of(&block);
-            let take = cut.takes[track].as_ref();
             let times = take
                 .zip(shown)
                 .and_then(|(take, shown)| take.block_times(at, shown));
@@ -362,6 +363,42 @@ impl<'a> Remux<'a> {
             self.ends = self.ends.max(end.max(0).unsigned_abs());
         }
         self.index.add(place, pts, &block).map_err(refused)
+    }
+
+    /// Clip each frame against its original time. A cut can begin and
+    /// end inside the same lace, or start with a frame other than the first.
+    fn lace(&mut self, block: &Block, place: u32, step: u64) -> Result<(), ErrorKind> {
+        let track = block.track as usize;
+        let cut = self.cut.as_ref().ok_or(ErrorKind::Changed)?;
+        let take = cut.takes[track].as_ref().ok_or(ErrorKind::Changed)?;
+        for (i, mut packet) in block.packets().enumerate() {
+            let at = self.seen[track];
+            self.seen[track] += 1;
+            let start = packet.pts.ok_or(ErrorKind::TimeRange)?;
+            let end = start
+                .checked_add_unsigned(step)
+                .ok_or(ErrorKind::TimeRange)?;
+            let Some(times) = take.times(at, &Shown::new(start..end, packet.key, true)) else {
+                continue;
+            };
+            let pts = times
+                .start
+                .checked_sub(cut.from)
+                .ok_or(ErrorKind::TimeRange)?;
+            let lasts = times.end.abs_diff(times.start);
+            packet.track = place;
+            packet.pts = Some(pts);
+            packet.duration = (lasts != step).then_some(lasts);
+            packet.key &= i == 0 || take.starts_at(at);
+            self.index
+                .add_packet(&packet)
+                .map_err(|why| ErrorKind::refused(Some(block.track), why))?;
+            if !take.hidden(at) {
+                let end = pts.saturating_add_unsigned(lasts);
+                self.ends = self.ends.max(end.max(0).unsigned_abs());
+            }
+        }
+        Ok(())
     }
 
     /// A `SimpleBlock` has no place for an explicit final duration.

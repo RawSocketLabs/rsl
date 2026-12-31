@@ -135,7 +135,7 @@ impl<'a> FromMatroska<'a> {
 
         // A seek can replay earlier sets. A copied file must include
         // the packets that carried them, even before the visible edit.
-        if range.is_some() {
+        if range.is_some() || fragments.is_some() {
             for strip in &mut found.strips {
                 for frame in &mut strip.frames {
                     frame.key &= !frame.hevc.needs_earlier;
@@ -462,6 +462,7 @@ impl<'a> Strip<'a> {
         if let Some(hevc) = &mut self.hevc {
             let facts = hevc.inspect(source, frame.at..end, packing)?;
             frame.hevc = facts;
+            frame.hevc.suppressed |= frame.invisible;
             self.seen.has_sets |= facts.sets;
         }
         if *packing != Packing::Whole || end > source.len {
