@@ -145,3 +145,44 @@ fn a_setup_has_the_parameter_sets_of_a_track() {
         assert_eq!(Setup::new(&other), Err(error), "{at} {byte:#x}");
     }
 }
+
+#[test]
+fn buffering_period_names_a_sequence_before_other_messages() {
+    let read = |bytes: &[u8]| Unit::new(bytes).unwrap().buffering_period();
+    assert_eq!(read(&[9, 0xf0]), Ok(None));
+    assert_eq!(read(&[6, 5, 2, 0, 1, 0x80]), Ok(None));
+    assert_eq!(read(&[6, 0, 1, 0xc0, 0x80]), Ok(Some(0)));
+    assert_eq!(read(&[6, 0, 2, 4, 0x10, 0x80]), Ok(Some(31)));
+    assert_eq!(
+        read(&[6, 0, 8, 8, 1, 60, 104, 0, 35, 40, 64, 0x80]),
+        Ok(Some(15))
+    );
+
+    // Type 510, 256 unescaped bytes. A three after two zeros is not
+    // included in the length. Another message follows it.
+    let mut unit = vec![6, 0, 1, 0x50, 255, 255, 0, 255, 1, 0, 0, 3, 1];
+    unit.extend_from_slice(&[0x88; 253]);
+    unit.extend_from_slice(&[3, 1, 255, 0x80]);
+    assert_eq!(read(&unit), Ok(Some(1)));
+}
+
+#[test]
+fn check_every_message_even_after_the_identifier() {
+    for bytes in [
+        &[6, 0x80][..],
+        &[6, 0, 0, 0x80],
+        &[6, 0, 1, 0x80],
+        &[6, 0, 1, 0xc0],
+        &[6, 0, 2, 4, 0x30, 0x80], // 32
+        &[6, 0, 1, 0xc0, 255, 0x80],
+        &[6, 0, 1, 0xc0, 5, 255, 0x80],
+        &[6, 0, 1, 0xc0, 5, 255, 1, 0x80],
+        &[6, 0, 1, 0xc0, 0, 1, 0xc0, 0x80],
+        &[6, 5, 1, 1, 0, 1, 0xc0, 0x80],
+    ] {
+        assert!(
+            Unit::new(bytes).unwrap().buffering_period().is_err(),
+            "{bytes:?}"
+        );
+    }
+}

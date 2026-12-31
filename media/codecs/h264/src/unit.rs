@@ -6,6 +6,7 @@ use core::iter::FusedIterator;
 use core::ops::BitAnd;
 
 use crate::Error;
+use crate::bits::Bits;
 
 /// A part of a stream that can be read by itself (a NAL unit, section 7.3.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +93,67 @@ impl Unit<'_> {
             importance: first >> 5,
             bytes,
         })
+    }
+
+    /// The sequence parameter set named by a buffering period SEI message
+    /// (`seq_parameter_set_id`). Returns `None` for other units and for SEI
+    /// without a buffering period. The value must agree with the primary
+    /// picture, even when the message refers to an already active sequence.
+    ///
+    /// Checks the framing of every message in this unit, skipping their
+    /// contents except for the identifier. No HRD delay values are decoded.
+    /// The caller checks that this is the first SEI unit of the access unit
+    /// if the result is `Some`.
+    ///
+    /// # Errors
+    /// If the message framing or identifier is invalid or a buffering
+    /// period follows another message in this unit.
+    //~ models itu-t-h264#7.3.2.3
+    //~ models itu-t-h264#7.4.1.2
+    pub fn buffering_period(&self) -> Result<Option<u8>, Error> {
+        if self.kind != Kind::Information {
+            return Ok(None);
+        }
+        let payload = self.payload();
+        let mut rest = payload
+            .strip_suffix(&[0x80])
+            .ok_or(Error::Value("rbsp_trailing_bits"))?;
+        let mut sequence = None;
+        let mut first = true;
+        loop {
+            let kind = Self::sei_number(&mut rest)?;
+            let size = Self::sei_number(&mut rest)?;
+            let (message, next) = rest.split_at_checked(size).ok_or(Error::Short)?;
+            if kind == 0 {
+                if !first {
+                    return Err(Error::Value("buffering_period"));
+                }
+
+                // D.1.2 and D.2.2. The unsigned Exp-Golomb identifier
+                // precedes the pairs of initial delay and offset values.
+                sequence = Some(Bits::new(message)?.small(31, "seq_parameter_set_id")?);
+            }
+            if next.is_empty() {
+                return Ok(sequence);
+            }
+            first = false;
+            rest = next;
+        }
+    }
+
+    /// Both SEI type and size accumulate bytes until one is less than 255.
+    fn sei_number(input: &mut &[u8]) -> Result<usize, Error> {
+        let mut sum = 0_usize;
+        loop {
+            let (&byte, rest) = input.split_first().ok_or(Error::Short)?;
+            *input = rest;
+            sum = sum
+                .checked_add(usize::from(byte))
+                .ok_or(Error::Value("sei_message"))?;
+            if byte != 255 {
+                return Ok(sum);
+            }
+        }
     }
 
     /// What comes after the first byte, without the bytes that only keep it from looking like a start code
