@@ -98,6 +98,11 @@ impl Sections {
         }
     }
 
+    /// Whether the next payload can finish a section already in progress.
+    pub(crate) fn in_progress(&self) -> bool {
+        !self.partial.is_empty()
+    }
+
     fn reset(&mut self) {
         self.partial.clear();
         self.at_boundary = false;

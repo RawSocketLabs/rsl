@@ -269,3 +269,76 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_counter_jump_can_separate_two_complete_sections_of_one_version() {
+    let mut programs = Programs::default();
+    let first = directory(1, 7, 0, 1, &[(1, PID)]);
+    let next = directory(1, 7, 1, 1, &[(2, PID)]);
+    assert_eq!(feed(&mut programs, 0, &first), []);
+    let packet = packet(0, 9, true, &[&[0][..], &next].concat());
+    assert_eq!(
+        programs.push(
+            &Packet::read(&packet).unwrap(),
+            Sequence::Discontinuity { counter_jump: true }
+        ),
+        [Ok(Change::Association)]
+    );
+    assert_eq!(programs.entries().count(), 2);
+    assert_eq!(programs.finish(), []);
+}
+
+#[test]
+fn adding_a_program_on_a_shared_pid_preserves_a_partial_map_for_the_old_program() {
+    for split in 1..PMT.len() {
+        let mut programs = Programs::default();
+        assert_eq!(feed(&mut programs, 0, PAT).len(), 1);
+        assert_eq!(feed(&mut programs, PID, &PMT[..split]), []);
+        let shared = directory(1, 1, 0, 0, &[(1, PID), (2, PID)]);
+        assert_eq!(feed(&mut programs, 0, &shared).len(), 1);
+        let end = packet(PID, 1, false, &PMT[split..]);
+        assert_eq!(
+            programs.push(&Packet::read(&end).unwrap(), Sequence::Next),
+            [Ok(Change::Map(Program {
+                number: 1,
+                pid: PID
+            }))]
+        );
+        assert_eq!(programs.map(1).unwrap().bytes(), PMT);
+        assert_eq!(programs.finish(), []);
+    }
+}
+
+#[test]
+fn a_reassigned_program_cannot_inherit_partial_bytes_even_before_the_number_is_known() {
+    let mut programs = Programs::default();
+    let both = [(1, PID), (2, PID)];
+    assert_eq!(
+        feed(&mut programs, 0, &directory(1, 1, 0, 0, &both)).len(),
+        1
+    );
+    assert_eq!(feed(&mut programs, PID, &PMT[..2]), []);
+    assert_eq!(
+        feed(&mut programs, 0, &directory(1, 2, 0, 0, &[(2, PID)])).len(),
+        1
+    );
+    assert_eq!(
+        feed(&mut programs, 0, &directory(1, 3, 0, 0, &both)).len(),
+        1
+    );
+    let body = [&[30][..], &PMT[2..], &map(2, 0, false)].concat();
+    let end = packet(PID, 1, true, &body);
+    assert_eq!(
+        programs.push(&Packet::read(&end).unwrap(), Sequence::Next),
+        [
+            Err(SectionError::Unannounced(1)),
+            Ok(Change::Map(Program {
+                number: 2,
+                pid: PID
+            }))
+        ]
+    );
+    assert_eq!(programs.map(1), None);
+    assert!(programs.map(2).is_some());
+    assert_eq!(feed(&mut programs, PID, PMT).len(), 1);
+}

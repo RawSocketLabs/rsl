@@ -21,7 +21,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut bytes = [0; Packet::SIZE];
     let mut offset = 0_u64;
     while !file.fill_buf()?.is_empty() {
-        file.read_exact(&mut bytes)?;
+        if let Err(error) = file.read_exact(&mut bytes) {
+            if error.kind() != io::ErrorKind::UnexpectedEof {
+                return Err(error.into());
+            }
+            writeln!(diagnostics, "at byte {offset}: incomplete transport packet")?;
+            break;
+        }
         let packet = Packet::read(&bytes).map_err(|error| format!("at byte {offset}: {error}"))?;
         let sequence = history.check(&packet);
         if matches!(sequence, Sequence::Damaged | Sequence::Gap { .. }) {

@@ -75,6 +75,50 @@ struct Receiver {
 
     /// Storage for partial payloads is allocated only on first use.
     sections: Sections,
+
+    /// Only needed for a partial section spanning a PAT change. The split
+    /// can even precede both bytes of the program number.
+    continuous: Option<alloc::boxed::Box<[u16]>>,
+}
+
+impl Receiver {
+    /// Carry the unfinished section while restricting it to programs
+    /// continuously assigned to this PID. Later sections have no restriction.
+    fn resume(&mut self, previous: Self) {
+        if previous.sections.in_progress() {
+            let old = previous.continuous.as_deref().unwrap_or(&previous.members);
+            let retained: Vec<_> = self
+                .members
+                .iter()
+                .copied()
+                .filter(|number| old.binary_search(number).is_ok())
+                .collect();
+            if retained.is_empty() {
+                return;
+            }
+            if retained.len() != self.members.len() {
+                self.continuous = Some(retained.into_boxed_slice());
+            }
+        }
+        self.sections = previous.sections;
+    }
+
+    fn push(
+        &mut self,
+        packet: &Packet<'_>,
+        sequence: Sequence,
+    ) -> Vec<Result<Section, SectionError>> {
+        let mut results = self.sections.push(packet, sequence);
+        if let Some(first) = results.first_mut()
+            && let Some(numbers) = self.continuous.take()
+            && let Ok(Section::Map(map)) = first
+            && map.current()
+            && numbers.binary_search(&map.program_number()).is_err()
+        {
+            *first = Err(SectionError::Unannounced(map.program_number()));
+        }
+        results
+    }
 }
 
 impl Programs {
@@ -91,18 +135,11 @@ impl Programs {
     ) -> Vec<Result<Change, SectionError>> {
         let pid = packet.pid();
         let input = if pid == Packet::PAT {
-            if matches!(
-                sequence,
-                Sequence::First
-                    | Sequence::Damaged
-                    | Sequence::Gap { .. }
-                    | Sequence::Discontinuity { counter_jump: true }
-            ) {
-                self.pending = None;
-            }
+            // A jump can interrupt partial bytes, but complete CRC-checked
+            // sections already received for this version remain usable.
             self.pat.push(packet, sequence)
         } else if let Some(receiver) = self.receivers.get_mut(&pid) {
-            receiver.sections.push(packet, sequence)
+            receiver.push(packet, sequence)
         } else {
             return Vec::new();
         };
@@ -168,6 +205,7 @@ impl Programs {
             errors.push((Packet::PAT, SectionError::Incomplete));
         }
         for (&pid, receiver) in &mut self.receivers {
+            receiver.continuous = None;
             if let Err(error) = receiver.sections.finish() {
                 errors.push((pid, error));
             }
@@ -233,6 +271,7 @@ impl Programs {
                 Entry::Vacant(slot) => slot.insert(Receiver {
                     members: Vec::new(),
                     sections: Sections::new(pid)?,
+                    continuous: None,
                 }),
                 Entry::Occupied(slot) => slot.into_mut(),
             };
@@ -247,10 +286,8 @@ impl Programs {
             self.maps
                 .retain(|number, _| assignments.get(number) == self.assignments.get(number));
             for (pid, receiver) in &mut receivers {
-                if let Some(previous) = self.receivers.remove(pid)
-                    && receiver.members == previous.members
-                {
-                    receiver.sections = previous.sections;
+                if let Some(previous) = self.receivers.remove(pid) {
+                    receiver.resume(previous);
                 }
             }
         } else {
