@@ -528,6 +528,10 @@ impl fmt::Display for Caveat {
                 f,
                 "too loud: {count} samples in track {track} are louder than the new file has numbers for, and are as loud as can be"
             ),
+            Self::Resampled { track, from, to } => write!(
+                f,
+                "resampled track {track} from {from} Hz to {to} Hz, limiting any peaks above full scale"
+            ),
             Self::SpeakersAssumed { track } => write!(
                 f,
                 "speakers assumed: track {track} does not say which its channels are for, and the new file plays them on the usual ones"

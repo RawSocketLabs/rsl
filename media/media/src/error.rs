@@ -403,8 +403,8 @@ pub enum Refusal {
     #[error("Opus output needs mono or left and right stereo")]
     OpusChannels,
 
-    /// The input would need resampling.
-    #[error("Opus output needs 48000 Hz input, found {0} Hz")]
+    /// The input rate is outside the supported resampling range.
+    #[error("Opus output needs input from 8000 to 384000 Hz, found {0} Hz")]
     OpusRate(u32),
 
     /// A FLAC file can't.

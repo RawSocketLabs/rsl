@@ -345,8 +345,20 @@ pub enum Caveat {
         count: u64,
     },
 
-    /// A track does not say which speakers its channels are for. A FLAC file that does not say so either has them
-    /// for the usual ones, so that is how the new one is played.
+    /// The sound was resampled. Filter peaks outside the encoder's input range are limited.
+    /// This describes the operation. It does not report measured clipping.
+    Resampled {
+        /// The selected source track.
+        track: u32,
+
+        /// Input samples per second.
+        from: u32,
+
+        /// Output samples per second.
+        to: u32,
+    },
+
+    /// A track does not say which speakers its channels are for. The new file uses the usual ones.
     SpeakersAssumed {
         /// The track.
         track: u32,

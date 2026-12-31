@@ -311,10 +311,11 @@ impl Conversion<Container> {
         // If the source was changed meanwhile, that explains whatever went wrong.
         from.check(playback.frames.reading())?;
         let found = found?;
-        let caveats = playback.caveats(source, stored, &found);
+        let mut caveats = playback.caveats(source, stored, &found);
         let timeline = &playback.timeline;
         let samples = timeline.format().ok_or(ErrorKind::NoFrames)?;
         let form = Form::new(to, Self::samples(stored, samples), timeline.taken())?;
+        caveats.extend(form.resampled(0));
         Ok(Self {
             to,
             from: from.clone(),
@@ -466,6 +467,7 @@ impl Conversion<Container> {
         }));
         let is_assumed = form.assumes_speakers();
         caveats.extend(is_assumed.then_some(Caveat::SpeakersAssumed { track: 0 }));
+        caveats.extend(form.resampled(0));
         caveats.extend(Self::left_out(source));
         Ok(Self {
             to,
@@ -538,6 +540,7 @@ impl Conversion<Container> {
         found.tell(index, sequence.format.rate, &mut caveats);
         let is_assumed = form.assumes_speakers();
         caveats.extend(is_assumed.then_some(Caveat::SpeakersAssumed { track: index }));
+        caveats.extend(form.resampled(index));
         let track = &tracks[index as usize];
         let described = [
             (track.name.is_some(), "track name"),

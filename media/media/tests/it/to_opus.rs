@@ -201,16 +201,12 @@ fn refuses_incompatible_sound_before_writing() {
             kind => panic!("unexpected {kind:?}"),
         }
     };
-    assert_eq!(
-        refused(
-            Format {
-                rate: 44_100,
-                ..MONO
-            },
-            None
-        ),
-        Refusal::OpusRate(44_100)
-    );
+    for rate in [7_999, 384_001] {
+        assert_eq!(
+            refused(Format { rate, ..MONO }, None),
+            Refusal::OpusRate(rate)
+        );
+    }
     for (channels, speakers) in [(1, 8), (2, 12), (3, 7)] {
         assert_eq!(
             refused(
@@ -339,4 +335,107 @@ fn precision_describes_the_input_only() {
     );
     let sound = plan.track().setups[0].sound.as_ref().expect("audio");
     assert_eq!(sound.bits, None);
+}
+
+#[test]
+fn resampling_preserves_the_original_rate_in_the_header_and_plays_at_48_khz() {
+    for (rate, count, output) in [
+        (8_000, 1, 6),
+        (11_025, 441, 1_920),
+        (16_000, 312, 936),
+        (32_000, 101, 152),
+        (44_100, 44_100, 48_000),
+        (47_999, 12_345, 12_345),
+        (96_000, 3, 2),
+        (192_000, 6, 2),
+        (384_000, 1, 1),
+        (384_000, 3_840, 480),
+    ] {
+        let source = wav(Format { rate, ..MONO }, count);
+        let plan = source.convert_as(OPUS).expect("plan");
+        assert_eq!(
+            plan.caveats(),
+            [media::Caveat::Resampled {
+                track: 0,
+                from: rate,
+                to: 48_000
+            }]
+        );
+        assert_eq!(
+            plan.track().setups[0].sound.as_ref().expect("sound").rate,
+            Some(48_000.0)
+        );
+
+        let mut data = Vec::new();
+        plan.write(&mut data).expect("written");
+        assert_eq!(plan.size(), Some(data.len() as u64));
+        let pages = pages(&data);
+        let header = pages[0].packets[0].ranges().next().expect("OpusHead");
+        let start = usize::try_from(header.start).expect("offset");
+        let end = usize::try_from(header.end).expect("offset");
+        let head = media::media_opus::Head::read(&data[start..end]).expect("OpusHead");
+        assert_eq!(head.input_rate, rate);
+        assert_eq!(
+            pages.last().expect("last page").position,
+            Some(output as u64 + u64::from(head.skip))
+        );
+        let new = media::spool(&data[..]).expect("reopened");
+        assert_eq!(new.tracks(), [plan.track().clone()]);
+        assert_eq!(
+            written(&converted(&new)).data.len(),
+            output * 2,
+            "input at {rate} Hz"
+        );
+    }
+}
+
+#[test]
+fn an_audio_cut_is_chosen_on_the_input_clock() {
+    let source = wav(
+        Format {
+            rate: 44_100,
+            channels: 2,
+            speakers: Some(3),
+            ..MONO
+        },
+        4_410,
+    );
+    let range = Duration::from_millis(10)..Duration::from_millis(50);
+    let plan = source.range(range.clone()).convert_as(OPUS).expect("part");
+    assert_eq!(plan.range(), Some(&range));
+    assert!(
+        plan.to_string()
+            .contains("resampled track 0 from 44100 Hz to 48000 Hz")
+    );
+    let mut data = Vec::new();
+    plan.write(&mut data).expect("written");
+    let new = media::spool(&data[..]).expect("reopened");
+    assert_eq!(written(&converted(&new)).data.len(), 1_920 * 4);
+}
+
+#[test]
+fn resampling_a_flac_gap_uses_the_same_clock_as_the_surrounding_audio() {
+    let file = FlacFile {
+        rate: 44_100,
+        ..FlacFile::new()
+    };
+    let mut frames = file.counting(10);
+    frames.remove(4);
+    let Clip(data) = file.of(&frames);
+    let source = media::spool(&data[..]).expect("FLAC");
+    let plan = source.convert_as(OPUS).expect("plan");
+    assert!(plan.caveats().contains(&media::Caveat::Resampled {
+        track: 0,
+        from: 44_100,
+        to: 48_000
+    }));
+    assert!(
+        plan.caveats()
+            .iter()
+            .any(|c| matches!(c, media::Caveat::Silence { .. }))
+    );
+    let mut out = Vec::new();
+    plan.write(&mut out).expect("written");
+    let new = media::spool(&out[..]).expect("reopened");
+    assert_eq!(written(&converted(&new)).data.len(), 1_088 * 2);
 }

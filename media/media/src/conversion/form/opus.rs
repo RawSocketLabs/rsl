@@ -1,8 +1,13 @@
 //! Plan and write a single Ogg Opus stream (RFC 7845 sections 3 to 5).
 
+mod resample;
+
 use media_ogg::Writer;
 use media_opus::{Encoder, Head, RATE};
+use media_types::{Clock, Span};
 use media_wav::Format;
+
+use self::resample::{Filter, Frame};
 
 use crate::{ErrorKind, OggStream, Refusal, Track};
 
@@ -17,6 +22,9 @@ pub(crate) struct Layout {
 
     /// Samples of the source that the second pass must deliver per channel.
     pub(super) samples: u64,
+
+    /// Samples on the output clock after rounding the whole selection once.
+    output: u64,
 
     /// Total requested bits per second, or the encoder's default.
     bitrate: Option<u32>,
@@ -36,14 +44,23 @@ pub(crate) struct Layout {
 
 /// Unfinished encoder block and page, retained across source packet boundaries.
 pub(crate) struct Maker {
+    /// Convert signed integer PCM to the encoder's -1 to 1 scale.
+    scale: f32,
+
+    /// Absent for input already on the 48 kHz clock.
+    filter: Option<Filter>,
+
+    /// Receives samples on the output clock.
+    blocks: Blocks,
+}
+
+/// Collects exactly one transform block before passing it to the encoder.
+struct Blocks {
     /// One complete stream, including its transform history.
     encoder: Encoder,
 
     /// Samples waiting for the next transform, one vector per channel.
     waiting: Vec<Vec<f32>>,
-
-    /// Convert signed integer PCM to the encoder's -1 to 1 scale.
-    scale: f32,
 
     /// Writer state and pending packets.
     pages: Pages,
@@ -80,7 +97,7 @@ impl Layout {
         bitrate: Option<u32>,
         serial: u32,
     ) -> Result<Self, ErrorKind> {
-        if format.rate != RATE {
+        if !(8_000..=384_000).contains(&format.rate) {
             return Err(ErrorKind::refused(None, Refusal::OpusRate(format.rate)));
         }
         match (format.channels, format.speakers) {
@@ -92,7 +109,18 @@ impl Layout {
         }
         let encoder = Self::encoder(format, bitrate)?;
         let head = encoder.head();
-        let end = samples
+        // Round once across the whole selection. Even a cut shorter than
+        // half an output sample gets a playable first sample.
+        if samples == 0 {
+            return Err(ErrorKind::NothingPlays);
+        }
+        let duration = Span::new(samples, Clock::per_second(format.rate));
+        let output = duration
+            .ticks_of(Clock::per_second(RATE))
+            .and_then(|count| u64::try_from(count).ok())
+            .ok_or(ErrorKind::TimeRange)?
+            .max(1);
+        let end = output
             .checked_add(u64::from(head.skip))
             .filter(|end| i64::try_from(*end).is_ok())
             .ok_or(ErrorKind::TimeRange)?;
@@ -117,6 +145,7 @@ impl Layout {
         Ok(Self {
             format,
             samples,
+            output,
             bitrate,
             serial,
             end,
@@ -141,18 +170,21 @@ impl Layout {
 
     /// Describe the visible samples using the reader's track conventions.
     pub(super) fn track(self) -> Track {
-        let head = if self.format.channels == 1 {
+        let mut head = if self.format.channels == 1 {
             Head::mono()
         } else {
             Head::stereo()
         };
-        OggStream::opus_track(head, self.samples)
+        head.input_rate = self.format.rate;
+        OggStream::opus_track(head, self.output)
     }
 
     pub(super) fn make(self, output: &mut Vec<u8>) -> Result<Maker, ErrorKind> {
         let encoder = Self::encoder(self.format, self.bitrate)?;
         let mut writer = Writer::new(self.serial);
-        let header = encoder.head().write();
+        let mut head = encoder.head();
+        head.input_rate = self.format.rate;
+        let header = head.write();
         let refused = |error| ErrorKind::refused(None, error);
         writer
             .write([header.as_slice()], 0, output)
@@ -165,17 +197,20 @@ impl Layout {
             .map(|_| Vec::with_capacity(block))
             .collect();
         Ok(Maker {
-            encoder,
-            waiting,
             scale: 2.0_f32.powi(1 - i32::from(self.format.bits)),
-            pages: Pages {
-                writer,
-                packet,
-                block: block as u64,
-                limit,
-                data: Vec::with_capacity(limit + packet),
-                position: 0,
-                end: self.end,
+            filter: (self.format.rate != RATE).then(|| Filter::new(self.format.rate, self.output)),
+            blocks: Blocks {
+                encoder,
+                waiting,
+                pages: Pages {
+                    writer,
+                    packet,
+                    block: block as u64,
+                    limit,
+                    data: Vec::with_capacity(limit + packet),
+                    position: 0,
+                    end: self.end,
+                },
             },
         })
     }
@@ -189,11 +224,11 @@ impl Maker {
     ) -> Result<(), ErrorKind> {
         let mut channels = channels.into_iter();
         let mut planes = [&[][..]; 2];
-        for plane in &mut planes[..self.waiting.len()] {
+        for plane in &mut planes[..self.blocks.waiting.len()] {
             *plane = channels.next().ok_or(ErrorKind::Changed)?;
         }
         if channels.next().is_some()
-            || (self.waiting.len() == 2 && planes[0].len() != planes[1].len())
+            || (self.blocks.waiting.len() == 2 && planes[0].len() != planes[1].len())
         {
             return Err(ErrorKind::Changed);
         }
@@ -218,33 +253,75 @@ impl Maker {
         sample: impl Fn(usize, usize) -> i32,
         output: &mut Vec<u8>,
     ) -> Result<(), ErrorKind> {
+        let channels = self.blocks.waiting.len();
+        let scale = self.scale;
+        if let Some(filter) = &mut self.filter {
+            for i in 0..count {
+                let mut frame = [0.0; 2];
+                for (channel, value) in frame.iter_mut().enumerate().take(channels) {
+                    *value = sample(channel, i) as f32 * scale;
+                }
+                for filtered in filter.push(frame) {
+                    self.blocks.push(filtered, output)?;
+                }
+            }
+            return Ok(());
+        }
+
+        // At 48 kHz keep the direct path, extending whole planes at a time.
         let mut at = 0;
-        let block = self.encoder.block_size();
+        let block = self.blocks.encoder.block_size();
         while at < count {
-            let take = (block - self.waiting[0].len()).min(count - at);
-            for (channel, waiting) in self.waiting.iter_mut().enumerate() {
-                waiting.extend((at..at + take).map(|i| sample(channel, i) as f32 * self.scale));
+            let take = (block - self.blocks.waiting[0].len()).min(count - at);
+            for (channel, waiting) in self.blocks.waiting.iter_mut().enumerate() {
+                waiting.extend((at..at + take).map(|i| sample(channel, i) as f32 * scale));
             }
             at += take;
-            if self.waiting[0].len() == block {
-                self.encoder
-                    .encode(self.waiting.iter().map(Vec::as_slice), &mut self.pages.data)
-                    .map_err(|error| ErrorKind::refused(None, error))?;
-                for waiting in &mut self.waiting {
-                    waiting.clear();
-                }
-
-                // At least one packet always follows when the overlap is flushed.
-                if self.pages.data.len() == self.pages.limit {
-                    self.pages.full(output)?;
-                    self.pages.data.clear();
-                }
+            if self.blocks.waiting[0].len() == block {
+                self.blocks.encode(output)?;
             }
         }
         Ok(())
     }
 
     pub(super) fn finish(mut self, output: &mut Vec<u8>) -> Result<(), ErrorKind> {
+        if let Some(filter) = self.filter {
+            for frame in filter.finish() {
+                self.blocks.push(frame, output)?;
+            }
+        }
+        self.blocks.finish(output)
+    }
+}
+
+impl Blocks {
+    fn push(&mut self, frame: Frame, output: &mut Vec<u8>) -> Result<(), ErrorKind> {
+        for (waiting, sample) in self.waiting.iter_mut().zip(frame) {
+            waiting.push(sample);
+        }
+        if self.waiting[0].len() == self.encoder.block_size() {
+            self.encode(output)?;
+        }
+        Ok(())
+    }
+
+    fn encode(&mut self, output: &mut Vec<u8>) -> Result<(), ErrorKind> {
+        self.encoder
+            .encode(self.waiting.iter().map(Vec::as_slice), &mut self.pages.data)
+            .map_err(|error| ErrorKind::refused(None, error))?;
+        for waiting in &mut self.waiting {
+            waiting.clear();
+        }
+
+        // At least one packet always follows when the overlap is flushed.
+        if self.pages.data.len() == self.pages.limit {
+            self.pages.full(output)?;
+            self.pages.data.clear();
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, output: &mut Vec<u8>) -> Result<(), ErrorKind> {
         let padding = self
             .encoder
             .finish(self.waiting.iter().map(Vec::as_slice), &mut self.pages.data)
@@ -279,5 +356,47 @@ impl Pages {
         self.writer
             .finish(packets, stop, output)
             .map_err(|error| ErrorKind::refused(None, error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Format, Layout};
+
+    #[test]
+    fn a_second_of_44100_hz_audio_has_one_clock_across_gaps_and_calls() {
+        let format = Format {
+            rate: 44_100,
+            channels: 1,
+            bits: 16,
+            speakers: Some(4),
+        };
+        let layout = Layout::new(format, 44_100, None, 7).expect("plan");
+        assert_eq!(layout.output, 48_000);
+        let gap = 1_001..33_333;
+        let mut input: Vec<i32> = (0..44_100).map(|i| (i % 100 - 50) * 500).collect();
+        input[gap.clone()].fill(0);
+
+        let mut together = Vec::new();
+        let mut maker = layout.make(&mut together).expect("headers");
+        maker
+            .put([input.as_slice()], &mut together)
+            .expect("all samples");
+        maker.finish(&mut together).expect("last page");
+
+        let mut apart = Vec::new();
+        let mut maker = layout.make(&mut apart).expect("headers");
+        for (i, sample) in input.iter().enumerate() {
+            if gap.contains(&i) {
+                maker.silence(1, &mut apart).expect("silence");
+            } else {
+                maker
+                    .put([std::slice::from_ref(sample)], &mut apart)
+                    .expect("one sample");
+            }
+        }
+        maker.finish(&mut apart).expect("last page");
+        assert_eq!(together.len() as u64, layout.size);
+        assert!(together == apart, "packet bytes depend on input grouping");
     }
 }

@@ -11,7 +11,7 @@ use media_types::{Clock, Packing, Span};
 use media_wav::{Format as Samples, Layout};
 use os_random::OsRandom;
 
-use crate::{Codec, Container, ErrorKind, Flac, Kind, Length, Setup, Sound, Track};
+use crate::{Caveat, Codec, Container, ErrorKind, Flac, Kind, Length, Setup, Sound, Track};
 
 /// What a new file is to be, down to how many samples it has.
 #[derive(Clone, Copy, Debug)]
@@ -139,6 +139,16 @@ impl Form {
             Self::Opus(_) => "Ogg Opus",
             Self::Flac { .. } => "FLAC",
         }
+    }
+
+    /// Report rate conversion once for the selected track, including any gaps.
+    pub(crate) fn resampled(&self, track: u32) -> Option<Caveat> {
+        let Self::Opus(layout) = self else {
+            return None;
+        };
+        let from = layout.format.rate;
+        let to = media_opus::RATE;
+        (from != to).then_some(Caveat::Resampled { track, from, to })
     }
 
     /// Whether players will take the channels to be for the usual speakers, though the source does not say so.

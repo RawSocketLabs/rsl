@@ -185,7 +185,12 @@ impl Source {
     ///
     /// WAV and FLAC preserve integer input samples. Opus input is decoded and rounded to
     /// 16 bits at 48 kHz. Opus output is lossy and accepts mono or left/right stereo at
-    /// 48 kHz. Use [`convert_as`](Self::convert_as) with [`Container::OggOpus`] to choose
+    /// 8,000 through 384,000 Hz. A selection is cut on the source clock and resampled to
+    /// 48 kHz if needed. Its length is rounded once to the nearest output sample, with
+    /// a minimum of one. [`Caveat::Resampled`](crate::Caveat::Resampled) reports the rate
+    /// change. Filter peaks beyond full scale are limited before encoding.
+    ///
+    /// Use [`convert_as`](Self::convert_as) with [`Container::OggOpus`] to choose
     /// its bitrate. Each plan chooses a stream serial once, so repeated writes of the
     /// same plan have identical bytes.
     ///

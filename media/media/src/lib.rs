@@ -163,7 +163,8 @@
 //!   one yet. A `QuickTime` file can become a Matroska one. Nothing else can become a `QuickTime` file. Only a new
 //!   MP4 file can have fragments.
 //! - FLAC, Opus and integer PCM can become WAV, FLAC or Ogg Opus. Opus output accepts mono and
-//!   left/right stereo at 48 kHz. There is no AAC or floating-point PCM conversion yet.
+//!   left/right stereo from 8 to 384 kHz, resampling to 48 kHz when needed.
+//!   There is no AAC or floating-point PCM conversion yet.
 //!   Original names, languages and other metadata are left behind.
 //! - Only Opus can be converted from Ogg. Duration is known for Opus, and for Vorbis and FLAC
 //!   that were not cut out of something longer, unless a stream ends

@@ -196,7 +196,10 @@ and makes thumbnails of video and images.
   For Ogg Opus output, `conversion/form/opus.rs` computes the exact byte count and last granule
   from the chosen bitrate and the encoder's pre-skip. It buffers a block and up to a second of
   packets. The last page carries the trim, even when flushing produces two packets on different
-  pages. A plan keeps its randomly chosen serial for every write.
+  pages. A plan keeps its randomly chosen serial for every write. For inputs from 8 to 384 kHz
+  other than 48 kHz, `conversion/form/opus/resample.rs` uses a centered windowed sinc filter.
+  Keep the source sample count for the second pass and the output count for the page positions.
+  The output length rounds once for the whole selection. Silence advances the same clock.
   `H264` encodes a video track into MP4 or Matroska. `h264/timeline.rs` uses the edits and presentation
   times of a `Splice` to map packet numbers to new timestamps. `h264/decode.rs` carries those numbers through
   picture reordering. In plain MP4, when a cut makes the first interval too short

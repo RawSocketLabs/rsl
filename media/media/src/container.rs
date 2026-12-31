@@ -44,7 +44,9 @@ pub enum Container {
     /// FLAC, which makes sound smaller without losing any of it. Nothing is copied into one yet either.
     Flac,
 
-    /// A single Opus audio stream in Ogg, in 20 ms packets.
+    /// A single Opus audio stream in Ogg, in 20 ms packets. Input rates from 8,000
+    /// through 384,000 Hz are accepted. The stream records the original rate in its
+    /// header and plays at 48,000 Hz.
     OggOpus {
         /// Total encoded bits per second, including packet headers. With
         /// `None`, 64,000 for mono and 128,000 for stereo. See
