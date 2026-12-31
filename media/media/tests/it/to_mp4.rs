@@ -562,11 +562,7 @@ const FLAC_HEAD: [u8; 6] = [0xFF, 0xF8, 0xA9, 0x18, 0, 7];
 fn codecs_keep_their_setup_there_and_back() {
     let avc = [1, 66, 0, 30, 0xFF, 0xE1, 0, 2, 0x67, 66, 1, 0, 1, 0x68];
     let flac = [&[0; 4][..], &codings::flac()].concat();
-    let pictures: [(_, _, &[u8]); 3] = [
-        (*b"avc1", *b"avcC", &avc),
-        (*b"av01", *b"av1C", AV1),
-        (*b"vp09", *b"vpcC", codings::VP9),
-    ];
+    let pictures: [(_, _, &[u8]); 2] = [(*b"avc1", *b"avcC", &avc), (*b"av01", *b"av1C", AV1)];
     let is_kept = |strip: Strip, codec: [u8; 4], name: [u8; 4], setup: &[u8]| {
         let [_, back] = there_and_back(strip.with_codec(codec, &atom(name, setup)));
         let entry = back.entry();
@@ -577,6 +573,10 @@ fn codecs_keep_their_setup_there_and_back() {
     for (codec, name, setup) in pictures {
         is_kept(codings::video(codec, &[]), codec, name, setup);
     }
+    // Profile 2, 10-bit 4:2:0 with the full range specified by the entry.
+    let mut strip = codings::video(*b"vp09", &[]);
+    strip.samples[0].body[..5].copy_from_slice(&[0x92, 0x49, 0x83, 0x42, 0x58]);
+    is_kept(strip, *b"vp09", *b"vpcC", codings::VP9);
     let mut strip = codings::sound(*b"fLaC", &[], [0; 4]);
     for sample in &mut strip.samples {
         sample.body[..6].copy_from_slice(&FLAC_HEAD);
@@ -675,6 +675,55 @@ fn setups_have_the_bytes_of_the_specifications() {
     let made = convert(&alike(sound("A_FLAC", &setup, &[]), &FLAC_HEAD));
     let sound = [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 24];
     assert!(has(&made.bytes, &sound));
+}
+
+/// MP4 has fewer chroma layouts than VP9. A private setup cannot make a
+/// damaged keyframe or a 4:4:0 picture representable.
+#[test]
+fn vp9_keyframe_colors_must_fit_the_mp4_entry() {
+    let clip = |setup: &[u8], head: &[u8]| {
+        let entry = video_as("V_VP9", setup, &[], &[]);
+        let put = Put {
+            body: head.to_vec(),
+            ..Put::new(1, 0, 0)
+        };
+        film(&[entry], &[put])
+    };
+    let listed = [1, 1, 1, 2, 1, 10, 3, 1, 8, 4, 1, 3];
+    let fields = |setup: &[u8], head: &[u8]| {
+        let made = convert(&clip(setup, head));
+        let body = made.entry().get(Code(*b"vpcC")).expect("a setup");
+        (body[4], body[6])
+    };
+
+    // A redisplay has no configuration. Profile 1 can also signal sRGB.
+    assert_eq!(fields(&listed, &[0xa8]), (1, 0x86));
+    assert_eq!(fields(&[], &[0xa2, 0x49, 0x83, 0x42, 0xe0]), (1, 0x87));
+
+    // Reserved chroma codes, inconsistent profiles and an invalid sample
+    // depth must not spill into adjacent fields of the entry.
+    for (profile, depth, chroma) in [(0, 8, 4), (0, 8, 3), (1, 10, 3), (2, 9, 1), (4, 8, 2)] {
+        let facts = [1, 1, profile, 2, 1, 10, 3, 1, depth, 4, 1, chroma];
+        assert!(matches!(
+            refusal(&clip(&facts, &[0xa8])).1,
+            Refusal::Setup(_)
+        ));
+    }
+
+    // Profile 3, full-range 10-bit 4:2:2, through the last reserved bit.
+    let key = [0xb1, 0x24, 0xc1, 0xa1, 0x16, 0];
+    assert_eq!(fields(&[], &key), (3, 0xa5));
+    for bad in [
+        &[0xa2, 0x49, 0x83, 0x42, 0x44][..],   // 4:4:0
+        &[0xa2, 0x49, 0x83, 0x42, 0x4c],       // 4:2:0 in profile 1
+        &[0xa2, 0x49, 0x83, 0x42, 0x42],       // reserved bit
+        &[0xb1, 0x24, 0xc1, 0xa1, 0x16, 0x80], // reserved bit in byte six
+        &key[..5],
+    ] {
+        for setup in [&[][..], &listed] {
+            assert!(matches!(refusal(&clip(setup, bad)).1, Refusal::Setup(_)));
+        }
+    }
 }
 
 /// The level of VP9 follows from the size and the rate, which some files only have as the times of the frames.
@@ -1021,7 +1070,8 @@ fn vp9_says_where_its_colors_are() {
     // An MP4 file says it in its setup only.
     for (chroma, expected) in [(0, Siting::Half), (1, Siting::Unspecified)] {
         let setup = [1, 0, 0, 0, 0, 10, 0x80 | (chroma << 1), 1, 1, 1, 0, 0];
-        let strip = codings::video(*b"vp09", &[]);
+        let mut strip = codings::video(*b"vp09", &[]);
+        strip.samples[0].body[..5].copy_from_slice(&[0x82, 0x49, 0x83, 0x42, 0x40]);
         let strip = strip.with_codec(*b"vp09", &atom(*b"vpcC", &setup));
         let [there, back] = there_and_back(strip);
         let Stored::Matroska(stored) = there.new.stored() else {

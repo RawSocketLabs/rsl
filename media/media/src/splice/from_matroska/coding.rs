@@ -7,6 +7,8 @@ use media_flac::{FrameHeader, StreamInfo};
 use media_isobmff::{Code, NewEntry, WriteError};
 use media_matroska::{Addition, Color, ColorRange, Id, Siting, Track as MatroskaTrack};
 use media_opus::Packet as OpusPacket;
+use media_picture::Layout;
+use media_vp9::ColorConfig;
 
 use super::sets::{Avc, Hevc};
 use crate::coding::{Aac, Bits, Coding, MpegAudio};
@@ -82,7 +84,7 @@ struct Flac {
     depth: u16,
 }
 
-/// What the header of a VP9 keyframe says (section 7.2 of the VP9 bitstream specification).
+/// The VP9 track description in the VP Codec ISO Media File Format Binding.
 struct Vp9 {
     profile: u8,
 
@@ -507,10 +509,29 @@ impl Vp9 {
     /// What `setup` lists, and what the first keyframe says of the rest. Few files have the list.
     fn of(track: &MatroskaTrack, setup: &[u8], seen: &Seen) -> Option<Self> {
         let listed = Coding::vp9_facts(setup);
-        let in_frame = Self::read(&seen.first);
-        let field =
-            |at: usize, of: fn(&Self) -> u8| listed[at].or_else(|| in_frame.as_ref().map(of));
-        let mut chroma = field(3, |header| header.chroma)?;
+        let in_frame = match seen.first.as_slice() {
+            [] => None,
+            bytes => ColorConfig::keyframe(bytes).ok()?,
+        };
+        let profile = listed[0].or_else(|| in_frame.map(|header| header.profile))?;
+        let depth = listed[2].or_else(|| in_frame.map(|header| header.depth))?;
+
+        // The binding has two numbers for 4:2:0 but none for 4:4:0, even if
+        // CodecPrivate claims a different layout.
+        let sampling = match in_frame.map(|header| header.layout) {
+            Some(Layout::Yuv420) => Some(1),
+            Some(Layout::Yuv422) => Some(2),
+            Some(Layout::Yuv444) => Some(3),
+            Some(_) => return None,
+            None => None,
+        };
+        let mut chroma = listed[3].or(sampling)?;
+        if !matches!(
+            (profile, depth, chroma),
+            (0, 8, 0 | 1) | (1, 8, 2 | 3) | (2, 10 | 12, 0 | 1) | (3, 10 | 12, 2 | 3)
+        ) {
+            return None;
+        }
         let mut is_elsewhere = false;
         if listed[3].is_none() && chroma == 1 {
             let color = track.video.as_ref()?.color;
@@ -525,11 +546,11 @@ impl Vp9 {
             chroma = sited.unwrap_or(chroma);
         }
         Some(Self {
-            profile: field(0, |header| header.profile)?,
+            profile,
             level: listed[1].or_else(|| Self::level(track, seen.apart))?,
-            depth: field(2, |header| header.depth)?,
+            depth,
             chroma,
-            is_full: in_frame.and_then(|header| header.is_full),
+            is_full: in_frame.map(|header| header.range == media_picture::Range::Full),
             is_elsewhere,
         })
     }
@@ -546,49 +567,6 @@ impl Vp9 {
         let mut levels = Self::LEVELS.iter();
         let level = levels.find(|(rates, sizes, _)| rate <= *rates && size <= *sizes);
         Some(level.map_or(0, |&(_, _, level)| level))
-    }
-
-    /// `None` if it is not a keyframe.
-    fn read(frame: &[u8]) -> Option<Self> {
-        const SRGB: u32 = 7;
-        let mut bits = Bits::new(frame);
-        let is_frame = bits.take(2)? == 0b10;
-        let profile = bits.take(1)? + 2 * bits.take(1)?;
-        if profile == 3 {
-            bits.take(1)?;
-        }
-        // Whether it stands for an earlier one, depends on others, is shown, and is safe against losses.
-        let is_key = bits.take(2)? == 0;
-        bits.take(2)?;
-        if !is_frame || !is_key || bits.take(24)? != 0x49_83_42 {
-            return None;
-        }
-        let depth = match profile {
-            0 | 1 => 8,
-            _ => 10 + 2 * bits.take(1)?,
-        };
-        let is_srgb = bits.take(3)? == SRGB;
-        let is_full = is_srgb || bits.take(1)? == 1;
-        let has_choice = profile % 2 == 1;
-        let chroma = match (is_srgb, has_choice) {
-            (true, _) => 3,
-            (false, false) => 1,
-            // Whether there are fewer across and fewer down.
-            (false, true) => match (bits.take(1)?, bits.take(1)?) {
-                (1, 1) => 1,
-                (1, 0) => 2,
-                (0, 0) => 3,
-                _ => return None,
-            },
-        };
-        Some(Self {
-            profile: u8::try_from(profile).ok()?,
-            level: 0,
-            depth: u8::try_from(depth).ok()?,
-            chroma,
-            is_full: Some(is_full),
-            is_elsewhere: false,
-        })
     }
 
     /// The contents of `vpcC`.
