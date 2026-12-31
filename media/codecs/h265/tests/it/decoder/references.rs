@@ -72,7 +72,7 @@ fn a_missing_following_picture_can_duplicate_an_implicit_current_count() {
     for cycles in [2, 1] {
         let mut d = decoder(4);
         push(&mut d, &unit(idr(), FLAT), 0).unwrap();
-        for poc in [8, 16] {
+        for poc in [6, 12, 16] {
             let i = start(2, 4, poc % 16).ue(0).ue(0).ue(0).bits("0");
             push(&mut d, &trailing(i, FLAT), i64::from(poc)).unwrap();
         }
@@ -100,22 +100,97 @@ fn a_missing_following_picture_can_duplicate_an_implicit_current_count() {
 }
 
 #[test]
+fn generated_counts_survive_short_and_long_term_marking() {
+    for keep in [false, true] {
+        let mut d = decoder(4);
+
+        // CRA0 generates a short-term picture at 17. I1 can promote
+        // it to long term with just the low bits, or drop it.
+        let header = Put::default()
+            .bits("1 0")
+            .ue(0)
+            .ue(2)
+            .u(4, 0)
+            .bits("0")
+            .ue(0)
+            .ue(1)
+            .ue(16)
+            .bits("0")
+            .ue(0)
+            .bits("0");
+        let mut cra = unit(header.se(0), FLAT);
+        cra[0] = 42;
+        push(&mut d, &cra, 0).unwrap();
+        let i = start(2, 4, 1).ue(0).ue(0);
+        let i = if keep {
+            i.ue(1).u(4, 1).bits("0 0")
+        } else {
+            i.ue(0)
+        };
+        push(&mut d, &trailing(i.bits("0"), FLAT), 1).unwrap();
+
+        // Only the current I1 is in sample storage. Its previous
+        // reference set may still contain a second low bit match.
+        let p = start(1, 4, 2)
+            .ue(0)
+            .ue(0)
+            .ue(1)
+            .u(4, 1)
+            .bits("1 0 0 0")
+            .ue(4);
+        let result = push(&mut d, &trailing(p, SKIP), 2);
+        if keep {
+            assert_eq!(result, Err(Error::Value("ambiguous long-term reference")));
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+/// A single long-term entry, with no short-term entries.
+fn long(kind: u32, poc: u32, reference: u32, used: bool) -> Put {
+    start(kind, 16, poc)
+        .ue(0)
+        .ue(0)
+        .ue(1)
+        .u(16, reference)
+        .bits(if used { "1 0" } else { "0 0" })
+}
+
+#[test]
 fn both_predictor_choices_require_temporal_derivation() {
-    // Explicit L0 prediction with zero difference and no residual, using
-    // the first and second motion vector predictors respectively.
-    for body in [&[0x4f, 0x0f][..], &[0x51, 0x2f, 0x80]] {
-        for distance in [32767, 32768] {
-            let mut d = decoder(16);
-            push(&mut d, &unit(idr(), FLAT), 0).unwrap();
-            let p = |poc, delta| start(1, 16, poc).ue(1).ue(0).ue(delta - 1).bits("1").ue(0);
-            let first = trailing(p(1, 1).bits("0 0").ue(4), SKIP);
-            push(&mut d, &first, 1).unwrap();
-            let second = trailing(p(1 + distance, distance).bits("1 0").ue(4), body);
-            let result = push(&mut d, &second, i64::from(1 + distance));
-            if distance == 32767 {
-                result.unwrap();
-            } else {
-                assert_eq!(result, Err(Error::Value("DiffPicOrderCnt")));
+    // Explicit L0 prediction with zero difference and no residual,
+    // then skips with two possible merge indices. Each pair selects
+    // the first (temporal) and second (zero) candidate in turn.
+    for (body, temporal, merge_limit) in [
+        (&[0x4f, 0x0f][..], true, 1),
+        (&[0x51, 0x2f, 0x80], false, 1),
+        (&[0xc1, 0x60], true, 2),
+        (&[0xca, 0xf8], false, 2),
+    ] {
+        for enabled in [true, false] {
+            for distance in [32767, 32768] {
+                let mut d = decoder(16);
+                push(&mut d, &unit(idr(), FLAT), 0).unwrap();
+                let first = trailing(long(1, 1, 0, true).bits("0 0").ue(4), SKIP);
+                push(&mut d, &first, 1).unwrap();
+
+                // I2 keeps P1 as a long-term reference. With temporal
+                // prediction disabled, no later block may select its
+                // motion, but even unselected candidates are derived.
+                let i = long(2, 2, 1, false).bits(if enabled { "1" } else { "0" });
+                push(&mut d, &trailing(i, FLAT), 2).unwrap();
+                let p = long(1, 1 + distance, 1, true)
+                    .bits("1 0")
+                    .ue(5 - merge_limit);
+                let result = push(&mut d, &trailing(p, body), i64::from(1 + distance));
+                if distance == 32768 {
+                    assert_eq!(result, Err(Error::Value("DiffPicOrderCnt")));
+                } else if !enabled && temporal {
+                    assert_eq!(result, Err(Error::Value("temporal motion vector")));
+                } else {
+                    result.unwrap();
+                }
             }
         }
     }
@@ -126,30 +201,25 @@ fn equal_vectors_compare_the_two_reference_counts_in_list_order() {
     for reversed in [false, true] {
         let mut d = decoder(16);
         push(&mut d, &unit(idr(), FLAT), 0).unwrap();
-        let i = start(2, 16, 32768)
-            .ue(1)
-            .ue(0)
-            .ue(32767)
-            .bits("0")
-            .ue(0)
-            .bits("0");
-        push(&mut d, &trailing(i, FLAT), 32768).unwrap();
+        for poc in [16384, 32768] {
+            let i = long(2, poc, 0, false).bits("0");
+            push(&mut d, &trailing(i, FLAT), i64::from(poc)).unwrap();
+        }
 
-        // B1 has two zero vectors. L0 and L1 refer to pictures 0 and
+        // B32767 has two zero vectors. L0 and L1 refer to pictures 0 and
         // 32768. Reversing both lists changes the difference's sign.
-        let b = start(0, 16, 1)
-            .ue(1)
+        let b = start(0, 16, 32767)
+            .ue(0)
             .ue(1)
             .ue(0)
             .bits("1")
-            .ue(32766)
-            .bits("1")
-            .ue(0)
-            .bits("0 0")
-            .bits(if reversed { "1 1 1 1" } else { "0 0" })
+            .ue(1)
+            .u(16, 0)
+            .bits("1 0 0 0")
+            .bits(if reversed { "0 1 1" } else { "1 1 0" })
             .bits("0")
             .ue(4);
-        let result = push(&mut d, &trailing(b, SKIP), 1);
+        let result = push(&mut d, &trailing(b, SKIP), 32767);
         if reversed {
             assert_eq!(result, Err(Error::Value("DiffPicOrderCnt")));
         } else {

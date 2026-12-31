@@ -3,7 +3,7 @@
 use media_picture::Sample;
 
 use super::Block;
-use super::buffer::{Identity, difference};
+use super::buffer::{Identity, Stored, difference};
 use super::inter::Part;
 use super::map::{Motion, Vector};
 use super::tree::Trees;
@@ -81,6 +81,25 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
         }
     }
 
+    fn collocated(&self, prediction: &Prediction) -> Option<(usize, &Stored)> {
+        let (source_list, index) = prediction.collocated?;
+        let list = usize::from(source_list);
+        let slot = self.lists.slots[list][usize::from(index)];
+        Some((list, &self.lists.pictures[usize::from(slot)]))
+    }
+
+    /// A prior temporal-zero picture can forbid selecting a vector
+    /// without exempting its derivation from the distance constraints.
+    fn check_temporal(&self, prediction: &Prediction) -> Result<(), Error> {
+        if self
+            .collocated(prediction)
+            .is_some_and(|(_, p)| !p.motion_allowed)
+        {
+            return Err(Error::Value("temporal motion vector"));
+        }
+        Ok(())
+    }
+
     /// Derived candidate for a specific list and reference. Try the
     /// lower-right point in the same CTB row, then the block center.
     fn temporal(
@@ -90,12 +109,9 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
         list: usize,
         target: Identity,
     ) -> Result<Option<[i16; 2]>, Error> {
-        let Some((source_list, index)) = prediction.collocated else {
+        let Some((source_list, picture)) = self.collocated(prediction) else {
             return Ok(None);
         };
-        let source_list = usize::from(source_list);
-        let slot = self.lists.slots[source_list][usize::from(index)];
-        let picture = &self.lists.pictures[usize::from(slot)];
         if picture.field.is_empty() {
             return Ok(None);
         }
@@ -175,12 +191,16 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
         // zero predictor. Its signed picture distances must be valid.
         let spatial = a.or(b);
         let temporal = self.temporal(part, prediction, list, target)?;
-        let selected = if second {
-            spatial.and(temporal)
-        } else {
-            spatial.or(temporal)
-        };
-        Ok(selected.unwrap_or([0; 2]))
+        if !second && let Some(mv) = spatial {
+            return Ok(mv);
+        }
+        if second == spatial.is_some()
+            && let Some(mv) = temporal
+        {
+            self.check_temporal(prediction)?;
+            return Ok(mv);
+        }
+        Ok([0; 2])
     }
 
     /// Spatial candidates, then the collocated pair. Comparison uses
@@ -233,7 +253,11 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
                 *entry = Some(Vector { mv, index: 0, slot });
             }
         }
+        let temporal = n;
         if pair != [None; 2] {
+            if wanted == temporal {
+                self.check_temporal(prediction)?;
+            }
             entries[n] = pair;
             n += 1;
         }
@@ -249,6 +273,9 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
                             && (self.lists.distance(left.slot, right.slot)? != 0
                                 || left.mv != right.mv)
                         {
+                            if n == wanted && (a == temporal || b == temporal) {
+                                self.check_temporal(prediction)?;
+                            }
                             entries[n] = [Some(left), Some(right)];
                             n += 1;
                             if n == limit {

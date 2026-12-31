@@ -69,6 +69,10 @@ pub(super) struct Stored {
     /// Motion of the top-left 4×4 block in each 16×16 region.
     pub(super) field: Vec<Motion>,
 
+    /// A temporal-zero picture with prediction disabled forbids
+    /// selecting these vectors in subsequent pictures (7.4.7.1).
+    pub(super) motion_allowed: bool,
+
     /// Reference restrictions for this picture.
     source: Source,
 
@@ -82,12 +86,43 @@ pub(super) struct Stored {
     queued: bool,
 }
 
+/// A BLA or initial CRA generates unavailable pictures (8.3.3.1).
+/// Retain their identities through reference marking. No displayed
+/// picture can use their samples, but their counts can make a later
+/// long-term reference ambiguous (7.4.7.1).
+#[derive(Default)]
+struct Unavailable {
+    /// At most fifteen entries in the RPS. Generated counts can lie
+    /// outside the signed range of coded picture order counts.
+    values: [i64; 15],
+
+    /// Short-term prefix, followed by pictures marked long term.
+    short: usize,
+
+    /// Number of populated entries.
+    len: usize,
+}
+
+impl Unavailable {
+    fn push(&mut self, value: i64) {
+        self.values[self.len] = value;
+        self.len += 1;
+    }
+
+    fn counts(&self) -> impl Iterator<Item = i64> + '_ {
+        self.values[..self.len].iter().copied()
+    }
+}
+
 /// Once a picture is bumped, its samples belong to the queue until the
 /// caller takes them. Only entries still used for prediction stay here.
 #[derive(Default)]
 pub(super) struct Buffer {
     /// At most sixteen pictures, in decoding order.
     pictures: Vec<Stored>,
+
+    /// Generated references still retained by the current RPS.
+    unavailable: Unavailable,
 
     /// Output in display order, including any undrained prior sequences.
     ready: VecDeque<Shown>,
@@ -335,38 +370,26 @@ impl Buffer {
             anchor: if irap { poc } else { self.anchor },
             minimum: unit.temporal + u8::from(sublayer_non_reference),
         };
-        let candidates = self.mark(s, poc, source, &slice.references)?;
+        let candidates = self.mark(s, poc, source, &slice.references, reset)?;
         self.bump(limits, true)?;
         if slice.output && self.last_output.is_some_and(|last| poc <= last) {
             return Err(Error::Value("picture output order"));
         }
         if !slice.temporal_mvp && unit.temporal == 0 {
             for picture in &mut self.pictures {
-                picture.field = Vec::new();
+                // Keep the field for mandatory candidate derivation.
+                // Only selection of its vectors is forbidden.
+                picture.motion_allowed = false;
             }
         }
         let eligible = unit.temporal == 0 && !sublayer_non_reference && !(6..=9).contains(&number);
-        if reset {
-            // At a BLA or initial CRA, 8.3.3.1 generates unavailable
-            // references for every following entry. No output picture
-            // can use their samples, but their counts still enter the RPS.
-            // Both lists are empty for an IDR.
-            let refs = &slice.references;
-            let short = refs
-                .short_term
-                .iter()
-                .map(|r| i64::from(poc) + i64::from(r.delta));
-            let long = refs.long_term.iter().map(|r| r.order(poc, s.poc_bits));
-            self.history
-                .remember(poc, s.poc_bits, true, short.chain(long));
-        } else {
-            let references = self
-                .pictures
-                .iter()
-                .filter(|p| p.reference)
-                .map(|p| i64::from(p.id.poc));
-            self.history.remember(poc, s.poc_bits, eligible, references);
-        }
+        let references = self
+            .pictures
+            .iter()
+            .filter(|p| p.reference)
+            .map(|p| i64::from(p.id.poc))
+            .chain(self.unavailable.counts());
+        self.history.remember(poc, s.poc_bits, eligible, references);
         Ok(Order {
             poc,
             limits,
@@ -385,7 +408,9 @@ impl Buffer {
         poc: i32,
         source: Source,
         refs: &References,
+        generate: bool,
     ) -> Result<Candidates, Error> {
+        let mut unavailable = Unavailable::default();
         let mut candidates = Candidates::default();
         let mut keep = [None; 16];
         for entry in &refs.short_term {
@@ -398,6 +423,10 @@ impl Buffer {
                 .position(|p| p.reference && !p.id.long && i64::from(p.id.poc) == wanted);
             if let Some(slot) = found {
                 keep[slot] = Some(false);
+            } else if generate
+                || self.unavailable.values[..self.unavailable.short].contains(&wanted)
+            {
+                unavailable.push(wanted);
             }
             if entry.used {
                 let slot = found.ok_or(Error::Value("missing short-term reference"))?;
@@ -405,6 +434,7 @@ impl Buffer {
                 candidates.before += usize::from(entry.delta < 0);
             }
         }
+        unavailable.short = unavailable.len;
         candidates.short = candidates.count;
         let mask = (1i32 << s.poc_bits) - 1;
         for entry in &refs.long_term {
@@ -438,6 +468,12 @@ impl Buffer {
                 }
             } else if entry.used {
                 return Err(Error::Value("missing long-term reference"));
+            } else if generate {
+                unavailable.push(entry.order(poc, s.poc_bits));
+            } else if let Some(value) = self.unavailable.counts().find(|&value| {
+                full.map_or(value & i64::from(mask) == i64::from(low), |v| value == v)
+            }) {
+                unavailable.push(value);
             }
         }
         for (p, mark) in self.pictures.iter().zip(keep) {
@@ -468,6 +504,7 @@ impl Buffer {
                 p.field = Vec::new();
             }
         }
+        self.unavailable = unavailable;
         self.release();
         Ok(candidates)
     }
@@ -499,6 +536,7 @@ impl Buffer {
             },
             origins,
             field: picture.map.field,
+            motion_allowed: true,
             source: order.source,
             reference: true,
             latency: output.then_some(0),
@@ -556,6 +594,7 @@ impl Buffer {
         self.access = Access::Start;
         self.previous = None;
         self.history = History::default();
+        self.unavailable = Unavailable::default();
         for p in &mut self.pictures {
             p.reference = false;
             p.field = Vec::new();
@@ -614,6 +653,7 @@ mod tests {
             },
             origins: [Identity::default(); 16],
             field: Vec::new(),
+            motion_allowed: true,
             source: Source::default(),
             reference: true,
             latency: Some(0),
@@ -674,12 +714,15 @@ mod tests {
             refs.short_term
                 .push(crate::ShortTerm { delta, used: false });
             assert_eq!(
-                buffer.mark(s, poc, Source::default(), &refs).unwrap().count,
+                buffer
+                    .mark(s, poc, Source::default(), &refs, false)
+                    .unwrap()
+                    .count,
                 0
             );
             refs.short_term[0].used = true;
             assert!(matches!(
-                buffer.mark(s, poc, Source::default(), &refs),
+                buffer.mark(s, poc, Source::default(), &refs, false),
                 Err(Error::Value("missing short-term reference"))
             ));
         }
