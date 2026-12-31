@@ -1064,3 +1064,24 @@ fn streaming_keeps_sync_boundaries_beyond_the_sidx_limit() {
     assert_eq!(layout.media.len(), 32769);
     assert_eq!(layout.media.last().unwrap().end, milliseconds(65536));
 }
+
+#[test]
+fn streaming_does_not_separate_a_keyframe_from_an_earlier_fragment_that_still_plays() {
+    let mut movie = index(&[picture(1, 1000)]).unwrap();
+    for (dts, pts) in [0, 3, 1, 2, 4].into_iter().enumerate() {
+        if dts >= 2 {
+            movie.start_fragment();
+        }
+        let mut sample = packet(0, [pts, u32::try_from(dts).unwrap(), 1], dts as u64, 1);
+        sample.key = dts != 1;
+        movie.add(0, &sample).unwrap();
+    }
+    let (plan, layout) = movie.finish_streaming().unwrap();
+    let [before, after] = layout.media.as_slice() else {
+        panic!()
+    };
+    assert_eq!(before.end, milliseconds(4));
+    assert_eq!(after.end, milliseconds(5));
+    let split = usize::try_from(after.bytes.start).unwrap();
+    assert_eq!(contents(&assembled(&plan)[..split], "mfhd").len(), 3);
+}

@@ -63,6 +63,9 @@ pub(crate) struct Start {
 
     /// Whether that one is also the first to be shown.
     pub(crate) leads: bool,
+
+    /// Whether an earlier fragment still presents a sample at this start.
+    pub(crate) overlaps: bool,
 }
 
 /// What `sidx` says of some fragments in a row.
@@ -301,7 +304,7 @@ impl Fragments {
         let mut start = first;
         for group in groups {
             let sync = !main.is_video() || (group.start.key && group.start.leads);
-            if at > start && sync {
+            if at > start && sync && !group.start.overlaps {
                 let boundary = main
                     .boundary(group.start.at, end.clock)
                     .ok_or(WriteError::TimeRange)?;

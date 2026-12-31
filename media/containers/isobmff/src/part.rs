@@ -30,6 +30,9 @@ pub(crate) struct Part {
     /// Presentation end of the last sample in decode order.
     last_end: i128,
 
+    /// Furthest presentation end in any fragment already written.
+    closed_end: i128,
+
     /// Groups that all its samples are in.
     groups: Vec<Group>,
 
@@ -144,6 +147,7 @@ impl Part {
             is_settled: false,
             settled_end: i128::from(i64::MIN),
             last_end: i128::from(i64::MIN),
+            closed_end: i128::from(i64::MIN),
             groups,
             left_out,
             open: Open::default(),
@@ -177,6 +181,7 @@ impl Part {
     /// Ends its part of a fragment.
     pub(crate) fn close(&mut self) {
         self.is_settled |= self.open.count > 0;
+        self.closed_end = self.settled_end.max(self.last_end);
         self.open = Open::default();
     }
 
@@ -187,6 +192,7 @@ impl Part {
             at: self.place.shown(open.earliest),
             key: open.key,
             leads: open.pts == open.earliest,
+            overlaps: i128::from(open.earliest) < self.closed_end,
         })
     }
 
