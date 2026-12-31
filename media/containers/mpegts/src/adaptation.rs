@@ -132,13 +132,18 @@ impl<'a> Adaptation<'a> {
         if flags & 0x0f != 0x0f {
             return Err(Error::Reserved);
         }
-        if flags & 0x80 != 0 {
-            bytes.split_off(..2).ok_or(Error::ShortAdaptation)?;
-        }
+        let valid_window = if flags & 0x80 != 0 {
+            bytes.split_off(..2).ok_or(Error::ShortAdaptation)?[0] & 0x80 != 0
+        } else {
+            false
+        };
         if flags & 0x40 != 0 {
             let rate = bytes.split_off(..3).ok_or(Error::ShortAdaptation)?;
             if rate[0] & 0xc0 != 0xc0 {
                 return Err(Error::Reserved);
+            }
+            if valid_window && rate == [0xc0, 0, 0] {
+                return Err(Error::ZeroRate);
             }
         }
         if flags & 0x20 != 0 {

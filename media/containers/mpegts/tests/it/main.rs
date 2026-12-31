@@ -171,6 +171,28 @@ fn extension_lengths_bound_the_timing_fields_and_descriptors() {
 }
 
 #[test]
+fn a_valid_time_window_requires_a_positive_rate() {
+    let packet = |fields: &[u8]| Packet::read(&adapted(fields)).map(|_| ());
+    assert_eq!(
+        packet(&[1, 6, 0xdf, 0x80, 1, 0xc0, 0, 0]),
+        Err(Error::ZeroRate)
+    );
+    assert_eq!(packet(&[1, 6, 0xdf, 0x80, 1, 0xc0, 0, 1]), Ok(()));
+    assert_eq!(packet(&[1, 6, 0xdf, 0, 1, 0xc0, 0, 0]), Ok(()));
+    assert_eq!(packet(&[1, 4, 0x5f, 0xc0, 0, 0]), Ok(()));
+}
+
+#[test]
+fn a_splice_point_requires_a_payload() {
+    let mut bytes = adapted(&[4, 0]);
+    assert!(Packet::read(&bytes).is_ok());
+    bytes[3..5].copy_from_slice(&[0x2f, 183]);
+    assert_eq!(Packet::read(&bytes), Err(Error::EmptySplice));
+    bytes[6] = 1;
+    assert!(Packet::read(&bytes).is_ok());
+}
+
+#[test]
 fn only_one_counter_jump_per_discontinuity_state() {
     let mut history = Continuity::default();
     let mut step = |cc: u8, flag| {
@@ -179,7 +201,10 @@ fn only_one_counter_jump_per_discontinuity_state() {
         history.check(&Packet::read(&bytes).unwrap())
     };
     assert_eq!(step(0, 0), Sequence::First);
-    assert_eq!(step(5, 0x80), Sequence::Discontinuity);
+    assert_eq!(
+        step(5, 0x80),
+        Sequence::Discontinuity { counter_jump: true }
+    );
     assert_eq!(
         step(10, 0x80),
         Sequence::Gap {
@@ -188,8 +213,16 @@ fn only_one_counter_jump_per_discontinuity_state() {
         }
     );
     assert_eq!(step(11, 0), Sequence::Next);
-    assert_eq!(step(12, 0x80), Sequence::Discontinuity);
-    assert_eq!(step(1, 0x80), Sequence::Discontinuity);
+    assert_eq!(
+        step(12, 0x80),
+        Sequence::Discontinuity {
+            counter_jump: false
+        }
+    );
+    assert_eq!(
+        step(1, 0x80),
+        Sequence::Discontinuity { counter_jump: true }
+    );
     assert_eq!(step(1, 0x80), Sequence::Duplicate);
     assert_eq!(
         step(8, 0x80),
@@ -231,7 +264,10 @@ fn one_copy_can_repeat_with_a_different_clock() {
     assert_eq!(next(&mut history, &bytes), Sequence::Next);
     bytes[5] |= 0x80;
     bytes[3] = 0x3b;
-    assert_eq!(next(&mut history, &bytes), Sequence::Discontinuity);
+    assert_eq!(
+        next(&mut history, &bytes),
+        Sequence::Discontinuity { counter_jump: true }
+    );
     assert_eq!(next(&mut history, &bytes), Sequence::Duplicate);
 }
 

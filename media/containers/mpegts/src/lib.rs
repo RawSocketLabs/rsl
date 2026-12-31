@@ -117,6 +117,11 @@ impl<'a> Packet<'a> {
             3 if length > 182 => return Err(Error::AdaptationLength),
             _ => Some(Adaptation::read(&bytes[5..5 + length])?),
         };
+        if header.control().value() == 2
+            && adaptation.is_some_and(|field| field.splice_countdown == Some(0))
+        {
+            return Err(Error::EmptySplice);
+        }
         Ok(Self {
             bytes,
             header,
@@ -212,6 +217,12 @@ pub enum Error {
     /// Reserved bits in an adaptation field were not all ones.
     Reserved,
 
+    /// The piecewise rate for a valid legal time window must be positive.
+    ZeroRate,
+
+    /// The packet at a splice point has no payload to finish a frame.
+    EmptySplice,
+
     /// A marker bit in the splice timestamp was clear.
     SpliceMarker,
 
@@ -237,6 +248,8 @@ impl fmt::Display for Error {
             Self::NullHeader => f.write_str("invalid header on a null packet"),
             Self::AdaptationFlags => f.write_str("inconsistent adaptation field flags"),
             Self::Reserved => f.write_str("expected reserved adaptation bits to be set"),
+            Self::ZeroRate => f.write_str("zero rate for a valid legal time window"),
+            Self::EmptySplice => f.write_str("empty payload at a splice point"),
             Self::SpliceMarker => f.write_str("missing splice timestamp marker bit"),
             Self::AdaptationLength => {
                 f.write_str("adaptation length disagrees with the payload flag")

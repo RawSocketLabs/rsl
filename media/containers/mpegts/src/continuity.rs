@@ -21,7 +21,11 @@ pub enum Sequence {
     Duplicate,
 
     /// The discontinuity indicator is set. The counter may jump.
-    Discontinuity,
+    Discontinuity {
+        /// A counter jump was observed here. A time-base change alone
+        /// can set the flag without interrupting the payload sequence.
+        counter_jump: bool,
+    },
 
     /// A counter mismatch, changed retransmission, or a third copy.
     Gap {
@@ -76,7 +80,9 @@ impl Previous {
         let result = if same && !self.repeated {
             Sequence::Duplicate
         } else if !same && signalled && (found == expected || !self.jumped) {
-            Sequence::Discontinuity
+            Sequence::Discontinuity {
+                counter_jump: found != expected,
+            }
         } else if found == expected {
             Sequence::Next
         } else {
@@ -129,7 +135,9 @@ impl Continuity {
                     .adaptation()
                     .is_some_and(super::Adaptation::discontinuity)
                 {
-                    Sequence::Discontinuity
+                    Sequence::Discontinuity {
+                        counter_jump: false,
+                    }
                 } else {
                     Sequence::First
                 }
