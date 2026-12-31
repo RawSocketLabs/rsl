@@ -86,7 +86,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 29);
+    assert_eq!(count, 32);
 }
 
 #[test]
@@ -161,6 +161,63 @@ fn a_file_can_come_and_go_through_pipes() {
     assert_eq!(report["size"], talk.len());
 }
 
+fn rejected_before_reading(folder: &TempDir, arguments: &[&str], expected: &str, exit: i32) {
+    // Nothing ever comes through this pipe, and it does not end before the command does, unless that waits for it.
+    let (reader, writer) = io::pipe().expect("a pipe");
+    let (_ended, ends) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        ends.recv_timeout(Duration::from_secs(20)).ok();
+        drop(writer);
+    });
+    let mut command = rmedia(arguments);
+    let command = command.current_dir(folder.path()).stdin(reader);
+    let output = command.output().expect("it runs");
+    let error = String::from_utf8(output.stderr).expect("text");
+    assert_eq!((&error[..], output.status.code()), (expected, Some(exit)));
+}
+
+#[test]
+fn conversion_rejects_a_bad_destination_before_reading() {
+    let folder = folder(&[]);
+    for (arguments, expected, exit) in [
+        (
+            &["convert", "-", "new.mkv"][..],
+            "error: for sound, choose .wav or .flac. For a silent .mp4 or .mkv file, add --video-only h264\n",
+            2,
+        ),
+        (
+            &["convert", "-", "new.webm", "--video-only", "h264"],
+            "error: --video-only h264 needs an .mp4 or .mkv file\n",
+            2,
+        ),
+        (
+            &[
+                "convert",
+                "-",
+                "new.mkv",
+                "--video-only",
+                "h264",
+                "--fragments",
+                "1",
+            ],
+            "error: only an MP4 file can have --fragments\n",
+            2,
+        ),
+        (
+            &["convert", "-", "-", "--video-only", "h264"],
+            "error: for video into a pipe, add --as mp4 or --as mkv\n",
+            2,
+        ),
+        (
+            &["convert", "-", "-"],
+            "error: a new file that goes into a pipe has no name to say what it is to be: add --as wav or --as flac\n",
+            2,
+        ),
+    ] {
+        rejected_before_reading(&folder, arguments, expected, exit);
+    }
+}
+
 /// It would be a pity to download a film for that.
 #[test]
 fn what_can_not_be_made_is_found_before_anything_is_read() {
@@ -208,16 +265,6 @@ fn what_can_not_be_made_is_found_before_anything_is_read() {
             2,
         ),
         (
-            &["convert", "-", "new.mkv"],
-            "error: rmedia convert only makes WAV and FLAC files yet\n",
-            2,
-        ),
-        (
-            &["convert", "-", "-"],
-            "error: a new file that goes into a pipe has no name to say what it is to be: add --as wav or --as flac\n",
-            2,
-        ),
-        (
             &["thumbnail", "-", "talk.mp4"],
             "rmedia: can't write talk.mp4: its name has to end in .png, .jpg or .jpeg\n",
             1,
@@ -243,18 +290,7 @@ fn what_can_not_be_made_is_found_before_anything_is_read() {
             2,
         ),
     ] {
-        // Nothing ever comes through this pipe, and it does not end before the command does, unless that waits for it.
-        let (reader, writer) = io::pipe().expect("a pipe");
-        let (_ended, ends) = mpsc::channel::<()>();
-        thread::spawn(move || {
-            ends.recv_timeout(Duration::from_secs(20)).ok();
-            drop(writer);
-        });
-        let mut command = rmedia(arguments);
-        let command = command.current_dir(folder.path()).stdin(reader);
-        let output = command.output().expect("it runs");
-        let error = String::from_utf8(output.stderr).expect("text");
-        assert_eq!((&error[..], output.status.code()), (expected, Some(exit)));
+        rejected_before_reading(&folder, arguments, expected, exit);
     }
     let (_, error, code) = run_in(&folder, &["cut", "talk.mp4", "new.mp4"]);
     assert!(error.contains("--from <TIME>"), "{error}");
@@ -298,6 +334,110 @@ fn half_a_file_from_a_pipe_is_kept_and_is_a_failure() {
     let output = command.stdout(writer).output().expect("it runs");
     let error = String::from_utf8(output.stderr).expect("text");
     assert_eq!((&error[..], output.status.code()), (expected, Some(1)));
+}
+
+#[test]
+fn video_conversion_plans_the_same_file_it_writes_and_pipes() {
+    let folder = folder(&["talk.mp4"]);
+    let input = fs::read(folder.path().join("talk.mp4")).expect("read");
+    let options = [
+        "--video-only",
+        "h264",
+        "--track",
+        "0",
+        "--quantizer",
+        "19",
+        "--key-interval",
+        "3",
+        "--from",
+        "0.25",
+        "--to",
+        "0.5",
+        "--fragments",
+        "0",
+    ];
+    let named = [&["convert", "talk.mp4", "short.mp4"], &options[..]].concat();
+    let prepared = run_in(&folder, &[&named[..], &["--plan"]].concat());
+    assert_eq!(prepared.2, Some(0), "{prepared:?}");
+    assert!(prepared.0.contains("encodes track 0"), "{prepared:?}");
+    let path = folder.path().join("short.mp4");
+    assert!(!path.exists());
+    assert_eq!(run_in(&folder, &named), prepared);
+
+    // Eight pictures in this range, with a new fragment at every third.
+    let written = fs::read(&path).expect("written");
+    assert_eq!(written.windows(4).filter(|&w| w == b"moof").count(), 3);
+    let piped = [&["convert", "-", "-", "--as", "mp4"], &options[..]].concat();
+    let (bytes, printed, code) = pipe(&folder, &piped, &input);
+    assert_eq!(code, Some(0), "{printed}");
+    assert_eq!(bytes, written);
+    assert_eq!(
+        printed,
+        prepared
+            .0
+            .replace("short.mp4", "new file")
+            .replace("talk.mp4", "piped input")
+    );
+    let report = report(path.to_str().expect("path"));
+    assert_eq!(report["tracks"].as_array().expect("tracks").len(), 1);
+
+    // Repeating the command cannot replace the destination.
+    let (_, error, code) = run_in(&folder, &named);
+    assert_eq!(code, Some(1));
+    assert!(error.contains("exists already"));
+    assert_eq!(fs::read(path).unwrap(), written);
+}
+
+#[test]
+fn video_options_need_a_video_track_and_a_supported_encoder() {
+    let folder = folder(&["talk.mp4", "badge.webm"]);
+    for arguments in [
+        &["talk.mp4", "out.wav", "--quantizer", "23"][..],
+        &["talk.mp4", "out.wav", "--key-interval", "4"],
+        &["talk.mp4", "out.wav", "--fragments", "0"],
+        &["talk.mp4", "out.mp4", "--video-only", "av1"],
+        &[
+            "talk.mp4",
+            "out.mp4",
+            "--video-only",
+            "h264",
+            "--quantizer",
+            "52",
+        ],
+        &[
+            "talk.mp4",
+            "out.mp4",
+            "--video-only",
+            "h264",
+            "--key-interval",
+            "0",
+        ],
+    ] {
+        let (_, error, code) = run_in(&folder, &[&["convert"], arguments].concat());
+        assert_eq!(code, Some(2), "{arguments:?}: {error}");
+    }
+    let convert = |name, track| {
+        run_in(
+            &folder,
+            &[
+                "convert",
+                name,
+                "out.mp4",
+                "--video-only",
+                "h264",
+                "--track",
+                track,
+            ],
+        )
+    };
+    let (_, error, code) = convert("talk.mp4", "1");
+    assert_eq!(code, Some(1));
+    assert!(error.contains("no video track"), "{error}");
+    let (_, error, code) = convert("badge.webm", "0");
+    assert_eq!(code, Some(1));
+    assert!(error.contains("transparency"), "{error}");
+    assert!(!folder.path().join("out.mp4").exists());
+    assert!(!folder.path().join("out.wav").exists());
 }
 
 #[test]

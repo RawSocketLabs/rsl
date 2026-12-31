@@ -2,7 +2,7 @@
 
 Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, Ogg, FLAC,
 WAV, JPEG and PNG files, makes new files from parts of them without coding anything anew, turns FLAC, Opus and WAV into
-WAV and FLAC, and makes thumbnails of video and images.
+WAV and FLAC, encodes video as H.264 and makes thumbnails of video and images.
 
 ```sh
 cargo install --path media/cli
@@ -243,7 +243,8 @@ more than about two milliseconds.
 
 - Make a QuickTime file of any other kind, an MP4 file of a QuickTime file, or a WebM file of a Matroska file.
 - Copy tags, chapters or subtitles into another kind of file.
-- Convert anything but FLAC, Opus and PCM with whole numbers, or into anything but WAV and FLAC.
+- Convert sound other than FLAC, Opus and PCM with whole numbers, or into anything but WAV and FLAC.
+- Encode a video with sound or subtitles. Use `remux` or `cut` to keep those tracks and the original video.
 - Convert Ogg files with anything but Opus, such as Vorbis, or copy what is in one into another file.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
@@ -373,6 +374,51 @@ RF64, as the first line says then: WAV with room for larger numbers. Programs ha
 
 Into a pipe it goes with `--as wav` or `--as flac`: `rmedia convert talk.flac - --as wav | aplay`. A FLAC file from a
 pipe has no checksum, as that belongs at its start and is only known at the end.
+
+## Convert video to H.264
+
+For a silent video that plays on devices without VP9 or AV1, use `--video-only h264`.
+
+```console
+$ rmedia convert talk.webm silent.mp4 --video-only h264
+silent.mp4  MP4  0:02.002  10.5 kB  42 kb/s
+  0  video  H.264  160x90, 29.97 fps  0:02.002
+encodes track 0 of talk.webm
+```
+
+This takes one track of AV1, VP9, HEVC or H.264 from MP4, Matroska or WebM. If there is more than one video,
+choose one by its number in `rmedia inspect`, as in `--track 0`. The new file contains only the video.
+To keep the pictures as they are and change only the container, use `remux`. Encoding again loses detail.
+
+To start between keyframes and keep just the pictures on screen during one second, use `--from` and `--to`.
+
+```console
+$ rmedia convert talk.mp4 short.mkv --video-only h264 --from 0.25 --to 1.25 --key-interval 15 --quantizer 22
+short.mkv  Matroska  0:01.000  14.4 kB  115 kb/s
+  0  video  H.264  160x90
+encodes track 0 of talk.mp4 from 0:00.250 to 0:01.250
+```
+
+The picture on screen at the start becomes a keyframe. The first and last pictures last only as long as they
+are in the selection. MP4 uses the track clock and Matroska rounds picture boundaries to milliseconds.
+
+- `--key-interval 15` starts a group at least every 15 pictures. The default is 60. Use 1 to seek to any picture
+  without decoding others. With `--fragments 0` in MP4, each group starts a new fragment.
+- `--quantizer 22` asks for more detail than the default of 26, usually at the cost of a larger file. The range
+  is 0 to 51. Even 0 is lossy. The encoder can raise the number to fit the H.264 level.
+- With `-` as the destination, add `--as mp4` or `--as mkv`. Planning encodes the selected pictures into
+  a temporary file before writing any output. Even `--plan` needs this space.
+
+Pictures must be upright, progressive SDR 4:2:0, with even dimensions, square pixels, no extra crop and no
+transparency. The new file has 8 bits per sample. If the source has more, the plan says so.
+
+```console
+$ rmedia convert av1.webm video.mp4 --video-only h264 --plan
+video.mp4  MP4  0:02.000  12.2 kB  49 kb/s
+  0  video  H.264  112x64, 10 fps  0:02.000
+encodes av1.webm
+track 0 was rounded from 10-bit luma and 10-bit chroma to 8 bits
+```
 
 ## Make a picture of a video
 
@@ -689,6 +735,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.mkv -map 0:v -map 0:a -c copy -f mp4 -movflags +frag_keyframe+empty_moov - \| …` | `rmedia remux talk.mkv - --as mp4 \| …` |
 | `ffmpeg -i talk.mp4 -vn -c copy talk.m4a` | `rmedia extract talk.mp4 talk.m4a --audio` |
 | `ffmpeg -i talk.mp4 -map 0:1 -c copy new.mp4` | `rmedia extract talk.mp4 new.mp4 --track 1` |
+| `ffmpeg -i talk.webm -map 0:v:0 -c:v libx264 -qp 26 -g 60 silent.mp4` | `rmedia convert talk.webm silent.mp4 --video-only h264` |
 | `ffmpeg -i talk.flac talk.wav` | `rmedia convert talk.flac talk.wav` |
 | `ffmpeg -i talk.flac -c:a pcm_s24le talk.wav`, if it has 24 bits | the same |
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.flac clip.wav` | `rmedia convert talk.flac clip.wav --from 1:00 --to 2:00` |

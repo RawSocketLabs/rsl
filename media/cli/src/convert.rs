@@ -1,25 +1,29 @@
-//! `rmedia convert`: new files whose sound is decoded, and stored in another way.
+//! `rmedia convert` decodes sound or pictures and encodes a new file.
 
 use std::error::Error;
 use std::io::Write;
+use std::time::Duration;
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use media::{Caveat, Container, ErrorKind};
 
-use crate::cut::Time;
+use crate::cut::{Time, parse_time};
 use crate::files::{As, Files};
 
-/// Decode sound, and store it in another way
+/// Convert sound to WAV or FLAC, or video to H.264
 ///
-/// So far this makes WAV and FLAC files, of other such files, and of a track of MP4, QuickTime, Matroska, WebM and
-/// Ogg files. The sound has to be FLAC, Opus, or PCM with whole numbers. Of FLAC and PCM, the new file has the very same
+/// With --video-only h264, take one AV1, H.264, HEVC or VP9 track and make a silent MP4 or Matroska file.
+/// Pictures must be upright, progressive SDR 4:2:0 with even dimensions, square pixels and no transparency.
+/// Encoding is lossy. Planning encodes the selected pictures into a temporary file, even with --plan.
+///
+/// Otherwise make a WAV or FLAC file. The sound has to be FLAC, Opus, or PCM with whole numbers.
+/// Of FLAC and PCM, the new file has the very same
 /// samples: nothing is rounded, mixed or moved. Of Opus, it has what a decoder makes of it, in 16 bits at 48000 Hz.
 ///
 /// Where some samples are damaged or missing there is silence instead, so all others stay where they were. If the last
 /// are missing, it ends earlier. What is printed says so, and rmedia exits with 1, so that you don't delete the source
 /// by mistake.
 #[derive(Args)]
-#[expect(clippy::doc_markdown, reason = "people read it in a terminal")]
 pub(crate) struct Convert {
     #[command(flatten)]
     files: Files,
@@ -27,7 +31,23 @@ pub(crate) struct Convert {
     #[command(flatten)]
     kind: As,
 
-    /// The track with this number, if there are several with sound. `rmedia inspect` lists them
+    /// Encode only video, leaving out sound and all other tracks
+    #[arg(long, value_name = "CODEC")]
+    video_only: Option<Video>,
+
+    /// H.264 quantizer from 0 to 51. Lower keeps more detail. The default is 26
+    #[arg(long, requires = "video_only", value_name = "QP", value_parser = clap::value_parser!(u8).range(0..=51))]
+    quantizer: Option<u8>,
+
+    /// Maximum pictures between keyframes, by default 60. Use 1 for every picture
+    #[arg(long, requires = "video_only", value_name = "PICTURES", value_parser = clap::value_parser!(u32).range(1..=1_073_741_824))]
+    key_interval: Option<u32>,
+
+    /// Start an MP4 fragment on the first keyframe after at least this much time
+    #[arg(long, requires = "video_only", value_name = "TIME", value_parser = parse_time)]
+    fragments: Option<Duration>,
+
+    /// Use this track number if there are several of the requested kind. `rmedia inspect` lists them
     #[arg(long, value_name = "NUMBER")]
     track: Option<u32>,
 
@@ -35,24 +55,60 @@ pub(crate) struct Convert {
     time: Time,
 }
 
+/// Requested output video codec.
+#[derive(Clone, Copy, ValueEnum)]
+enum Video {
+    H264,
+}
+
 impl Convert {
+    /// Check the destination before waiting for a pipe.
+    fn container(&self) -> Result<Container, Box<dyn Error>> {
+        let container = self.kind.container(&self.files)?;
+        match (self.video_only, container) {
+            (Some(Video::H264), Some(Container::Mp4 { .. })) => Ok(Container::Mp4 {
+                fragments: self.fragments,
+            }),
+            (Some(_), Some(Container::Matroska)) if self.fragments.is_some() => {
+                Err(Files::wrong("only an MP4 file can have --fragments"))
+            }
+            (Some(Video::H264), Some(Container::Matroska)) => Ok(Container::Matroska),
+            (Some(_), None) => Err(Files::wrong(
+                "for video into a pipe, add --as mp4 or --as mkv",
+            )),
+            (Some(Video::H264), _) => {
+                Err(Files::wrong("--video-only h264 needs an .mp4 or .mkv file"))
+            }
+            (None, Some(audio @ (Container::Wav | Container::Flac))) => Ok(audio),
+            (None, None) => Err(Files::wrong(
+                "a new file that goes into a pipe has no name to say what it is to be: add --as wav or --as flac",
+            )),
+            (None, _) => Err(Files::wrong(
+                "for sound, choose .wav or .flac. For a silent .mp4 or .mkv file, add --video-only h264",
+            )),
+        }
+    }
+
     pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
         let range = self.time.range()?;
-        let container = self.kind.container(&self.files)?;
-        let container = container.ok_or_else(|| {
-            Files::wrong("a new file that goes into a pipe has no name to say what it is to be: add --as wav or --as flac")
-        })?;
-        if !matches!(container, Container::Wav | Container::Flac) {
-            return Err(Files::wrong(
-                "rmedia convert only makes WAV and FLAC files yet",
-            ));
-        }
+        let container = self.container()?;
         let source = self.files.open_tracks()?;
         let part = source.range(range);
         let part = match self.track {
             Some(track) => part.keep([track]),
             None => part,
         };
+        if let Some(Video::H264) = self.video_only {
+            let mut job = part.h264();
+            if let Some(qp) = self.quantizer {
+                job = job.quantizer(qp);
+            }
+            if let Some(interval) = self.key_interval {
+                job = job.key_interval(interval);
+            }
+            let new = job.plan_as(container).map_err(Self::explain)?;
+            return self.files.finish(new, None, out);
+        }
         let new = part.convert_as(container).map_err(Self::explain)?;
         let problem = Self::problem(new.caveats());
         self.files.finish(new, problem, out)
@@ -61,10 +117,10 @@ impl Convert {
     /// Says what to do about it, if that is an option of this command.
     fn explain(error: media::Error) -> Box<dyn Error> {
         match error.kind {
-            ErrorKind::SeveralTracks(_) => {
+            ErrorKind::SeveralTracks(_) | ErrorKind::SeveralVideos(_) => {
                 format!("{error}: {}. Choose one with --track", error.kind).into()
             }
-            ErrorKind::NoSound => {
+            ErrorKind::NoSound | ErrorKind::NoTrackOf(_) => {
                 format!("{error}: {}. rmedia inspect lists the tracks", error.kind).into()
             }
             _ => error.into(),
