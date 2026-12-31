@@ -105,6 +105,13 @@ fn buffer<T: Clone>(length: usize, value: T, left: &mut u64) -> Result<Vec<T>, E
     Ok(entries)
 }
 
+impl Frame {
+    /// Space every frame needs for its blocks and the traces of coefficients above them.
+    pub(crate) fn block_bytes(&self) -> u64 {
+        Blocks::most(&self.size) + Edge::bytes(self.size.columns())
+    }
+}
+
 impl<S: Pixel> State<S> {
     /// That of a frame before its first tile, which can take `most` bytes, with all that its blocks can need later. Only
     /// small parts of a fixed size are not counted.
@@ -119,8 +126,9 @@ impl<S: Pixel> State<S> {
         } else {
             0
         };
-        let tables = Blocks::most(size) + Edge::bytes(size.columns());
-        let mut left = most.checked_sub(tables).ok_or(Error::OverLimit(most))?;
+        let mut left = most
+            .checked_sub(frame.block_bytes())
+            .ok_or(Error::OverLimit(most))?;
         let references = References::new(frame, slots, &mut left)?;
         let predictions = inter::Predictions::new(frame, &mut left)?;
         let splits = if (frame.has_block_copy || frame.inter.is_some())

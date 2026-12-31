@@ -228,8 +228,10 @@ impl Decoder {
     fn start(&mut self, frame: Arc<Frame>, time: Option<i64>) -> Result<(), Error> {
         frame.check_width()?;
         let mut left = self.most.saturating_sub(self.bytes());
-        let display = if frame.is_shown {
-            self.display(&frame, left)?
+        let display = if frame.is_shown && frame.grain.is_some() {
+            // Even without padding, the clean reference needs at least as much as the display.
+            let each = left.saturating_sub(frame.block_bytes()) / 2;
+            self.display(&frame, each)?
         } else {
             None
         };

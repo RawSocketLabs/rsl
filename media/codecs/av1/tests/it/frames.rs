@@ -11,8 +11,8 @@ pub(crate) fn sequence(columns: u32, layers: u32) -> Put {
 }
 
 /// A sequence of the same size in which frames can also signal film grain.
-pub(crate) fn grain_sequence(columns: u32) -> Put {
-    sequence_with(columns, 0, "0 0 0", true)
+pub(crate) fn grain_sequence(columns: u32, layers: u32) -> Put {
+    sequence_with(columns, layers, "0 0 0", true)
 }
 
 /// The same with these bits for superres, CDEF and restoration, and the final film grain flag.

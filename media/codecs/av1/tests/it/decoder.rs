@@ -387,7 +387,7 @@ fn pictures_do_not_take_more_than_allowed() {
     // still needs only the reference, just like a frame that disables grain altogether.
     let with_grain = |most, header: Put| {
         let mut decoder = Decoder::new(most);
-        push(&mut decoder, &grain_sequence(1).unit(SEQUENCE), 0).unwrap();
+        push(&mut decoder, &grain_sequence(1, 0).unit(SEQUENCE), 0).unwrap();
         push(&mut decoder, &header.unit(FRAME_HEADER), 0)
     };
     let empty = Shot::KEY
@@ -410,6 +410,23 @@ fn pictures_do_not_take_more_than_allowed() {
     let four = one + 3 * BYTES;
     assert_eq!(read(four - 1, false), (3, error(four - 1)));
     assert_eq!(read(four, false), (4, Ok(())));
+
+    // A lower layer keeps both its clean reference and its grain until a better one is ready.
+    let layer = |spatial, tile: [u8; 2]| grain(Shot::KEY).layer(0, spatial).unit_with(FRAME, &tile);
+    for (most, result, tile) in [(four - 1, error(four - 1), DARK), (four, Ok(()), LIGHT)] {
+        let mut decoder = Decoder::new(most);
+        push(&mut decoder, &grain_sequence(1, 0x301).unit(SEQUENCE), 0).unwrap();
+        push(&mut decoder, &layer(0, DARK), 1).unwrap();
+        assert!(decoder.next_picture().is_none());
+        assert_eq!(push(&mut decoder, &layer(1, LIGHT), 1), result);
+        decoder.finish();
+        let display = brightness(&mut decoder, false);
+        assert!(decoder.next_picture().is_none());
+
+        // Compare with that layer shown on its own.
+        push(&mut decoder, &layer(1, tile), 2).unwrap();
+        assert_eq!(display, brightness(&mut decoder, false));
+    }
 
     // Inter pictures keep one 6-byte displacement per 8x8 square. The next one also needs a projected
     // field and a 64x64 prediction. Refreshing all eight slots never holds eight copies of the field.
@@ -499,7 +516,7 @@ fn brightness(decoder: &mut Decoder, damaged: bool) -> Vec<u8> {
 #[test]
 fn grain_belongs_to_the_display_and_never_the_prediction() {
     let mut decoder = Decoder::new(1 << 20);
-    push(&mut decoder, &grain_sequence(1).unit(SEQUENCE), 0).unwrap();
+    push(&mut decoder, &grain_sequence(1, 0).unit(SEQUENCE), 0).unwrap();
     push(&mut decoder, &grain(REPEATABLE).unit_with(FRAME, &DARK), 1).unwrap();
     let display = brightness(&mut decoder, false);
     assert!(display.iter().any(|&sample| sample != 126));
@@ -520,7 +537,7 @@ fn grain_belongs_to_the_display_and_never_the_prediction() {
 #[test]
 fn grain_preserves_missing_regions_but_runs_after_a_bad_end_mark() {
     let mut decoder = Decoder::new(1 << 20);
-    push(&mut decoder, &grain_sequence(1).unit(SEQUENCE), 0).unwrap();
+    push(&mut decoder, &grain_sequence(1, 0).unit(SEQUENCE), 0).unwrap();
     let open = grain(REPEATABLE);
     push(&mut decoder, &open.unit(FRAME_HEADER), 1).unwrap();
     push(&mut decoder, &delimiter(), 2).unwrap();
@@ -543,7 +560,7 @@ fn an_over_budget_display_still_restores_the_clean_keyframe() {
     const BYTES: u64 = 64 * 64 * 3 / 2;
     const MOST: u64 = BYTES * 8;
     let mut decoder = Decoder::new(MOST);
-    push(&mut decoder, &grain_sequence(2).unit(SEQUENCE), 0).unwrap();
+    push(&mut decoder, &grain_sequence(2, 0).unit(SEQUENCE), 0).unwrap();
     let hidden = Shot {
         is_shown: false,
         tiles: "1 1 0 00",
