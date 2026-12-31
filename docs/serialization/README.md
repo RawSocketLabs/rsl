@@ -242,6 +242,11 @@ Codecs may use temporary storage to meet this guarantee. For example,
 [XML slice encoding](../../codecs/xml/src/encode.rs) stages the complete document
 in a vector before copying it into the caller's slice.
 
+`encode_writer` streams directly to the writer. A late encoding error or an I/O
+error can leave partial output. To keep encoding errors from reaching the stream,
+stage the value with `encode_into` and write the buffer only after encoding succeeds.
+The write itself can still fail partway through.
+
 For byte slices, `bnb::decode::<Command>(bytes)` requires one complete message,
 matching `Command::decode_exact(bytes)`. Reject trailing whole bytes. For bit-packed
 messages, unused bits in the final byte count as padding.
