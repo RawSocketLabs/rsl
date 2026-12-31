@@ -19,6 +19,10 @@ pub struct Rendering {
     /// samples that share one of color.
     pub hidden: Edges,
 
+    /// Position of chroma samples in the source before cropping or rotation, when a
+    /// container supplies it. [`Siting::Unspecified`] keeps the picture's [`Format::siting`].
+    pub source_siting: Siting,
+
     /// How many samples a row has in the end, when the picture is turned.
     pub width: u32,
 
@@ -72,6 +76,7 @@ impl Rendering {
                 top: 0,
                 bottom: 0,
             },
+            source_siting: Siting::Unspecified,
             width,
             height,
             is_mirrored: false,
@@ -401,7 +406,11 @@ impl<'a, S: Sample> Renderer<'a, S> {
             Opacity::Whole | Opacity::OnWhite(_) => None,
         };
 
-        let columns = Columns::new(old, self.to.hidden.left, self.size.0, self.small.0)?;
+        let mut source = *old;
+        if self.to.source_siting != Siting::Unspecified {
+            source.siting = self.to.source_siting;
+        }
+        let columns = Columns::new(&source, self.to.hidden.left, self.size.0, self.small.0)?;
         let mut whole = room(self.size.0 as usize)?;
         // One more than there will be, as the last share of a row has none for it.
         let mut narrow = room(self.small.0 as usize + 1)?;

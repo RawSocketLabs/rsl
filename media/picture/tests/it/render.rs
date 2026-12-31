@@ -50,6 +50,54 @@ fn first(picture: &Picture) -> Vec<u16> {
 }
 
 #[test]
+fn a_container_can_locate_chroma_for_one_rendering_only() {
+    let sample = |plane, x, y| match plane {
+        0 => 128,
+        1 => {
+            if x == 0 {
+                96
+            } else {
+                160
+            }
+        }
+        _ => {
+            if y == 0 {
+                96
+            } else {
+                160
+            }
+        }
+    };
+    let mut format = Format::new(7, 5, Layout::Yuv420, 8);
+    format.color = Color {
+        primaries: 1,
+        transfer: 1,
+        matrix: 1,
+        range: Range::Limited,
+    };
+    format.siting = Siting::TopLeft;
+    let picture = made::<u8>(format, sample);
+    format.siting = Siting::Center;
+    let centered = made::<u8>(format, sample);
+
+    // The placement applies before cutting through a shared sample and turning.
+    let mut to = Rendering::new(4, 6);
+    to.hidden.left = 1;
+    to.hidden.top = 1;
+    to.turn = Turn::Quarter;
+    let render =
+        |source: &Picture, to: &Rendering| rows(&source.rendered(Color::UNKNOWN, to).unwrap());
+    let initial = render(&picture, &to);
+    let expected = render(&centered, &to);
+    assert_ne!(initial, expected);
+    to.source_siting = Siting::Center;
+    assert_eq!(render(&picture, &to), expected);
+    assert_eq!(picture.format().siting, Siting::TopLeft);
+    to.source_siting = Siting::Unspecified;
+    assert_eq!(render(&picture, &to), initial);
+}
+
+#[test]
 fn fine_lines_keep_their_light() {
     // Half of the light is 188, not 128.
     for turn in [0, 1] {
@@ -509,6 +557,7 @@ proptest! {
     fn samples_are_the_mean_light_of_their_area(
         layout in prop::sample::select(&[Layout::Gray, Layout::Yuv420, Layout::Yuv422, Layout::Yuv440, Layout::Yuv411, Layout::Yuv444, Layout::Rgb][..]),
         siting in prop::sample::select(&[Siting::Unspecified, Siting::Left, Siting::Center, Siting::TopLeft, Siting::Top, Siting::BottomLeft, Siting::Bottom][..]),
+        override_siting: bool,
         (width, height) in (1..14_u32, 1..14_u32),
         hidden in (0..3_u32, 0..3_u32, 0..3_u32, 0..3_u32),
         left_out in (0..4_u32, 0..4_u32, 0..4_u32, 0..4_u32),
@@ -525,6 +574,10 @@ proptest! {
     ) {
         let mut format = Format::new(width, height, layout, bits);
         (format.siting, format.chroma_bits) = (siting, chroma_bits);
+        let mut stored = format;
+        if override_siting {
+            stored.siting = Siting::Unspecified;
+        }
         let (left, right, top, bottom) = hidden;
         // No sample of color is cut through.
         let hidden = Edges { left: left * 4, right, top: top * 2, bottom };
@@ -532,7 +585,7 @@ proptest! {
             let place = u32::try_from(x + 32 * (y + 32 * plane)).expect("small");
             (place ^ seed).wrapping_mul(0x9E37_79B1).rotate_left(13).wrapping_mul(0x85EB_CA77)
         };
-        let picture = hiding::<u16>(format, hidden, |plane, x, y| {
+        let picture = hiding::<u16>(stored, hidden, |plane, x, y| {
             u16::try_from(random(plane, x, y) >> (32 - u32::from(format.bits(plane)))).expect("16 bits")
         });
         let alpha = transparency.map(|(bits, partly)| {
@@ -567,6 +620,9 @@ proptest! {
         let (left, right, width) = part(width, left_out.0, left_out.1);
         let (top, bottom, height) = part(height, left_out.2, left_out.3);
         let mut to = Rendering::new(new_width.min(width), new_height.min(height));
+        if override_siting {
+            to.source_siting = siting;
+        }
         to.hidden = Edges { left, right, top, bottom };
         (to.bits, to.primaries, to.transfer) = (new_bits, new_primaries, new_transfer);
         let (small, opaque) = match &alpha {
