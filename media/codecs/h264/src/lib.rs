@@ -76,5 +76,5 @@ pub use setup::Setup;
 pub use slice::{
     Deblocking, List, Mark, Marking, Move, Place, Slice, SliceKind, Smoothed, Structure, Weight,
 };
-pub use unit::{Kind, SizeLen, Unit, Units};
+pub use unit::{Kind, Sei, SizeLen, Unit, Units};
 pub use usability::{Buffering, Timing, Usability};

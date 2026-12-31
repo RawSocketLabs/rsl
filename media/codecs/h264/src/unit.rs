@@ -23,6 +23,25 @@ pub struct Unit<'a> {
     pub bytes: &'a [u8],
 }
 
+/// Message framing and identifiers from one supplemental enhancement
+/// information (SEI) unit. All message bytes remain in [`Unit::bytes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Sei {
+    /// Number of messages in this unit.
+    pub messages: usize,
+
+    /// The sequence parameter set named by a buffering period
+    /// (`seq_parameter_set_id`). Must agree with the primary picture.
+    pub buffering_period: Option<u8>,
+
+    /// The UUID if the only message is unregistered user data (`uuid_iso_iec_11578`).
+    pub unregistered: Option<[u8; 16]>,
+
+    /// Whether any message signals a recovery point.
+    pub recovery_point: bool,
+}
+
 /// What a unit has (`nal_unit_type`, table 7-1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -95,22 +114,19 @@ impl Unit<'_> {
         })
     }
 
-    /// The sequence parameter set named by a buffering period SEI message
-    /// (`seq_parameter_set_id`). Returns `None` for other units and for SEI
-    /// without a buffering period. The value must agree with the primary
-    /// picture, even when the message refers to an already active sequence.
+    /// Read SEI message framing, skipping payloads except for the
+    /// [identifiers](Sei). Other kinds of unit return `None`.
     ///
-    /// Checks the framing of every message in this unit, skipping their
-    /// contents except for the identifier. No HRD delay values are decoded.
-    /// The caller checks that this is the first SEI unit of the access unit
-    /// if the result is `Some`.
+    /// If a buffering period is present, the caller must check that this
+    /// is the first SEI unit of the access unit and that its sequence matches
+    /// the primary picture. This method does not decode HRD delay values.
     ///
     /// # Errors
-    /// If the message framing or identifier is invalid or a buffering
+    /// If the message framing or an identifier is invalid or a buffering
     /// period follows another message in this unit.
     //~ models itu-t-h264#7.3.2.3
     //~ models itu-t-h264#7.4.1.2
-    pub fn buffering_period(&self) -> Result<Option<u8>, Error> {
+    pub fn sei(&self) -> Result<Option<Sei>, Error> {
         if self.kind != Kind::Information {
             return Ok(None);
         }
@@ -118,25 +134,37 @@ impl Unit<'_> {
         let mut rest = payload
             .strip_suffix(&[0x80])
             .ok_or(Error::Value("rbsp_trailing_bits"))?;
-        let mut sequence = None;
-        let mut first = true;
+        let mut sei = Sei {
+            messages: 0,
+            buffering_period: None,
+            unregistered: None,
+            recovery_point: false,
+        };
         loop {
             let kind = Self::sei_number(&mut rest)?;
             let size = Self::sei_number(&mut rest)?;
             let (message, next) = rest.split_at_checked(size).ok_or(Error::Short)?;
-            if kind == 0 {
-                if !first {
-                    return Err(Error::Value("buffering_period"));
-                }
-
+            sei.messages += 1;
+            match kind {
                 // D.1.2 and D.2.2. The unsigned Exp-Golomb identifier
                 // precedes the pairs of initial delay and offset values.
-                sequence = Some(Bits::new(message)?.small(31, "seq_parameter_set_id")?);
+                0 if sei.messages == 1 => {
+                    sei.buffering_period =
+                        Some(Bits::new(message)?.small(31, "seq_parameter_set_id")?);
+                }
+                0 => return Err(Error::Value("buffering_period")),
+                5 => {
+                    let uuid = message.first_chunk::<16>().ok_or(Error::Short)?;
+                    if sei.messages == 1 && next.is_empty() {
+                        sei.unregistered = Some(*uuid);
+                    }
+                }
+                6 => sei.recovery_point = true,
+                _ => {}
             }
             if next.is_empty() {
-                return Ok(sequence);
+                return Ok(Some(sei));
             }
-            first = false;
             rest = next;
         }
     }

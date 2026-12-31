@@ -148,9 +148,14 @@ fn a_setup_has_the_parameter_sets_of_a_track() {
 
 #[test]
 fn buffering_period_names_a_sequence_before_other_messages() {
-    let read = |bytes: &[u8]| Unit::new(bytes).unwrap().buffering_period();
+    let read = |bytes: &[u8]| {
+        Unit::new(bytes)
+            .unwrap()
+            .sei()
+            .map(|s| s.and_then(|sei| sei.buffering_period))
+    };
     assert_eq!(read(&[9, 0xf0]), Ok(None));
-    assert_eq!(read(&[6, 5, 2, 0, 1, 0x80]), Ok(None));
+    assert_eq!(read(&[6, 1, 2, 0, 1, 0x80]), Ok(None));
     assert_eq!(read(&[6, 0, 1, 0xc0, 0x80]), Ok(Some(0)));
     assert_eq!(read(&[6, 0, 2, 4, 0x10, 0x80]), Ok(Some(31)));
     assert_eq!(
@@ -164,6 +169,25 @@ fn buffering_period_names_a_sequence_before_other_messages() {
     unit.extend_from_slice(&[0x88; 253]);
     unit.extend_from_slice(&[3, 1, 255, 0x80]);
     assert_eq!(read(&unit), Ok(Some(1)));
+    assert_eq!(
+        Unit::new(&unit).unwrap().sei().unwrap().unwrap().messages,
+        3
+    );
+}
+
+#[test]
+fn a_uuid_only_identifies_a_single_unregistered_message() {
+    let mut bytes = vec![6, 5, 17];
+    bytes.extend_from_slice(&[42; 16]);
+    bytes.extend_from_slice(&[23, 0x80]);
+    let read = |bytes: &[u8]| Unit::new(bytes).unwrap().sei().unwrap().unwrap();
+    assert_eq!(read(&bytes).unregistered, Some([42; 16]));
+    bytes.pop();
+    bytes.extend_from_slice(&[6, 1, 0xc4, 0x80]);
+    let summary = read(&bytes);
+    assert_eq!(summary.messages, 2);
+    assert_eq!(summary.unregistered, None);
+    assert!(summary.recovery_point);
 }
 
 #[test]
@@ -178,11 +202,9 @@ fn check_every_message_even_after_the_identifier() {
         &[6, 0, 1, 0xc0, 5, 255, 0x80],
         &[6, 0, 1, 0xc0, 5, 255, 1, 0x80],
         &[6, 0, 1, 0xc0, 0, 1, 0xc0, 0x80],
-        &[6, 5, 1, 1, 0, 1, 0xc0, 0x80],
+        &[6, 5, 1, 1, 0x80],
+        &[6, 1, 1, 1, 0, 1, 0xc0, 0x80],
     ] {
-        assert!(
-            Unit::new(bytes).unwrap().buffering_period().is_err(),
-            "{bytes:?}"
-        );
+        assert!(Unit::new(bytes).unwrap().sei().is_err(), "{bytes:?}");
     }
 }

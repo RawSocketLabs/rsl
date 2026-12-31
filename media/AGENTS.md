@@ -102,8 +102,8 @@ and makes thumbnails of video and images.
   `Color::of_profile` (`profile.rs`) compares an ICC profile with the primaries and curves that rendering knows, and
   leaves what is not nearly the same unknown. It doesn't make rendering work with any profile.
 - `codecs/h264/` (`media-h264`) — takes H.264 (ITU-T H.264) apart into units, and reads parameter sets (`sequence_set.rs`,
-  `picture_set.rs`) and headers of slices (`slice.rs`). `Unit::buffering_period` checks SEI message lengths and reads
-  the sequence identifier without interpreting decoder delays. `Sets` keeps a picture parameter
+  `picture_set.rs`) and headers of slices (`slice.rs`). `Unit::sei` checks SEI message lengths and reads
+  the buffering period sequence identifier and single-message user UUID without interpreting decoder delays. `Sets` keeps a picture parameter
   set as bytes until a slice needs it, as where that ends depends on the sequence, which can come later or change.
   What the standard forbids is an error, but for numbers of the usability information that mean "unknown" in practice.
   Slice groups, SP and SI slices and data partitions are refused by name (`Feature`). Doc comments have the names
