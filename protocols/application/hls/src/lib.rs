@@ -111,7 +111,8 @@ impl<'a> Vod<'a> {
     /// # Errors
     ///
     /// Rejects an empty name, `.`, `..`, unsupported characters, an empty
-    /// playlist, empty or out-of-order ranges and unrepresentable durations.
+    /// playlist, empty or out-of-order ranges, zero durations and durations
+    /// whose ceiling in seconds exceeds `u64::MAX`.
     //~ models rfc8216#4.3.3.1
     pub fn new(
         file: &'a str,

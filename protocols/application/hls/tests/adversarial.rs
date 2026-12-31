@@ -21,6 +21,7 @@ fn a_file_name_cannot_introduce_a_tag_or_attribute() {
         "a/b",
         "a\\b",
         "a?b",
+        "file:clip.mp4",
         "a%b",
         "a b",
         "a\"b",
