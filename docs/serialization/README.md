@@ -200,6 +200,31 @@ Default to adjacent tagging. `Ready` writes `{"type":"Ready"}`, `Count(7)` write
 `{"type":"Count","data":7}`, and `Moved { x: 3, y: 5 }` writes
 `{"type":"Moved","data":{"x":3,"y":5}}`. Other layouts and naming controls remain open.
 
+## Wire decoding and application dispatch
+
+Keep `bnb` statically typed. Protocol definitions select variants from wire bytes
+or caller-supplied context. Applications decide how to handle decoded values,
+including extensions. No handler registry or registration step is required in
+`bnb`.
+
+For example, [rtl_tcp](../../protocols/application/rtltcp/src/command.rs) preserves
+an unknown opcode and its parameter. An application can handle a vendor extension
+without changing the five-byte command decoder.
+
+```rust,ignore
+let command = Command::decode_exact(frame)?;
+match command.opcode {
+    Opcode::Other(code) => handle_extension(code, command.param),
+    _ => handle_known(command),
+}
+```
+
+**Preferred interface.** Offer module-specific encode and decode functions alongside
+existing entry points. Preserve the distinction between exact frames and incremental
+prefix reads, the declared layout and context such as the
+[DNS record type and length](../../protocols/application/dns/src/record/record.rs).
+The codec alone cannot infer those values from a payload.
+
 ## Macro cooperation evidence
 
 On 2026-12-31, an isolated `cargo check --offline` with Rust 1.100.0 against
@@ -237,5 +262,5 @@ preserving standalone callers. The probe covered only a plain named struct.
    with Facet, Musli and direct code generation. Study Schemars and Specta for tooling,
    and [ProtoJSON's integer mapping](https://protobuf.dev/programming-guides/json/)
    for cross-language precision. Compare existing IDLs before inventing one.
-   No prototype or benchmarks yet. Measure build time, binary size, allocations,
+   No framework prototype or benchmarks yet. Measure build time, binary size, allocations,
    borrowing, streaming and malformed input before making performance claims.
