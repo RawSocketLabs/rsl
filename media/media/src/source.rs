@@ -230,8 +230,7 @@ impl Source {
             let (stored, coverage) = Wav::read(&mut input, &mut notes)?;
             (Stored::Wav(stored), coverage)
         } else if MpegTs::may_start_with(&input.bytes) {
-            let (stored, coverage) = MpegTs::read(&mut input, &mut notes)?;
-            (Stored::MpegTs(stored), coverage)
+            Self::transport_or_movie(&mut input, &mut notes)?
         } else if Ogg::may_start_with(&input.bytes) {
             let (stored, coverage) = Ogg::read(&mut input, &mut notes)?;
             (Stored::Ogg(stored), coverage)
@@ -283,6 +282,29 @@ impl Source {
             coverage,
             stored,
         })
+    }
+
+    /// A large leading atom can start with 0x47 and coincidentally contain
+    /// a second transport header. Only fall back when a movie could start
+    /// here, and prefer the original diagnostic if neither has tracks.
+    fn transport_or_movie(
+        input: &mut Input<'_>,
+        notes: &mut Notes,
+    ) -> Result<(Stored, Coverage), ErrorKind> {
+        let movie = Reader::new().read(0, input.get(0..Self::START)?).is_ok();
+        let transport = match MpegTs::read(input, notes) {
+            Ok((stored, coverage)) => return Ok((Stored::MpegTs(stored), coverage)),
+            Err(error @ ErrorKind::Io(_)) => return Err(error),
+            Err(error) if !movie => return Err(error),
+            Err(error) => error,
+        };
+        *notes = Notes::default();
+        input.get(0..Self::START)?;
+        match Mp4::read(input, notes) {
+            Ok((stored, coverage)) => Ok((Stored::Mp4(stored), coverage)),
+            Err(error @ ErrorKind::Io(_)) => Err(error),
+            Err(_) => Err(transport),
+        }
     }
 
     /// Whether anything that it should hold can't be read.

@@ -515,3 +515,45 @@ fn a_repeated_map_can_restore_a_program_on_a_shared_pid() {
     assert_eq!(source.tracks().len(), 2);
     assert_eq!(source.notes(), []);
 }
+
+#[test]
+fn a_large_quicktime_atom_can_look_like_transport_packets() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    use super::movie::{Movie, Strip};
+
+    // Keep the PCM samples at their original chunk offset. Move the
+    // index to the end of a sparse file with one large leading mdat.
+    let Clip(mut bytes) = Movie::new(1000, [Strip::pcm(480)]).clip();
+    let start = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
+    let size = u32::from_be_bytes(bytes[start..start + 4].try_into().unwrap()) as usize;
+    let index = bytes[start..start + size].to_vec();
+    bytes[..start + size].fill(0);
+    bytes[..8].copy_from_slice(b"\x47\0\0\x10mdat");
+    bytes[188..192].copy_from_slice(b"\x47\x01\0\x10");
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(&bytes).unwrap();
+    file.seek(SeekFrom::Start(0x4700_0010)).unwrap();
+    file.write_all(&index).unwrap();
+
+    let movie = media::open(file.path()).unwrap();
+    assert_eq!(movie.format(), Format::QuickTime { fragmented: false });
+    assert_eq!(movie.tracks().len(), 1);
+    assert_eq!(movie.tracks()[0].kind, Kind::Audio);
+    assert_eq!(movie.coverage(), &Coverage::Whole);
+    assert_eq!(movie.notes(), []);
+}
+
+#[test]
+fn an_unreadable_movie_candidate_preserves_the_transport_diagnostic() {
+    let mut start = null();
+    start[4..8].copy_from_slice(b"mdat");
+    let error = media::spool(&[start, null()].concat()[..]).unwrap_err();
+    assert!(matches!(
+        error.kind,
+        ErrorKind::NoTrackList(Fault::MpegTs {
+            kind: MpegTsFault::NoDirectory,
+            ..
+        })
+    ));
+}
