@@ -188,8 +188,23 @@ fn a_copy_preserves_the_setup_in_force_at_a_later_sync_sample() {
                 packet(width, &[VPS, &square, PPS, IDR]),
                 packet(width, &[IDR]),
             ];
-            let movie = open(strip(&config, &samples).with_keys(&[0, 1]));
-            let source = as_matroska(&movie);
+            // Construct the source independently, including tracks with no
+            // arrays in CodecPrivate and all parameter sets in the first block.
+            let size = [element(&[0xb0], &[32]), element(&[0xba], &[32])].concat();
+            let track = [
+                entry(1, "V_MPEGH/ISO/HEVC"),
+                element(&[0x63, 0xa2], &config[8..]),
+                element(&[0xe0], &size),
+                element(&[0x23, 0xe3, 0x83], &100_000_000_u32.to_be_bytes()),
+            ]
+            .concat();
+            let mut cluster = element(&[0xe7], &[0]);
+            for (time, data) in [0, 100].into_iter().zip(&samples) {
+                let block = [&[0x81, 0, time, 0x80][..], data].concat();
+                cluster.extend(element(&[0xa3], &block));
+            }
+            let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &cluster);
+            let source = Film::of(&matroska_with("matroska", &[track], &cluster));
             for container in [Container::Matroska, Container::Mp4 { fragments: None }] {
                 let mut bytes = Vec::new();
                 source
