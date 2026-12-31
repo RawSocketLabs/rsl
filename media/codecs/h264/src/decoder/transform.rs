@@ -278,6 +278,27 @@ fn rounded(value: i32) -> i32 {
     value.wrapping_add(32).shr(6)
 }
 
+/// Check the 8-bit limits in 8.5.12.2 before an encoder emits a block.
+/// The even and odd intermediates are the half-sum and half-difference
+/// of two outputs. If both outputs fit, those intermediates fit too.
+pub(crate) fn checked_back(block: [i32; 16]) -> Option<[i32; 16]> {
+    if !block.into_iter().all(|v| i16::try_from(v).is_ok()) {
+        return None;
+    }
+    let rows = four_back(transposed(into_rows(block)));
+    if !rows
+        .iter()
+        .all(|row| row.0.into_iter().all(|v| i16::try_from(v).is_ok()))
+    {
+        return None;
+    }
+    let result: [i32; 16] = from_rows(four_back(transposed(rows)));
+    result
+        .into_iter()
+        .all(|v| (-32_768..=32_735).contains(&v))
+        .then(|| result.map(rounded))
+}
+
 /// Each column of a block of 4x4.
 fn four_back([a, b, c, d]: [Row<4>; 4]) -> [Row<4>; 4] {
     let even = [a + c, a - c];

@@ -4,7 +4,7 @@ use media_picture::Frame;
 
 use crate::decoder::canvas::Canvas;
 use crate::decoder::quantizer::Quantizer;
-use crate::decoder::transform::{Scale, Scales, Scan, Transform, hadamard_four, hadamard_two};
+use crate::decoder::transform::{Scale, Scales, Scan, checked_back, hadamard_four, hadamard_two};
 
 use super::prediction::Place;
 
@@ -106,38 +106,55 @@ impl Frequencies {
 
 impl Levels {
     /// Put exactly what the decoder will see next to the next macroblock.
-    pub(super) fn reconstruct(&self, frame: &mut Frame<u8>, place: Place, steps: Steps<'_>) {
+    pub(super) fn reconstruct(
+        mut self,
+        frame: &mut Frame<u8>,
+        place: Place,
+        steps: Steps<'_>,
+    ) -> Option<()> {
         let mut y = [0; 16];
         for (level, at) in self.luma_dc.iter().zip(Scan::FRAME.four) {
             y[usize::from(at)] = *level;
         }
         let dc = steps.luma.luma_dc(y);
-        let (canvas, at) = place.canvas(frame, 0);
-        Self::add(canvas, at, steps.luma, &self.luma, dc);
+        // A retry needs the original prediction. Replace the levels
+        // with residuals, then add them only when all three planes fit.
+        Self::restore(steps.luma, &mut self.luma, dc)?;
         for i in 0..2 {
             let dc = steps.color.chroma_dc_four(self.color_dc[i]);
-            let (canvas, at) = place.canvas(frame, i + 1);
-            Self::add(canvas, at, steps.color, &self.color[i], dc);
+            Self::restore(steps.color, &mut self.color[i], dc)?;
         }
+        let (canvas, at) = place.canvas(frame, 0);
+        Self::add(canvas, at, &self.luma);
+        for (i, blocks) in self.color.iter().enumerate() {
+            let (canvas, at) = place.canvas(frame, i + 1);
+            Self::add(canvas, at, blocks);
+        }
+        Some(())
     }
 
-    fn add<const N: usize>(
-        mut canvas: Canvas<'_, u8>,
-        start: usize,
+    fn restore<const N: usize>(
         scale: Scale<'_, 16>,
-        blocks: &[Block; N],
+        blocks: &mut [Block; N],
         dc: [i32; N],
-    ) {
-        let width = if N == 16 { 4 } else { 2 };
-        for (i, block) in blocks.iter().enumerate() {
-            let at = start + (i / width) * 4 * canvas.stride + i % width * 4;
+    ) -> Option<()> {
+        for (i, block) in blocks.iter_mut().enumerate() {
             let mut scaled = [0; 16];
             scaled[0] = dc[i];
             for (&level, index) in block.iter().zip(Scan::FRAME.four).skip(1) {
                 let target = usize::from(index);
                 scaled[target] = scale.level(level, target);
             }
-            canvas.add::<4>(at, &scaled.back());
+            *block = checked_back(scaled)?;
+        }
+        Some(())
+    }
+
+    fn add<const N: usize>(mut canvas: Canvas<'_, u8>, start: usize, blocks: &[Block; N]) {
+        let width = if N == 16 { 4 } else { 2 };
+        for (i, block) in blocks.iter().enumerate() {
+            let at = start + (i / width) * 4 * canvas.stride + i % width * 4;
+            canvas.add::<4>(at, block);
         }
     }
 }
@@ -146,6 +163,25 @@ impl Levels {
 mod tests {
     use super::*;
     use crate::Scaling;
+    use crate::decoder::transform::Transform;
+
+    #[test]
+    fn inverse_transform_leaves_room_for_rounding() {
+        for (dc, valid) in [
+            (-32_769, false),
+            (-32_768, true),
+            (32_735, true),
+            (32_736, false),
+        ] {
+            let mut block = [0; 16];
+            block[0] = dc;
+            assert_eq!(checked_back(block).is_some(), valid);
+        }
+        let mut block = [0; 16];
+        block[0] = 16_384;
+        block[8] = 16_384;
+        assert!(checked_back(block).is_none());
+    }
     use core::array;
 
     #[test]

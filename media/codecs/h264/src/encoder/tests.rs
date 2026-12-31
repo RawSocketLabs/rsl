@@ -6,10 +6,20 @@ use media_picture::{Edges, Format, Frame, Layout, Picture};
 
 #[test]
 fn every_quantizer_and_coded_edge_reconstructs_exactly() {
+    reconstruction(false);
+}
+
+#[test]
+fn coarser_scales_for_high_detail_also_reconstruct_exactly() {
+    reconstruction(true);
+}
+
+fn reconstruction(high_detail: bool) {
     let mut seed = 141_u32;
     for qp in 0..=51 {
         let f = Format::new(50, 42, Layout::Yuv420, 8);
-        let mut encoder = Encoder::new(f, (24, 1), qp).unwrap();
+        let rate = if high_detail { 24 } else { 1 };
+        let mut encoder = Encoder::new(f, (rate, 1), qp).unwrap();
         let setup = Setup::new(encoder.setup()).unwrap();
         let width = setup.size_len;
         let mut sets = Sets::new();
@@ -20,6 +30,10 @@ fn every_quantizer_and_coded_edge_reconstructs_exactly() {
         for plane in 0..3 {
             for (y, row) in input.stored_mut(plane).rows_mut().enumerate() {
                 for (x, value) in row.iter_mut().enumerate() {
+                    if !high_detail {
+                        *value = (80 + x + y + plane).to_le_bytes()[0];
+                        continue;
+                    }
                     seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                     *value = match (x / 16 + y / 16 + plane) % 5 {
                         0 => 0,
@@ -40,9 +54,16 @@ fn every_quantizer_and_coded_edge_reconstructs_exactly() {
         let mut sample = Vec::new();
         encoder.encode(&Picture::from(input), &mut sample).unwrap();
         assert!(sample.len() - 4 <= encoder.headers.bytes);
-        let mut decoder = Decoder::new(sets, 1 << 20);
+        let mut decoder = Decoder::new(sets.clone(), 1 << 20);
         for unit in Units::sized(&sample, width) {
-            decoder.push(&unit.unwrap(), None).unwrap();
+            let unit = unit.unwrap();
+            let actual = sets.slice(&unit).unwrap().quantizer;
+            if high_detail {
+                assert!(actual >= qp.cast_signed());
+            } else {
+                assert_eq!(actual, qp.cast_signed());
+            }
+            decoder.push(&unit, None).unwrap();
         }
         decoder.finish();
         let shown = decoder.next_picture().unwrap();

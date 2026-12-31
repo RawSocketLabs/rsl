@@ -141,26 +141,24 @@ impl Slice<'_> {
         let modes = samples.intra(place, self.frame);
         let differences = samples.differences(place, self.frame);
         let mark = self.out.mark();
-        let mut qp = self.quality.qp;
+        let mut quality = self.quality;
         loop {
+            let qp = quality.qp;
             let steps = Steps::new(self.scales, qp);
-            let levels = differences.levels(steps, self.quality.minimum);
+            let levels = differences.levels(steps, quality.minimum);
             let pattern = levels.pattern();
             self.out.intra(&modes, pattern, qp, self.prior);
             let mut counts = *near;
             if counts.write(self.out, &levels, pattern).is_ok()
                 && self.out.mark().bits - mark.bits <= 3200
+                && levels.reconstruct(self.frame, place, steps).is_some()
             {
-                levels.reconstruct(self.frame, place, steps);
                 self.prior = qp;
                 *near = counts;
                 return Ok(());
             }
-            if qp == 51 {
-                return Err(EncodeError::Level);
-            }
             self.out.rewind(mark);
-            qp = (qp + 3).min(51);
+            quality.coarsen(3)?;
         }
     }
 }

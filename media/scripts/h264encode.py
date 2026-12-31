@@ -93,6 +93,11 @@ def check(args, seed, temp):
     rate = [Fraction(24), Fraction(25), Fraction(30_000, 1001), Fraction(60)][seed % 4]
     qp = seed % 52
     frames = pictures(width, height, count, seed)
+    return check_frames(args, temp, frames, width, height, rate, qp)
+
+
+def check_frames(args, temp, frames, width, height, rate, qp):
+    count = len(frames)
     stream = rust(args.examples, frames, width, height, rate, qp)
     clip = temp / "clip.h264"
     raw = temp / "decoded.yuv"
@@ -156,7 +161,7 @@ def motion(w, h, count):
 def quality(examples):
     w, h, count, rate = 320, 180, 60, Fraction(30)
     frames = motion(w, h, count)
-    print("encoder,qp,kbit_per_second,luma_psnr_db")
+    print("encoder,requested_qp,kbit_per_second,luma_psnr_db")
     for qp in [18, 26, 34, 42]:
         for name, stream in [
             ("media-h264", rust(examples, frames, w, h, rate, qp)),
@@ -183,6 +188,12 @@ def main():
         parser.error("give a positive count and nonnegative seed")
     total = samples = 0
     with TemporaryDirectory() as temp:
+        # Without the range check in 8.5.12.2, the inverse transform can
+        # reach 32768 here. A 16-bit decoder then shows black for white.
+        pattern = ("0110", "1010", "1110", "0000")
+        luma = bytes(255 * int(pattern[y % 4][x % 4]) if x >= 16 else 0
+                     for y in range(16) for x in range(32))
+        check_frames(args, Path(temp), [luma + bytes([128]) * 256], 32, 16, Fraction(1), 51)
         for seed in range(args.seed, args.seed + args.count):
             try:
                 count, size = check(args, seed, Path(temp))

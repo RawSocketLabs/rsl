@@ -157,6 +157,52 @@ fn a_rejected_picture_changes_neither_the_output_nor_the_next_id() {
 }
 
 #[test]
+fn reducing_the_tick_duration_can_make_a_large_rate_fit() {
+    for (n, d) in [(3_000_000_001, 100_000_000), (u32::MAX, u32::MAX - 1)] {
+        let encoder = Encoder::new(format(16, 16), (n, d), 26).unwrap();
+        let (sets, _) = sets(&encoder);
+        let timing = sets
+            .sequences()
+            .next()
+            .unwrap()
+            .usability
+            .as_ref()
+            .unwrap()
+            .timing
+            .unwrap();
+        assert_eq!((timing.scale, timing.units), (n, d / 2));
+    }
+}
+
+#[test]
+fn parameter_sets_fit_in_the_first_access_unit() {
+    let f = Format::new(48, 48, Layout::Yuv420, 8);
+    let mut encoder = Encoder::new(f, (3, 1), 19).unwrap();
+    let setup = Setup::new(encoder.setup()).unwrap();
+    let sets = setup
+        .sets
+        .iter()
+        .map(|unit| unit.bytes.len())
+        .sum::<usize>();
+    assert_eq!(encoder.setup()[3], 10);
+    assert_eq!(encoder.setup().len(), sets + 11);
+    let mut sample = Vec::new();
+    let mut seed = 1_u32;
+    for _ in 0..8 {
+        let mut input = Frame::<u8>::new(f, Edges::default(), 1 << 20).unwrap();
+        for i in 0..3 {
+            for v in input.stored_mut(i).rows_mut().flatten() {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *v = seed.to_be_bytes()[0];
+            }
+        }
+        let picture = Picture::from(input);
+        encoder.encode(&picture, &mut sample).unwrap();
+        assert!(sets + sample.len() - 4 <= 384 * 9 / 2);
+    }
+}
+
+#[test]
 fn refuses_unrepresentable_inputs_before_allocating() {
     let f = format(16, 16);
     for size in [
@@ -171,7 +217,7 @@ fn refuses_unrepresentable_inputs_before_allocating() {
             Some(EncodeError::Format)
         );
     }
-    for rate in [(0, 1), (1, 0), (u32::MAX, u32::MAX - 1)] {
+    for rate in [(0, 1), (1, 0), (u32::MAX, u32::MAX - 2)] {
         assert_eq!(Encoder::new(f, rate, 26).err(), Some(EncodeError::Rate));
     }
     assert_eq!(

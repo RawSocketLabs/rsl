@@ -227,9 +227,13 @@ impl Quality {
     /// Quantization steps double every six points. At the last scale,
     /// successively omit the smallest AC levels. Keep all block means.
     fn reduce(&mut self, bytes: usize, budget: usize) -> Result<(), EncodeError> {
+        let doublings = (bytes / budget).ilog2().to_le_bytes()[0];
+        self.coarsen(3 + 6 * doublings)
+    }
+
+    fn coarsen(&mut self, increment: u8) -> Result<(), EncodeError> {
         if self.qp < 51 {
-            let doublings = (bytes / budget).ilog2().to_le_bytes()[0];
-            self.qp = (self.qp + 3 + 6 * doublings).min(51);
+            self.qp = self.qp.saturating_add(increment).min(51);
         } else if self.minimum < 32 {
             self.minimum *= 2;
         } else {

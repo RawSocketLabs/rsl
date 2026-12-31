@@ -57,7 +57,9 @@ uv run media/scripts/h264encode.py target/release/examples --count 572 --openh26
 On the [generated motion clip](../../scripts/h264encode.py), a square crosses a scrolling
 pattern for 60 frames at 320×180 and 30 fps. Both encoders make an all-intra stream.
 x264 uses the medium preset, Baseline, a single thread and an I/P quantizer ratio
-of one. Rates include all Annex B bytes. PSNR uses the mean squared error over
+of one. Rates include all Annex B bytes. Rust writes the parameter sets once,
+x264 before each picture. Rust can increase the requested QP to fit level limits.
+PSNR uses the mean squared error over
 all luma samples and a peak value of 255. PyAV 19.1.0 supplied libavcodec 63.24.100.
 
 | Requested QP | Rust kbit/s | Rust Y-PSNR (dB) | x264 kbit/s | x264 Y-PSNR (dB) |

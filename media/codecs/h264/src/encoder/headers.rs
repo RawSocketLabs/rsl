@@ -74,7 +74,13 @@ impl Headers {
             (a, b) = (b, a % b);
         }
         let (n, d) = (n / a, d / a);
-        let scale = n.checked_mul(2).ok_or(EncodeError::Rate)?;
+        // Reduce the ratio of clock ticks to frames as well. Only an
+        // even denominator can cancel the two ticks per frame.
+        let (scale, units) = if d.is_multiple_of(2) {
+            (n, d / 2)
+        } else {
+            (n.checked_mul(2).ok_or(EncodeError::Rate)?, d)
+        };
         let (level, bytes) = Self::level(across, down, n, d)?;
         let mut headers = Self {
             setup: Vec::new(),
@@ -82,7 +88,15 @@ impl Headers {
             down,
             bytes,
         };
-        headers.write(format, level, scale, d)?;
+        headers.write(format, level, scale, units)?;
+
+        // Allow both parameter sets in band (A.3.1 c, d). The avcC
+        // wrapper adds six initial bytes, a PPS count and two u16 sizes.
+        let sets = headers.setup.len() - 11;
+        headers.bytes = bytes
+            .checked_sub(sets)
+            .filter(|&n| n != 0)
+            .ok_or(EncodeError::Level)?;
         Ok(headers)
     }
 
@@ -96,7 +110,7 @@ impl Headers {
     }
 
     /// Keep enough room for at least 20 bytes per macroblock where possible.
-    /// Every frame fits both the first and subsequent VCL size bounds of
+    /// Every frame fits both the first and subsequent access unit size bounds of
     /// A.3.1 and its share of `MaxBR`. `MaxCPB` is at least a second of `MaxBR`.
     fn level(across: u32, down: u32, n: u32, d: u32) -> Result<(u8, usize), EncodeError> {
         let count = u64::from(across * down);
