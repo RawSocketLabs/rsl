@@ -112,6 +112,8 @@ and images.
 - `codecs/vp9/` (`media-vp9`) — `Frames` splits a packet using its superframe index. `Headers` reads each frame
   in coding order, including hidden ones, and remembers the description in each of eight slots. Reading a frame
   that shows an earlier one leaves the decoding history intact. `Tiles` gives each tile and its position.
+  `Frame::coding` reads the compressed header, including its updates to probabilities. `boolean.rs` implements
+  the arithmetic decoder. `vp9tables.py` regenerates `defaults.rs` from the pinned edition of the standard.
 - `codecs/png/` (`media-png`) — an encoder of PNG images from a gray or RGB `Picture`. It converts nothing: another
   layout or depth is an error. How opaque it is comes as a gray picture of its own. Each row gets the filter that leaves
   the smallest numbers (`filter.rs`), and `compression` does the rest. sRGB is written as an `sRGB` chunk, other known

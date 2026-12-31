@@ -44,9 +44,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Header::Again { slot, .. } => writeln!(output, "again={slot}")?,
                 Header::New(frame) => {
                     let (columns, rows) = frame.tiles.dimensions();
+                    let coding = frame.coding()?;
                     writeln!(
                         output,
-                        "key={} resilient={} refresh={} context={} save={} adaptive={} filter={} sharp={} quantizer={} segments={} tiles={columns}x{rows} compressed={}",
+                        "key={} resilient={} refresh={} context={} save={} adaptive={} filter={} sharp={} quantizer={} segments={} tiles={columns}x{rows} compressed={} transforms={:?} references={:?}",
                         u8::from(frame.kind == FrameKind::Key),
                         u8::from(frame.is_error_resilient),
                         frame.refreshes,
@@ -57,7 +58,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                         frame.filter.sharpness,
                         frame.quantizer.base,
                         u8::from(frame.segmentation.is_enabled),
-                        frame.compressed.len()
+                        frame.compressed.len(),
+                        coding.transforms,
+                        coding.references
                     )?;
                 }
                 _ => return Err("unknown VP9 header".into()),
