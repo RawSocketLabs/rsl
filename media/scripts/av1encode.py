@@ -24,6 +24,7 @@ from tempfile import TemporaryDirectory
 import av
 import numpy as np
 
+import av1check
 from h264encode import compare, motion
 
 
@@ -61,7 +62,20 @@ def output(command, data=b""):
 
 
 def rust(examples, frames, w, h, index, interval):
-    return output([examples / "av1_encode", str(w), str(h), str(index), str(interval)], b"".join(frames))
+    stream = output([examples / "av1_encode", str(w), str(h), str(index), str(interval)], b"".join(frames))
+
+    # Check the bitstream even in quality runs. Decoders can all agree
+    # with each other when an encoder silently ignores the requested index.
+    model = av1check.Model()
+    indices = []
+    for kind, layer, body, _ in av1check.units(stream):
+        # The model only reads headers. Avoid expanding a whole tile into a bit string.
+        reader = av1check.Reader(av1check.Given(body[:4096]))
+        model.unit(reader, kind, layer)
+        indices.extend(value for _, name, _, value in reader.log if name == "base_q_idx")
+    if indices != [index] * len(frames):
+        raise ValueError(f"expected {len(frames)} pictures at index {index}, got {indices}")
+    return stream
 
 
 def check(args, path, frames, w, h, index):
@@ -129,6 +143,8 @@ def quality(args):
             for frame in islice(clip.decode(video=0), count):
                 if not frames:
                     w, h = frame.width, frame.height
+                    if max(w, h) > 4096 or ((w + 63) // 64) * ((h + 63) // 64) > 64 * 36:
+                        raise ValueError(f"{w}x{h} exceeds the Rust encoder's size limit")
                     if w % 2 or h % 2 or min(w, h) < 64:
                         raise ValueError("use even dimensions of at least 64 for SVT-AV1")
                 frames.append(visible(frame, w, h))
@@ -163,6 +179,7 @@ def main():
     parser.add_argument("--quality", action="store_true")
     parser.add_argument("--quality-clip", type=Path)
     args = parser.parse_args()
+    args.examples = args.examples.resolve()
     if args.count < 1 or args.seed < 0:
         parser.error("give a positive count and nonnegative seed")
     if not 1 <= args.key_interval < 2**31:
@@ -178,6 +195,7 @@ def main():
             except Exception as error:
                 raise RuntimeError(
                     f"failed at --key-interval {args.key_interval} --seed {seed} --count 1"
+                    + (" --aom" if args.aom else "")
                 ) from error
         extra = [
             ([bytes([0, 128, 255])] * 2, 1, 1, 0),

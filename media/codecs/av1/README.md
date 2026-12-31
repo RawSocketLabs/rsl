@@ -63,7 +63,8 @@ uv run media/scripts/av1encode.py target/release/examples --quality-clip LTRPSPS
 ```
 
 The [check](../../scripts/av1encode.py) exercises every quantizer index by
-default. It compares dimensions, keyframe positions and frame counts with
+default. The independent header parser checks the quantizer of each Rust picture,
+including the quality runs. The script compares dimensions, keyframe positions and frame counts with
 dav1d through PyAV. Every visible sample must match the Rust decoder, and
 at index zero the original input. `--aom` adds an independent decode with
 the system FFmpeg built with libaom. Use `--seed N --count 1` to repeat a
