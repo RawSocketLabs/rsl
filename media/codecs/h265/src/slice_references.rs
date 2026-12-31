@@ -1,0 +1,123 @@
+//! The short- and long-term reference picture sets selected by one slice.
+
+use alloc::vec::Vec;
+
+use crate::bits::Bits;
+use crate::{Error, LongTerm, SequenceSet, ShortTerm};
+
+/// The references selected by a slice, including pictures retained for
+/// later use. Picture order counts are relative to the current picture.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct References {
+    /// Index when the whole short-term set was taken from the SPS.
+    pub short_term_index: Option<u8>,
+
+    /// Short-term deltas, nearest negative first, then nearest positive.
+    pub short_term: Vec<ShortTerm>,
+
+    /// Long-term entries in slice header order.
+    pub long_term: Vec<LongReference>,
+}
+
+/// One selected long-term reference picture (7.4.7.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LongReference {
+    /// Index when the low bits and use flag came from the SPS.
+    pub index: Option<u8>,
+
+    /// Low bits of the picture order count.
+    pub poc_lsb: u16,
+
+    /// Whether the current picture uses this reference.
+    pub used: bool,
+
+    /// Accumulated `DeltaPocMsbCycleLt`. When absent, match only the
+    /// low bits. An explicit zero instead selects the current cycle.
+    pub cycles: Option<u32>,
+}
+
+impl References {
+    pub(crate) fn read(bits: &mut Bits<'_>, seq: &SequenceSet, limit: u8) -> Result<Self, Error> {
+        let candidates = &seq.short_term;
+        let (short_term_index, short_term) = if bits.flag()? {
+            let id = bits.choice(candidates.len(), "short_term_ref_pic_set_idx")?;
+            (Some(id), candidates[usize::from(id)].clone())
+        } else {
+            (None, ShortTerm::read(bits, candidates, limit, true)?)
+        };
+
+        // The SPS may use larger intermediate predictions. Its selected
+        // set must fit this temporal sublayer, including unused entries.
+        let remaining = usize::from(limit)
+            .checked_sub(short_term.len())
+            .ok_or(Error::Value("NumDeltaPocs"))?;
+        let long_term = if let Some(choices) = &seq.long_term {
+            LongReference::read(bits, choices, seq.poc_bits, remaining)?
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            short_term_index,
+            short_term,
+            long_term,
+        })
+    }
+
+    /// Number of distinct entries used by this picture (`NumPicTotalCurr`).
+    #[must_use]
+    pub fn used(&self) -> usize {
+        self.short_term.iter().filter(|r| r.used).count()
+            + self.long_term.iter().filter(|r| r.used).count()
+    }
+}
+
+impl LongReference {
+    fn read(
+        bits: &mut Bits<'_>,
+        choices: &[LongTerm],
+        width: u8,
+        remaining: usize,
+    ) -> Result<Vec<Self>, Error> {
+        let available =
+            u32::try_from(choices.len()).map_err(|_| Error::Limit("long-term candidates"))?;
+        let slots = u32::try_from(remaining).map_err(|_| Error::Limit("reference pictures"))?;
+        let from_sps = if choices.is_empty() {
+            0
+        } else {
+            bits.limited(available.min(slots), "num_long_term_sps")?
+        };
+        let explicit = bits.limited(slots - from_sps, "num_long_term_pics")?;
+        let mut entries = Vec::with_capacity((from_sps + explicit) as usize);
+        let mut cycle = 0;
+        for i in 0..from_sps + explicit {
+            let (index, poc_lsb, used) = if i < from_sps {
+                let index = bits.choice(choices.len(), "lt_idx_sps")?;
+                let selected = choices[usize::from(index)];
+                (Some(index), selected.poc_lsb, selected.used)
+            } else {
+                (None, bits.word(u32::from(width))?, bits.flag()?)
+            };
+
+            // The two groups accumulate independently. An absent cycle
+            // contributes zero even though this entry matches by LSB only.
+            if i == from_sps {
+                cycle = 0;
+            }
+            let cycles = if bits.flag()? {
+                cycle += bits.limited(1 << (32 - width), "delta_poc_msb_cycle_lt")?;
+                Some(cycle)
+            } else {
+                None
+            };
+            entries.push(Self {
+                index,
+                poc_lsb,
+                used,
+                cycles,
+            });
+        }
+        Ok(entries)
+    }
+}

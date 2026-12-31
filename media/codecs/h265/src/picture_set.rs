@@ -20,6 +20,10 @@ pub struct PictureSet {
     /// Number used in slice headers, from 0 to 63.
     pub id: u8,
 
+    /// Temporal sublayer of the unit. A slice at a lower temporal ID
+    /// cannot select this parameter set.
+    pub temporal: u8,
+
     /// Number of the sequence parameter set.
     pub sequence_id: u8,
 
@@ -201,6 +205,7 @@ impl PictureSet {
         }
         Ok(Self {
             id,
+            temporal: unit.temporal,
             sequence_id,
             dependent_segments,
             output_flag_present,

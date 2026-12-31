@@ -18,7 +18,7 @@ pub enum Error {
     /// The named quantity exceeds this implementation's limit.
     Limit(&'static str),
 
-    /// A parameter set belongs to an unsupported enhancement layer.
+    /// A parameter set or slice belongs to an unsupported enhancement layer.
     Layer(u8),
 
     /// No video parameter set is stored at this ID.
@@ -29,6 +29,9 @@ pub enum Error {
 
     /// No picture parameter set is stored at this ID.
     MissingPicture(u8),
+
+    /// A known extension changes slice syntax that is not supported.
+    Extension(&'static str),
 
     /// The first nonzero byte does not finish a start code.
     NoStart,
@@ -54,6 +57,7 @@ impl fmt::Display for Error {
             Self::MissingVideo(id) => write!(f, "missing H.265 video parameter set {id}"),
             Self::MissingSequence(id) => write!(f, "missing H.265 sequence parameter set {id}"),
             Self::MissingPicture(id) => write!(f, "missing H.265 picture parameter set {id}"),
+            Self::Extension(name) => write!(f, "unsupported H.265 {name} extension"),
             Self::NoStart => f.write_str("missing H.265 start code"),
             Self::Version(version) => write!(f, "unknown H.265 configuration version {version}"),
             Self::Value(field) => write!(f, "invalid H.265 {field}"),

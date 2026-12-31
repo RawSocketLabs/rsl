@@ -104,11 +104,23 @@ impl Put {
             .bits("0 0")
     }
 
-    pub(crate) fn finish(mut self, number: u8) -> Vec<u8> {
+    pub(crate) fn aligned(mut self) -> Self {
         self.0.push(1);
         self.0.resize(self.0.len().next_multiple_of(8), 0);
+        self
+    }
+
+    pub(crate) fn data(mut self, bytes: &[u8]) -> Self {
+        for &byte in bytes {
+            self = self.u(8, u32::from(byte));
+        }
+        self
+    }
+
+    pub(crate) fn finish(self, number: u8) -> Vec<u8> {
+        let aligned = self.aligned();
         let mut bytes = vec![number << 1, 1];
-        for group in self.0.as_chunks::<8>().0 {
+        for group in aligned.0.as_chunks::<8>().0 {
             let byte = group.iter().fold(0, |n, &b| n * 2 + b);
             if byte <= 3 && bytes.ends_with(&[0, 0]) {
                 bytes.push(3);

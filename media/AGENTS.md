@@ -98,6 +98,9 @@ and images.
   `PictureSet` reads the picture tools without requiring a sequence first. `PictureSet::grid` checks the
   pair and derives tile boundaries for `Grid::tile_scan` and `Grid::raster`. `Sets` accepts the parameter
   sets in any order. Resolve a picture ID at use time so replacements and invalidations take effect.
+  `Sets::slice` reads a slice segment header, including predictions and filters for independent segments.
+  Entry points are byte positions in both the stored unit and the unescaped payload. Dependent segments
+  leave inherited fields to the caller.
 - `codecs/av1/` (`media-av1`) — takes AV1 apart into units (`unit.rs`), and reads the headers of sequences (`sequence.rs`)
   and frames (`frame/`). `Units::new` reads low-overhead streams and `Units::annex_b` reads length-delimited ones.
   `Setup` reads the AV1 configuration in MP4 or Matroska. `Units::colors` reads through the first header's
@@ -304,6 +307,7 @@ media/scripts/pngdecodecheck.py "$TMPDIR/pngd"    # what media-png decodes must 
 media/scripts/jpegcheck.py "$TMPDIR/jpeg"      # files of media-jpeg must be as good as those of libjpeg, and as small
 media/scripts/jpegdecodecheck.py "$TMPDIR/jpegd"   # what media-jpeg decodes must be what ffmpeg and libjpeg do, or one off
 cargo run -p media-h265 --example units -- video.hevc
+cargo run -p media-h265 --example slices -- video.hevc
 media/scripts/h264check.py video.h264          # media-h264 must read the numbers that ffmpeg does
 media/scripts/h264pictures.py --random 10000   # and decode streams that the script makes up to the samples that ffmpeg does
 media/scripts/av1check.py target/release/examples/headers "$TMPDIR/av1" --random 3000    # media-av1 must read what ffmpeg does

@@ -2,6 +2,7 @@
 
 mod picture_set;
 mod put;
+mod segment;
 mod sequence_set;
 mod sets;
 mod setup;

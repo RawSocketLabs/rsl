@@ -163,7 +163,7 @@ impl<'a> Unit<'a> {
 
 /// The next emulation prevention byte. A final 00 00 03 is how an encoder
 /// can end the payload in a pair of zeros without ending the unit in zero.
-fn escape(bytes: &[u8]) -> Result<Option<usize>, Error> {
+pub(crate) fn escape(bytes: &[u8]) -> Result<Option<usize>, Error> {
     let mut at = 2;
     while let Some(&byte) = bytes.get(at) {
         if byte > 3 {

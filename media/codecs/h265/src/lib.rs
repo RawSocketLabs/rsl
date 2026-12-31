@@ -78,6 +78,11 @@
 //! }
 //! ```
 //!
+//! Pass each slice unit to [`Sets::slice`] for the header, active parameter
+//! sets and entry points. [`Segment::subsets`] borrows the unescaped data
+//! for each tile or wavefront row. [`EntryPoint::stored`] addresses the
+//! same subset in the original packet relative to the unit's first byte.
+//!
 //! Section numbers refer to ITU-T H.265, edition 11.
 
 #![no_std]
@@ -92,15 +97,19 @@ mod picture_set;
 mod profile;
 mod references;
 mod scaling;
+mod segment;
 mod sequence_set;
 mod sets;
 mod setup;
+mod slice;
+mod slice_references;
 mod tiles;
 mod timing;
 mod unit;
 mod units;
 mod usability;
 mod video_set;
+mod weights;
 
 pub use blocks::{Blocks, Pcm};
 pub use error::Error;
@@ -108,12 +117,16 @@ pub use picture_set::{Deblocking, PictureRange, PictureSet};
 pub use profile::ProfileTierLevel;
 pub use references::{LongTerm, ShortTerm};
 pub use scaling::ScalingLists;
+pub use segment::{EntryPoint, Segment};
 pub use sequence_set::{RangeExtension, SequenceSet};
 pub use sets::{Resolved, Sets};
 pub use setup::{Array, Setup};
+pub use slice::{Prediction, Slice, SliceKind};
+pub use slice_references::{LongReference, References};
 pub use tiles::{Grid, Tiles};
 pub use timing::{Ordering, Timing};
 pub use unit::{Kind, Unit};
 pub use units::{SizeLen, Units};
 pub use usability::{Restrictions, Usability};
 pub use video_set::VideoSet;
+pub use weights::{Weight, Weights};

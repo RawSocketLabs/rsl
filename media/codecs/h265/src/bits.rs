@@ -4,7 +4,7 @@ use crate::Error;
 
 /// A position before the final stop bit. No syntax element can consume that bit.
 pub(crate) struct Bits<'a> {
-    /// Unescaped bytes of a parameter set.
+    /// Unescaped bytes of a parameter set or slice segment.
     bytes: &'a [u8],
 
     /// Number of bits already read.
@@ -25,6 +25,44 @@ impl<'a> Bits<'a> {
         let total = bytes.len().checked_mul(8).ok_or(Error::Long(bytes.len()))?;
         let end = total - 1 - last.trailing_zeros() as usize;
         Ok(Self { bytes, at: 0, end })
+    }
+
+    /// A slice can end in any number of two-byte CABAC zero words.
+    pub(crate) fn segment(bytes: &'a [u8]) -> Result<Self, Error> {
+        let end = bytes.iter().rposition(|&b| b != 0).ok_or(Error::Short)? + 1;
+        if !(bytes.len() - end).is_multiple_of(2) {
+            return Err(Error::Value("cabac_zero_word"));
+        }
+        Self::new(&bytes[..end])
+    }
+
+    /// A fixed-width index in a set, inferred as zero for a singleton.
+    pub(crate) fn index(&mut self, count: u32, field: &'static str) -> Result<u32, Error> {
+        let last = count.checked_sub(1).ok_or(Error::Value(field))?;
+        if last == 0 {
+            return Ok(0);
+        }
+        let index = self.take(last.bit_width())?;
+        if index > last {
+            return Err(Error::Value(field));
+        }
+        Ok(index)
+    }
+
+    /// A small fixed-width index in a list.
+    pub(crate) fn choice(&mut self, count: usize, field: &'static str) -> Result<u8, Error> {
+        let n = u32::try_from(count).map_err(|_| Error::Limit(field))?;
+        u8::try_from(self.index(n, field)?).map_err(|_| Error::Limit(field))
+    }
+
+    /// Consume `byte_alignment()`, including the leading one even when
+    /// already aligned. Return the byte position immediately after it.
+    pub(crate) fn align(&mut self) -> Result<usize, Error> {
+        let width = 8 - u32::from(self.at.to_le_bytes()[0] % 8);
+        if self.take(width)? != 1 << (width - 1) {
+            return Err(Error::Value("byte_alignment"));
+        }
+        Ok(self.at / 8)
     }
 
     pub(crate) const fn remaining(&self) -> usize {
