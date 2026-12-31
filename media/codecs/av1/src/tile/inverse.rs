@@ -52,8 +52,6 @@ const fn reversed(bits: u32, number: usize) -> usize {
 }
 
 /// Several rows or columns that are transformed at once: `at[2][1]` is the third value of the second one.
-///
-/// Sums that are too large wrap around. The standard rules out streams that lead to such.
 struct Lines<const L: usize> {
     at: [[i32; L]; MOST_SIDE],
 
@@ -79,19 +77,18 @@ impl<const L: usize> Lines<L> {
         };
         let sine = COSINES[angle.abs_diff(64)];
         let (first, second) = (self.at[a], self.at[b]);
+
+        // Section 7.13.2.1 bounds the rounded result to at most 20 signed bits. The sum can be
+        // 2048 below i32::MIN, but adding the rounding bias brings it back into range. Keep the
+        // low 32 bits through that addition and only then shift with the sign.
+        let rotate = |sum: i32| sum.wrapping_add(1 << (FACTOR_BITS - 1)).shr(FACTOR_BITS);
         self.at[a] = array::from_fn(|lane| {
             let whole = first[lane].wrapping_mul(cosine);
-            rounded(
-                whole.wrapping_sub(second[lane].wrapping_mul(sine)),
-                FACTOR_BITS,
-            )
+            rotate(whole.wrapping_sub(second[lane].wrapping_mul(sine)))
         });
         self.at[b] = array::from_fn(|lane| {
             let whole = first[lane].wrapping_mul(sine);
-            rounded(
-                whole.wrapping_add(second[lane].wrapping_mul(cosine)),
-                FACTOR_BITS,
-            )
+            rotate(whole.wrapping_add(second[lane].wrapping_mul(cosine)))
         });
     }
 
@@ -605,5 +602,16 @@ mod tests {
         lines.at[2][0] = 23_723 * 13;
         lines.undo_4_sines();
         assert_eq!(lines.at[0][0], 524_288);
+    }
+
+    #[test]
+    fn a_negative_rotation_can_need_33_bits_until_it_is_rounded() {
+        // Both lanes reach -2_147_485_696, exactly half a step below the smallest 20-bit result.
+        let mut lines = Lines::<2>::new(20);
+        lines.at[0] = [-113_248, -351_384];
+        lines.at[1] = [520_620, -521_920];
+        lines.turn(0, 1, 48);
+        assert_eq!(lines.at[0], [-524_288, 347_736]);
+        assert_eq!(lines.at[1], [94_551, -524_288]);
     }
 }
