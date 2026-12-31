@@ -33,14 +33,17 @@ uv run media/scripts/opusencode.py target/release/examples --all-rates --quality
 ```
 
 The script checks the range of each packet and compares the Rust and libopus decoders
-sample by sample. The sample check covers the raw bits that leave the final range
-unchanged. The full rate sweep covers 2,372 mono and stereo streams, 21,348 packets and
+sample by sample. This checks how both decoders interpret the same raw bits, which
+leave the final range unchanged. The full sweep covers 2,372 streams, 21,348 packets and
 30,481,920 decoded samples including padding.
 
 The quality run feeds each encoder the same half-second synthetic signals and decodes
 both outputs with libopus. It uses constant-size packets and 120 samples of lookahead in
 both cases. These are signal-to-noise ratios in dB after removing delay and padding.
 They measure waveform error and say little about listening preference or speech quality.
+At the default rates the script also checks the Rust encoder against the original signal.
+It requires at least 40 dB for the mono and separate stereo tones, 27 dB for the sweep,
+6 dB for clicks and 8 dB for the stereo mix.
 
 | Test signal | Total kbit/s | media-opus | libopus 1.6 low delay |
 |---|---:|---:|---:|

@@ -8,6 +8,7 @@
 Build the release examples for media-opus and pass their directory. Add
 --all-rates for every packet size and --quality for the synthetic comparison.
 The sample counts include 120 samples of lookahead and final padding.
+The quality run also checks minimum SNR on selected signals at the defaults.
 """
 
 from argparse import ArgumentParser
@@ -45,23 +46,29 @@ def check(examples, folder, sound, rate):
     expected = np.empty_like(data)
     for number, block in enumerate(expected.reshape(-1, BLOCK * channels)):
         size, state = unpack(">II", reader.read(8))
-        assert size == rate // 400
+        if size != rate // 400:
+            raise ValueError(f"packet {number} has {size} bytes at {rate} bit/s")
         packet = reader.read(size)
-        assert len(packet) == size
+        if len(packet) != size:
+            raise ValueError(f"short packet {number}")
         samples, actual = decoder.decode(packet)
-        assert actual == state, (layout, rate, number, state, actual)
+        if actual != state:
+            raise ValueError(f"{layout} {rate} packet {number} range {actual} differs from {state}")
         block[:] = np.frombuffer(samples, dtype=np.float32)
-    assert not reader.read()
+    if reader.read():
+        raise ValueError("trailing bytes after the last packet")
 
-    # The final range does not cover raw bits. Compare samples too.
+    # Also check decoder agreement on raw bits, which leave the range unchanged.
     test = folder / f"{layout}-{rate}.bit"
     test.write_bytes(encoded)
     args = [examples / "opus_to_pcm", test, layout]
     result = run(args, capture_output=True, check=True)
     ours = np.frombuffer(result.stdout, dtype="<f4").reshape(expected.shape)
-    assert np.isfinite(ours).all() and np.isfinite(expected).all()
+    if not np.isfinite(ours).all() or not np.isfinite(expected).all():
+        raise ValueError(f"non-finite output at {rate} bit/s")
     maximum = np.max(np.abs(ours - expected))
-    assert maximum <= 5e-5 * max(0.001, np.max(np.abs(expected))), (layout, rate, maximum)
+    if maximum > 5e-5 * max(0.001, np.max(np.abs(expected))):
+        raise ValueError(f"{layout} {rate} maximum decoder disagreement {maximum}")
     return expected[DELAY:DELAY + len(sound)]
 
 
@@ -85,7 +92,8 @@ def reference(sound, rate):
         for at in range(0, len(data), BLOCK):
             block = data[at:at + BLOCK].astype(np.float32, copy=False)
             size = opus.opus_encode_float(encoder, block.ctypes.data, BLOCK, out, len(out))
-            assert size == rate // 400, (rate, size)
+            if size != rate // 400:
+                raise ValueError(f"libopus packet has {size} bytes at {rate} bit/s")
             samples, _ = decoder.decode(out.raw[:size])
             result[at:at + BLOCK] = np.frombuffer(samples, dtype=np.float32).reshape(BLOCK, channels)
         return result[DELAY:DELAY + len(sound)]
@@ -163,13 +171,17 @@ def main():
         print(f"{len(cases)} streams, {sum(packets)} packet ranges and {sum(samples)} decoded samples checked")
         if args.quality:
             print("signal channels bits/s Rust_SNR_dB libopus_SNR_dB")
+            floors = {"tone": 40, "sweep": 27, "clicks": 6, "separate": 40, "mixed": 8}
             for name, planes in signals():
                 data = np.array(planes, dtype=np.float32).T
                 for per_channel in (24000, 32000, 48000, 64000, 96000, 128000):
                     rate = per_channel * len(planes)
                     ours = check(args.examples, folder, data, rate)
                     theirs = reference(data, rate)
-                    print(name, len(planes), rate, f"{snr(data, ours):.2f}", f"{snr(data, theirs):.2f}")
+                    score = snr(data, ours)
+                    print(name, len(planes), rate, f"{score:.2f}", f"{snr(data, theirs):.2f}")
+                    if per_channel == 64000 and name in floors and score < floors[name]:
+                        raise ValueError(f"{name} at {rate} bit/s fell below {floors[name]} dB")
 
 
 if __name__ == "__main__":
