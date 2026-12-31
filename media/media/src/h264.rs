@@ -135,7 +135,11 @@ impl<'a> H264<'a> {
     /// Planning stores the audio with the video in temporary storage.
     ///
     /// Planning fails if no sound is selected or any selected audio track
-    /// cannot be copied with its timing. Other types of tracks are omitted.
+    /// cannot be copied with its timing. Sound must be continuous and play
+    /// once at normal speed, with an optional initial wait. For a delayed
+    /// track a cut may retain up to 250 ms of hidden sound at the end so
+    /// players can trim it correctly. See [`Plan::hidden`].
+    /// Other types of tracks are omitted.
     /// This does not decode or verify the audio samples.
     ///
     /// ```
@@ -261,6 +265,7 @@ impl<'a> H264<'a> {
                 let read = Input::new(origin.open()?, source.size(), Scan::CHUNK);
                 let mut spans = Vec::new();
                 let from = FromMatroska { source, stored };
+                from.check_tracks(sounds)?;
                 layout = from.lay_out_with(&wanted, read, |block| {
                     Self::block(selected, block, &mut spans)
                 })?;

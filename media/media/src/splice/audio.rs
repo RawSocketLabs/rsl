@@ -5,7 +5,7 @@ use std::collections::BinaryHeap;
 use std::num::NonZeroU32;
 
 use media_isobmff::{Index, Plan, TrackPreface};
-use media_types::{Clock, Packet, Packing, Payload};
+use media_types::{Clock, Edit, Packet, Packing, Payload};
 
 use super::in_fragments::Queue;
 use super::{Cut, Header, Splice, Take};
@@ -64,7 +64,10 @@ impl<'a> Splice<'a> {
             }
             let part = self.part(i, cut)?;
             let lane = &part.lane;
-            if part.is_short || !lane.missing().is_empty() || lane.missing_times().next().is_some()
+            if part.is_short
+                || !lane.missing().is_empty()
+                || lane.missing_times().next().is_some()
+                || !continuous(lane.packets())
             {
                 return Err(refused(Refusal::AudioTiming));
             }
@@ -79,6 +82,16 @@ impl<'a> Splice<'a> {
             {
                 return Err(ErrorKind::NoSound);
             }
+
+            // One queue maps one continuous interval to the movie clock.
+            if let Some(edits) = part.edits.as_deref()
+                && !matches!(
+                    edits,
+                    [] | [Edit::Play { .. }] | [Edit::Empty(_), Edit::Play { .. }]
+                )
+            {
+                return Err(refused(Refusal::Edits));
+            }
             parts.push(part);
         }
         let mut takes = self.takes(parts, cut.is_none(), false, &mut caveats)?;
@@ -90,6 +103,7 @@ impl<'a> Splice<'a> {
             if cut.is_some() {
                 take.fix_end();
                 take.fit_aac(header)?;
+                take.cover_delay(&mut caveats);
             }
             let track = take.lane.described.index;
             headers.push(
@@ -114,6 +128,28 @@ impl<'a> Splice<'a> {
             caveats,
         })
     }
+}
+
+/// Check the uncut track. A gap outside the kept packets could otherwise
+/// make a cut in the gap look like a continuation of the previous packet.
+fn continuous(packets: impl Iterator<Item = Packet>) -> bool {
+    let mut next = None;
+    for packet in packets {
+        let (Some(pts), Some(dts), Some(duration)) = (packet.pts, packet.dts, packet.duration)
+        else {
+            return false;
+        };
+        if duration == 0 || next.is_some_and(|times| times != (pts, dts)) {
+            return false;
+        }
+        next = pts
+            .checked_add_unsigned(duration)
+            .zip(dts.checked_add_unsigned(duration));
+        if next.is_none() {
+            return false;
+        }
+    }
+    true
 }
 
 impl Audio<'_> {

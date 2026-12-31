@@ -491,6 +491,10 @@ impl fmt::Display for Caveat {
             Self::Disabled { track } => {
                 write!(f, "not enabled: track {track}, which players may leave out")
             }
+            Self::AudioEnd { track } => write!(
+                f,
+                "delayed sound: some players may trim the end of track {track} differently"
+            ),
             Self::Gaps {
                 track,
                 count,

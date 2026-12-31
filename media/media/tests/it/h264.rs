@@ -900,5 +900,98 @@ fn aac_preroll_is_measured_in_decoded_samples_even_with_a_padded_first_packet() 
             _ => 0,
         };
         assert_eq!(waited, wait);
+        let samples = &movie.samples[1];
+        // The 40 ms cut needs a hidden packet beyond the edit. Without
+        // it a reader that clamps playback to stts loses 208 samples.
+        assert_eq!(samples.packets().count(), if from == 40 { 36 } else { 35 });
+        assert!(
+            !plan
+                .caveats()
+                .contains(&media::Caveat::AudioEnd { track: 1 })
+        );
     }
+}
+
+#[test]
+fn delayed_sound_keeps_only_a_short_complete_tail() {
+    let source = media::open(Clip::path("voices.mkv")).unwrap();
+    // Track 2 starts at 250 ms and each packet lasts 64 ms. The first
+    // cut needs two extra packets. The second would hide over 250 ms.
+    for (from, until, count, warn) in [(107, 791, 11, false), (0, 620, 6, true), (0, 791, 9, true)]
+    {
+        let cut = source.range(Duration::from_millis(from)..Duration::from_millis(until));
+        let plan = cut.h264().copy_audio().plan_as(MP4).unwrap();
+        let Stored::Mp4(movie) = plan.result().stored() else {
+            panic!()
+        };
+        assert_eq!(movie.samples[2].packets().count(), count);
+        assert_eq!(
+            plan.caveats()
+                .contains(&media::Caveat::AudioEnd { track: 2 }),
+            warn
+        );
+        let hidden = plan.hidden().iter().find(|h| h.track == 2).unwrap();
+        assert_eq!(
+            hidden.after,
+            Duration::from_millis(250 + count as u64 * 64 - until)
+        );
+    }
+}
+
+#[test]
+fn a_fragment_gap_or_duplicate_time_is_rejected_before_cutting() {
+    use crate::clip::words;
+    let aac = || Clip::load("talk.frag.mp4");
+    // Delay the last fragment by 100 ms, or make the second packet
+    // last no time and the third twice as long in the first trun.
+    let tfdt = |at| atom(*b"tfdt", &words(&[1 << 24, 0, at]));
+    let gap = aac().patch(&tfdt(72_836), &tfdt(77_636));
+    let duplicate = aac().patch(
+        &words(&[3204, 69, 1024, 74, 1024]),
+        &words(&[3204, 69, 0, 74, 2048]),
+    );
+    for clip in [gap, duplicate] {
+        let source = media::spool(&clip.0[..]).unwrap();
+        let cut = source.range(Duration::from_millis(1540)..Duration::from_millis(1560));
+        for job in [source.h264(), cut.h264()] {
+            assert!(matches!(
+                job.copy_audio().plan_as(MP4).unwrap_err().kind,
+                ErrorKind::Refused {
+                    track: Some(1),
+                    reason: Refusal::AudioTiming,
+                    ..
+                }
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_second_play_edit_must_not_reuse_the_first_edits_clock() {
+    let sound = Strip::pcm(4_800).with_edits(&[[20, 0, 0x1_0000], [20, 2_400, 0x1_0000]]);
+    let clip = Movie::new(1000, [variable(), sound]).clip();
+    let source = media::spool(&clip.0[..]).unwrap();
+    assert!(matches!(
+        source.h264().copy_audio().plan_as(MP4).unwrap_err().kind,
+        ErrorKind::Refused {
+            track: Some(1),
+            reason: Refusal::Edits,
+            ..
+        }
+    ));
+    let one = source.range(..Duration::from_millis(15));
+    assert_eq!(
+        one.h264().copy_audio().plan_as(MP4).unwrap().tracks(),
+        &[0, 1]
+    );
+}
+
+#[test]
+fn unknown_audio_is_reported_before_interpreting_its_setup() {
+    let clip = Clip::load("talk.mkv").patch(b"A_AAC", b"A_???");
+    let source = media::spool(&clip.0[..]).unwrap();
+    assert!(
+        matches!(source.h264().copy_audio().plan_as(MP4).unwrap_err().kind,
+        ErrorKind::Refused { track: Some(1), reason: Refusal::Codec(name), .. } if name == "A_???")
+    );
 }

@@ -9,7 +9,7 @@ use media_types::{Edit, Packet, Packing, Payload, Span};
 use super::Header;
 use super::lane::Lane;
 use crate::exact::Exact;
-use crate::{Codec, ErrorKind, Hidden, Kind};
+use crate::{Caveat, Codec, ErrorKind, Hidden, Kind};
 
 /// What is changed about packets so that a cut does not go through any. Many players get those wrong.
 #[derive(Clone, Copy)]
@@ -280,6 +280,66 @@ impl<'a> Take<'a> {
             decodes_later: true,
         };
         Ok(())
+    }
+
+    /// Some MP4 readers clamp the end of an edit to the unedited duration,
+    /// even when that edit follows an empty one. Keep only enough hidden
+    /// packets to cover the difference. Never copy a long private tail.
+    pub(super) fn cover_delay(&mut self, caveats: &mut Vec<Caveat>) {
+        let [
+            Edit::Empty(wait),
+            Edit::Play {
+                start,
+                length: Some(length),
+            },
+        ] = self.edits[..]
+        else {
+            return;
+        };
+        if self.lane.described.kind != Kind::Audio
+            || matches!(self.fitting, Fitting::Trimmed { .. })
+        {
+            return;
+        }
+        if let Some(end) = self.covering_end(wait, start, length) {
+            self.range.end = end;
+        } else {
+            caveats.push(Caveat::AudioEnd {
+                track: self.lane.described.index,
+            });
+        }
+    }
+
+    /// Extend only when the whole difference fits within a quarter second
+    /// after the cut. Keep neither a partial extension nor a gap.
+    fn covering_end(&self, wait: Span, start: i64, length: Span) -> Option<usize> {
+        let clock = self.lane.clock();
+        let duration = Exact::of_span(wait)?.plus(Exact::of_span(length)?)?;
+        let first = self.packets().next()?.pts?;
+        let needed = first.checked_add(duration.ticks_of(clock)?)?;
+        let mut end = Lane::end_of(self.packets());
+        let mut place = self.range.end;
+        if end < needed {
+            let until = start.checked_add(Exact::of_span(length)?.ticks_of(clock)?)?;
+            let limit = until.saturating_add(i64::from(clock.ticks_per_second() / 4));
+            if needed > limit {
+                return None;
+            }
+            for packet in self.lane.packets().skip(place) {
+                if packet.pts != Some(end) || packet.duration? == 0 {
+                    return None;
+                }
+                end = end.checked_add_unsigned(packet.duration?)?;
+                if end > limit {
+                    return None;
+                }
+                place += 1;
+                if end >= needed {
+                    break;
+                }
+            }
+        }
+        (end >= needed).then_some(place)
     }
 
     /// An edit without a length lasts as long as the packets. Gives it one if they don't end when those of the

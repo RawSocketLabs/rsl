@@ -137,10 +137,7 @@ impl<'a> FromMatroska<'a> {
             let codec = Refusal::Codec(Coded::name(track(other)));
             return Err(ErrorKind::refused(Some(other), codec));
         }
-        for &index in &indices {
-            let checked = Strip::check(track(index));
-            checked.map_err(|reason| ErrorKind::refused(Some(index), reason))?;
-        }
+        self.check_tracks(&indices)?;
 
         let mut found = self.find(&indices, file, |_| Ok(()))?;
 
@@ -220,6 +217,15 @@ impl<'a> FromMatroska<'a> {
         Ok(Header::Made(tracks))
     }
 
+    /// Check the codec and packing before interpreting any block as a known frame.
+    pub(crate) fn check_tracks(&self, indices: &[u32]) -> Result<(), ErrorKind> {
+        for &index in indices {
+            Strip::check(&self.stored.tracks[index as usize])
+                .map_err(|reason| ErrorKind::refused(Some(index), reason))?;
+        }
+        Ok(())
+    }
+
     /// With new video the audible part of every requested track must survive.
     pub(crate) fn audio_header(
         &self,
@@ -229,7 +235,6 @@ impl<'a> FromMatroska<'a> {
     ) -> Result<Header<'static>, ErrorKind> {
         for &index in kept {
             let strip = &layout.strips[index as usize];
-            Strip::check(strip.track).map_err(|reason| ErrorKind::refused(Some(index), reason))?;
             if strip.loses_sound {
                 return Err(ErrorKind::refused(Some(index), Refusal::AudioTiming));
             }

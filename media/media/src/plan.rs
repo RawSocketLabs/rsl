@@ -276,6 +276,13 @@ pub enum Caveat {
         track: u32,
     },
 
+    /// An initial wait makes the edited duration longer than the stored sound.
+    /// Some players then fail to trim the last packet at the edit boundary.
+    AudioEnd {
+        /// The audio track.
+        track: u32,
+    },
+
     /// Time is missing between some frames of the source, or they overlap. The new file can't say so, and the
     /// ones before last longer or shorter instead.
     Gaps {
