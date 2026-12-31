@@ -201,7 +201,7 @@ and makes thumbnails of video and images.
   first (`origin.rs`), and is then read as any file is.
   `Hls` (`delivery.rs`) uses the same copy path with `Index::finish_streaming`. It rounds the absolute segment
   boundaries once for the `hls` playlist formatter. `HlsPlan` keeps the exact boundaries and media plan. It
-  creates a fresh directory and publishes `index.m3u8` only after `media.mp4` is complete.
+  stages both files in a private sibling directory and publishes the complete package with an exclusive rename.
   A `Conversion` is the same for sound that is decoded. It goes through the source twice: once to find out how
   long the new file will be and what is wrong with it, and once more to write. `conversion/frames.rs` finds the
   frames that can be decoded, and `conversion/timeline.rs` says, without I/O, where each belongs and what of it to

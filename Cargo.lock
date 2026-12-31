@@ -2326,6 +2326,7 @@ dependencies = [
  "os-random",
  "png",
  "proptest",
+ "rustix",
  "tempfile",
  "thiserror 2.0.21",
 ]

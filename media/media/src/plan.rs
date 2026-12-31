@@ -774,7 +774,7 @@ impl<To> Plan<To> {
     }
 
     /// Writes the whole file to `out`, which errors call `to`.
-    fn copy(&self, out: impl Write, to: &Path) -> Result<(), Error> {
+    pub(crate) fn copy(&self, out: impl Write, to: &Path) -> Result<(), Error> {
         let writing = |error: io::Error| Error::new(Action::Write, to, error);
         let reading = |kind: ErrorKind| Error::new(Action::Copy, self.from.name(), kind);
         let source = self.from.open().map_err(reading)?;

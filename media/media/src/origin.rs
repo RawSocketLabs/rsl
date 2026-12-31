@@ -100,22 +100,14 @@ impl Origin {
         Ok((Self::File { path, stamp }, Reading::File(file), stamp.len))
     }
 
-    /// Check an input path before creating output or reopening it.
-    pub(crate) fn check_path(&self) -> Result<(), ErrorKind> {
-        if let Self::File { path, stamp } = self
-            && Stamp::of(&fs::metadata(path)?) != *stamp
-        {
-            return Err(ErrorKind::Changed);
-        }
-        Ok(())
-    }
-
     /// Opens it again, if it is still the one that was read.
     pub(crate) fn open(&self) -> Result<Reading, ErrorKind> {
         match self {
             Self::File { path, stamp } => {
                 // A replacement could be a pipe whose open would block.
-                self.check_path()?;
+                if Stamp::of(&fs::metadata(path)?) != *stamp {
+                    return Err(ErrorKind::Changed);
+                }
                 let file = File::open(path)?;
                 if Stamp::of(&file.metadata()?) != *stamp {
                     return Err(ErrorKind::Changed);

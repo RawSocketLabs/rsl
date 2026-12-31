@@ -116,6 +116,7 @@ fn plan_matches_the_files_and_will_not_replace_them() {
     );
     assert!(matches!(plan.run().unwrap_err().kind, ErrorKind::Exists));
     assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+    assert_eq!(folder.names(), ["stream", "talk.mp4"]);
 }
 
 #[test]
@@ -189,6 +190,8 @@ fn stale_source_leaves_no_directory_or_playlist() {
 
 #[test]
 fn refuses_even_empty_directories_and_late_arrivals() {
+    let error = media::HlsPlan::check_directory("").unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::Io(e) if e.kind() == std::io::ErrorKind::InvalidInput));
     let folder = Folder::with_clip("talk.mp4");
     let source = folder.open("talk.mp4");
     let dir = folder.path("out");

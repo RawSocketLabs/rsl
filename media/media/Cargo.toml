@@ -29,6 +29,9 @@ os-random = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "redox"))'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 [dev-dependencies]
 png = { workspace = true }
 proptest = { workspace = true }

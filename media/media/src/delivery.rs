@@ -214,6 +214,9 @@ impl HlsPlan {
         // happened to end in a directory separator.
         let directory = directory.as_ref().components().as_path();
         let writing = |kind| Error::new(Action::Write, directory, kind);
+        if directory.as_os_str().is_empty() {
+            return Err(writing(io::Error::from(io::ErrorKind::InvalidInput).into()));
+        }
         NewFile::check_free(directory).map_err(writing)?;
         if let Some(parent) = directory
             .parent()
@@ -224,40 +227,90 @@ impl HlsPlan {
         Ok(())
     }
 
-    /// Create the directory, then publish the complete MP4 before the playlist.
-    /// Nothing already there is overwritten.
+    /// Write both files in a temporary directory next to the destination,
+    /// then publish the complete directory in one exclusive rename. Use a
+    /// parent directory that other processes cannot rename or write to while
+    /// this runs. Any existing destination, even an empty directory, is kept.
     ///
     /// # Errors
-    /// If the directory cannot be created, the source changed or a write
-    /// fails. A failure after creation can leave an empty directory or
-    /// the completed media file. We cannot safely remove the directory
-    /// by name because someone may already have replaced it.
+    /// If the source changed, the destination is taken, a write fails or
+    /// the filesystem does not support publishing without replacement.
+    /// [`Hls::prepare`] also allows writing to storage of your choice.
     pub fn run(&self) -> Result<(), Error> {
         let destination = self.media.result().origin().name();
         let directory = destination.parent().unwrap_or(Path::new("."));
-        let source = &self.media.from;
-        source
-            .check_path()
-            .map_err(|kind| Error::new(Action::Copy, source.name(), kind))?;
-        fs::create_dir(directory).map_err(|error| {
-            let kind = if error.kind() == io::ErrorKind::AlreadyExists {
-                ErrorKind::Exists
+        Self::check_directory(directory)?;
+        let writing = |error: io::Error| Error::new(Action::Write, directory, error);
+        let parent = directory.parent().filter(|p| !p.as_os_str().is_empty());
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".rmedia-").rand_bytes(16);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let staging = builder
+            .tempdir_in(parent.unwrap_or(Path::new(".")))
+            .map_err(writing)?;
+
+        // Keep the working directory private. Only the inner directory
+        // moves, with the usual permissions for a new directory.
+        let package = staging.path().join("package");
+        fs::create_dir(&package).map_err(writing)?;
+        let media = fs::File::create_new(package.join(MEDIA)).map_err(writing)?;
+        self.media.copy(media, destination)?;
+        let write_playlist = || {
+            let mut file = fs::File::create_new(package.join(PLAYLIST))?;
+            file.write_all(self.playlist.as_bytes())
+        };
+        write_playlist()
+            .map_err(|error| Error::new(Action::Write, &directory.join(PLAYLIST), error))?;
+        Self::publish(&package, directory).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                Error::new(Action::Write, directory, ErrorKind::Exists)
             } else {
-                ErrorKind::Io(error)
-            };
-            Error::new(Action::Write, directory, kind)
-        })?;
-        self.publish(&directory.join(PLAYLIST))
+                writing(error)
+            }
+        })
     }
 
-    fn publish(&self, path: &Path) -> Result<(), Error> {
-        let pending = NewFile::at(path)?;
-        pending
-            .file()
-            .write_all(self.playlist.as_bytes())
-            .map_err(|error| Error::new(Action::Write, path, error))?;
-        self.media.run()?;
-        pending.keep()
+    /// The name can be taken at any point during the copy. A normal
+    /// rename would replace an existing empty directory on Unix.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "redox"
+    ))]
+    fn publish(package: &Path, directory: &Path) -> io::Result<()> {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        use rustix::io::Errno;
+
+        renameat_with(CWD, package, CWD, directory, RenameFlags::NOREPLACE).map_err(|error| {
+            match error {
+                Errno::NOSYS | Errno::INVAL | Errno::NOTSUP => io::ErrorKind::Unsupported.into(),
+                _ => error.into(),
+            }
+        })
+    }
+
+    #[cfg(windows)]
+    fn publish(package: &Path, directory: &Path) -> io::Result<()> {
+        // MoveFileExW without MOVEFILE_REPLACE_EXISTING.
+        tempfile::TempPath::try_from_path(package)?
+            .persist_noclobber(directory)
+            .map_err(|failed| failed.error)
+    }
+
+    #[cfg(not(any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "redox"
+    )))]
+    fn publish(_package: &Path, _directory: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -270,5 +323,39 @@ impl<To> fmt::Display for HlsPlan<To> {
             "{PLAYLIST}  HLS on demand, {count} segment{plural} in {MEDIA}"
         )?;
         self.media.fmt(f)
+    }
+}
+
+#[cfg(all(
+    test,
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "redox"
+    )
+))]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn exclusive_rename_protects_a_late_directory_or_symlink() {
+        let parent = tempfile::tempdir().unwrap();
+        let package = parent.path().join("package");
+        fs::create_dir(&package).unwrap();
+        fs::write(package.join(MEDIA), b"complete").unwrap();
+        let directory = parent.path().join("late");
+        let link = parent.path().join("symlink");
+        fs::create_dir(&directory).unwrap();
+        symlink(&directory, &link).unwrap();
+        for target in [&directory, &link] {
+            let error = HlsPlan::publish(&package, target).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+            assert_eq!(fs::read(package.join(MEDIA)).unwrap(), b"complete");
+        }
+        assert_eq!(fs::read_link(&link).unwrap(), directory);
     }
 }
