@@ -78,6 +78,8 @@ def expand(data, sections, per_section, shared=False):
             for number in range(1, sections * per_section + 1):
                 body = bytearray(packet[5 : end - 4])
                 body[3:5] = number.to_bytes(2, "big")
+                if shared:
+                    body[5] = 0xC1 | (number << 1)
                 yield from carry(map_pid(number), body)
 
 
@@ -92,7 +94,10 @@ def recordings(folder):
             "-mpegts_pmt_start_pid 8000 -mpegts_start_pid 1234 -tables_version 31"
         ),
         "start": "-map 0 -mpegts_flags +initial_discontinuity+resend_headers",
-        "two": "-map 0 -map 0:a -program program_num=18:st=0:st=1 -program program_num=66:st=2",
+        "two": (
+            "-map 0 -map 0:a -program program_num=66:st=0:st=1 -program program_num=18:st=2 "
+            "-streamid 0:601 -streamid 1:318 -streamid 2:521"
+        ),
         "shared": "-map 0 -map 0:a -program program_num=4:st=0:st=1 -program program_num=5:st=0:st=2",
         "many": "-map 0:v" + " -map 0:a" * 25,
         "wrap": "-map 0 -output_ts_offset 95442",
@@ -105,6 +110,11 @@ def recordings(folder):
         clip = {"hevc": "turn.mp4", "mp3": "tone.mp3.mp4"}.get(name, "talk.mp4")
         path = folder / f"{name}.ts"
         codec = [] if name == "mpeg2" else ["-c", "copy"]
+        # Remove a different packet from each extra copy so selecting the
+        # wrong PID cannot accidentally produce the right elementary stream.
+        audio = {"two": 2, "shared": 2, "many": 25}.get(name, 1)
+        for i in range(1, audio):
+            codec.extend([f"-bsf:a:{i}", f"noise=drop=not(n-{i})"])
         subprocess.run(
             ["ffmpeg", "-v", "error", "-nostdin", "-i", CLIPS / clip, *options.split(),
              *codec, "-f", "mpegts", path],
@@ -136,7 +146,8 @@ def directory(tool, path, counts):
     for program, ref in zip(transport["programs"], probe["programs"], strict=True):
         assert program["number"] == ref["program_num"]
         assert program["map_pid"] == ref["pmt_pid"] and program["pcr_pid"] == ref["pcr_pid"]
-        assert program["version"] == transport["version"]
+        version = ref["program_num"] if path.stem == "common" else transport["version"]
+        assert program["version"] == version
         for entry, stream in zip(program["streams"], ref["streams"], strict=True):
             pid = int(stream["id"], 16)
             track, index = tracks.setdefault(pid, (len(tracks), stream["index"]))
@@ -165,6 +176,8 @@ def check(tool, path, counts):
     for packet in json.loads(probe)["packets"]:
         packets[packet["stream_index"]].append(packet)
     assert set(packets) == {index for _, index in tracks.values()}
+    distinct = {tuple(p["data_hash"] for p in stream) for stream in packets.values()}
+    assert len(distinct) == len(tracks), "distinct PIDs need distinct payloads"
     for pid, (track, index) in tracks.items():
         target = path.with_suffix(f".{track}.es")
         options = ["--track", str(track), "--elementary"]
@@ -173,7 +186,9 @@ def check(tool, path, counts):
         assert not target.exists()
         report = subprocess.check_output(command)
         data = target.read_bytes()
-        assert plan == report and f"PID {pid}".encode() in report and f"{len(data)} bytes".encode() in report
+        assert plan == report
+        assert f"copies track {track} (PID {pid}) from ".encode() in report.splitlines()[1]
+        assert report.splitlines()[0].endswith(f"  {len(data)} bytes".encode())
         again = subprocess.run(command, capture_output=True)
         assert again.returncode == 1 and data == target.read_bytes()
         piped = subprocess.run(

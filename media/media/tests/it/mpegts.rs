@@ -535,7 +535,9 @@ fn a_large_quicktime_atom_can_look_like_transport_packets() {
     let index = bytes[start..start + size].to_vec();
     bytes[..start + size].fill(0);
     bytes[..8].copy_from_slice(b"\x47\0\0\x10mdat");
-    bytes[188..192].copy_from_slice(b"\x47\x01\0\x10");
+
+    // The apparent transport error must leave no note on the movie.
+    bytes[188..192].copy_from_slice(b"\x47\x81\0\x10");
     let mut file = tempfile::NamedTempFile::new().unwrap();
     file.write_all(&bytes).unwrap();
     file.seek(SeekFrom::Start(0x4700_0010)).unwrap();
