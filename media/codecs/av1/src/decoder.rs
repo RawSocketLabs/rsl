@@ -17,8 +17,8 @@ const OUTPUTS: usize = 8;
 
 /// Decodes pictures from the units of a stream.
 ///
-/// Decodes keyframes and independent intra-only frames, including deblocking, directional filtering, upscaling and
-/// restoration. Frames that need other frames or film grain, and blocks copied within a frame, give [`Error::Unsupported`].
+/// Decodes keyframes and independent intra-only frames, including copies within a frame, deblocking, directional
+/// filtering, upscaling and restoration. Frames that need other frames or film grain give [`Error::Unsupported`].
 ///
 /// ```no_run
 /// use media_av1::{Decoder, Units};

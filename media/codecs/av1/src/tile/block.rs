@@ -6,6 +6,7 @@ use core::ops::Range;
 
 use crate::Error;
 use crate::frame::Size;
+use crate::tile::motion::Vector;
 use crate::tile::size::{BlockSize, TransformSize};
 
 /// How samples are predicted from those around them (`intra_frame_y_mode` and `uv_mode`).
@@ -153,6 +154,40 @@ pub(super) struct Palette {
     pub(super) count: u8,
 }
 
+/// A block's palettes are consecutive in the list of colors. Both color planes have the same number of entries.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Palettes {
+    /// Where the first nonempty palette starts.
+    first: u32,
+
+    /// Number of entries for brightness and for each color plane.
+    counts: [u8; 2],
+}
+
+impl Palettes {
+    /// Notes a palette, in the order of the planes.
+    pub(super) fn set(&mut self, plane: usize, palette: Palette) {
+        if self.counts[0] == 0 {
+            self.first = palette.start;
+        }
+        self.counts[plane] = palette.count;
+    }
+
+    /// The colors for a plane.
+    pub(super) fn get(self, plane: usize) -> Palette {
+        let count = self.counts[plane.min(1)];
+        let before = match plane {
+            0 => 0,
+            1 => self.counts[0],
+            _ => self.counts[0] + self.counts[1],
+        };
+        Palette {
+            start: self.first + u32::from(before),
+            count,
+        }
+    }
+}
+
 /// What is known of a block.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Block {
@@ -182,15 +217,24 @@ pub(super) struct Block {
     /// How color is predicted. Of small blocks that share their color, only the last one has this.
     pub(super) chroma: Option<Chroma>,
 
-    /// The palettes of brightness and of the first color plane. The second one has as many colors as that, which come
-    /// right after them.
-    pub(super) palettes: [Palette; 2],
+    /// Where each plane's colors are.
+    pub(super) palettes: Palettes,
+
+    /// Displacement of a copy within the tile. A copy cannot refer to itself.
+    pub(super) copy: Vector,
 
     /// The size of its transforms of brightness (`TxSize`).
     pub(super) transform: TransformSize,
 
     /// By how much the strengths of the loop filter are changed (`DeltaLF`).
     pub(super) filter_changes: [i8; 4],
+}
+
+impl Block {
+    /// Whether prediction uses motion, including copies from the same picture (`is_inter`).
+    pub(super) fn is_inter(&self) -> bool {
+        self.copy != Vector::ZERO
+    }
 }
 
 /// All blocks of a frame.
@@ -205,8 +249,11 @@ pub(super) struct Blocks {
     /// The blocks in the order of the stream.
     all: Vec<Block>,
 
-    /// Which block is at each unit of 4x4 samples, row by row. A lost square has a mark in its first unit.
+    /// Block number at each 4x4 unit, in row order. The two highest numbers mark lost or unwritten areas.
     at: Vec<u32>,
+
+    /// Luma transform sizes within blocks that may split them independently (`InterTxSizes`).
+    splits: Vec<TransformSize>,
 
     /// The colors of all palettes.
     colors: Vec<u16>,
@@ -215,19 +262,26 @@ pub(super) struct Blocks {
 /// How many colors there can be for each unit of 4x4 samples: 24 for each block of 8x8 samples or more.
 const COLORS: usize = 6;
 
+/// Marker at the top left of a square that was lost. The whole frame has at most 2^28 units.
+const LOST: u32 = u32::MAX;
+
+/// The part of a partition that has not yet been read.
+const UNWRITTEN: u32 = LOST - 1;
+
 impl Blocks {
     /// Those of a frame of which nothing has been read yet.
-    pub(super) fn new(size: &Size) -> Result<Self, Error> {
+    pub(super) fn new(size: &Size, splits: Vec<TransformSize>) -> Result<Self, Error> {
         let (rows, columns) = (size.rows(), size.columns());
         let units = rows as usize * columns as usize;
         let mut at = Vec::new();
         at.try_reserve_exact(units).map_err(|_| Error::Memory)?;
-        at.resize(units, 0);
+        at.resize(units, UNWRITTEN);
         Ok(Self {
             rows,
             columns,
             all: Vec::new(),
             at,
+            splits,
             colors: Vec::new(),
         })
     }
@@ -260,14 +314,35 @@ impl Blocks {
     pub(super) fn lose(&mut self, rows: Range<u32>, columns: Range<u32>) {
         for row in rows.step_by(16) {
             for column in columns.clone().step_by(16) {
-                self.at[(row * self.columns + column) as usize] = u32::MAX;
+                self.at[(row * self.columns + column) as usize] = LOST;
             }
         }
     }
 
     /// Whether the 64x64 square in this row and column is lost.
     pub(super) fn lost(&self, row: usize, column: usize) -> bool {
-        self.at[16 * (row * self.columns as usize + column)] == u32::MAX
+        self.at[16 * (row * self.columns as usize + column)] == LOST
+    }
+
+    /// The block at a place inside the tile, if that part of the partition has been decoded.
+    pub(super) fn written(&self, row: u32, column: u32) -> Option<&Block> {
+        let place = row as usize * self.columns as usize + column as usize;
+        self.all.get(self.at[place] as usize)
+    }
+
+    /// Records a leaf of the transform tree. The last transform can extend beyond the frame.
+    pub(super) fn set_transform(&mut self, row: u32, column: u32, size: TransformSize) {
+        let (width, height) = size.units();
+        let end = (column + width).min(self.columns) as usize;
+        let rows = self.splits.chunks_exact_mut(self.columns as usize);
+        for row in rows.skip(row as usize).take(height as usize) {
+            row[column as usize..end].fill(size);
+        }
+    }
+
+    /// Size of the transform at this location in a block with selectable transform sizes.
+    pub(super) fn split_at(&self, row: u32, column: u32) -> TransformSize {
+        self.splits[(row * self.columns + column) as usize]
     }
 
     /// Adds a block, which may go beyond the end of the frame.
@@ -328,4 +403,10 @@ fn blocks_do_not_round_the_last_allocation_up_to_a_power_of_two() {
     }
     assert_eq!(blocks.capacity(), 768);
     assert_eq!(grow(&mut blocks, 768, 1), Err(Error::Value("partition")));
+}
+
+#[test]
+fn motion_fits_in_the_space_saved_by_sharing_palette_offsets() {
+    assert_eq!(size_of::<Block>(), 36);
+    assert_eq!(size_of::<TransformSize>(), 1);
 }

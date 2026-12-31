@@ -42,17 +42,26 @@ pub(super) enum Direction {
     Across,
 }
 
-/// The kinds of transforms that a block without references can choose from (`get_tx_set`).
+/// The kinds of transforms available for this prediction and size (`get_tx_set`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Choice {
     /// Only [`TransformKind::COSINES`], so there is nothing to choose.
     One,
+
+    /// Cosines or no change (`TX_SET_INTER_3`).
+    Two,
 
     /// Five of them (`TX_SET_INTRA_2`).
     Five,
 
     /// Seven of them (`TX_SET_INTRA_1`).
     Seven,
+
+    /// All but the one-dimensional sine transforms (`TX_SET_INTER_2`).
+    Twelve,
+
+    /// All transforms (`TX_SET_INTER_1`).
+    Sixteen,
 }
 
 impl TransformKind {
@@ -77,6 +86,45 @@ impl TransformKind {
         Self::new(Wave::Sine, Wave::Sine),
         Self::new(Wave::Sine, Wave::Cosine),
         Self::new(Wave::Cosine, Wave::Sine),
+    ];
+
+    /// The order after motion prediction (`Tx_Type_Inter_Inv_Set3`).
+    const TWO: [Self; 2] = [Self::new(Wave::Identity, Wave::Identity), Self::COSINES];
+
+    /// The twelve choices with the shorter side of 16 samples.
+    const TWELVE: [Self; 12] = [
+        Self::TWO[0],
+        Self::new(Wave::Cosine, Wave::Identity),
+        Self::new(Wave::Identity, Wave::Cosine),
+        Self::COSINES,
+        Self::new(Wave::Sine, Wave::Cosine),
+        Self::new(Wave::Cosine, Wave::Sine),
+        Self::new(Wave::FlippedSine, Wave::Cosine),
+        Self::new(Wave::Cosine, Wave::FlippedSine),
+        Self::new(Wave::Sine, Wave::Sine),
+        Self::new(Wave::FlippedSine, Wave::FlippedSine),
+        Self::new(Wave::Sine, Wave::FlippedSine),
+        Self::new(Wave::FlippedSine, Wave::Sine),
+    ];
+
+    /// The full set inserts four one-dimensional transforms just before the first two-dimensional one.
+    const SIXTEEN: [Self; 16] = [
+        Self::TWELVE[0],
+        Self::TWELVE[1],
+        Self::TWELVE[2],
+        Self::new(Wave::Sine, Wave::Identity),
+        Self::new(Wave::Identity, Wave::Sine),
+        Self::new(Wave::FlippedSine, Wave::Identity),
+        Self::new(Wave::Identity, Wave::FlippedSine),
+        Self::TWELVE[3],
+        Self::TWELVE[4],
+        Self::TWELVE[5],
+        Self::TWELVE[6],
+        Self::TWELVE[7],
+        Self::TWELVE[8],
+        Self::TWELVE[9],
+        Self::TWELVE[10],
+        Self::TWELVE[11],
     ];
 
     const fn new(down: Wave, across: Wave) -> Self {
@@ -112,8 +160,18 @@ impl TransformKind {
 
 impl Choice {
     /// The choice for a transform of this size. A frame can say that there are fewer kinds (`reduced_tx_set`).
-    pub(super) fn new(size: TransformSize, has_fewer: bool) -> Self {
-        if size.longest() > 2 {
+    pub(super) fn new(size: TransformSize, has_fewer: bool, is_inter: bool) -> Self {
+        if size.longest() > 3 {
+            Self::One
+        } else if is_inter {
+            if has_fewer || size.longest() == 3 {
+                Self::Two
+            } else if size.shortest() == 2 {
+                Self::Twelve
+            } else {
+                Self::Sixteen
+            }
+        } else if size.longest() == 3 {
             Self::One
         } else if has_fewer || size.shortest() == 2 {
             Self::Five
@@ -126,8 +184,11 @@ impl Choice {
     pub(super) const fn kinds(self) -> &'static [TransformKind] {
         match self {
             Self::One => &[TransformKind::COSINES],
+            Self::Two => &TransformKind::TWO,
             Self::Five => &TransformKind::FIVE,
             Self::Seven => &TransformKind::SEVEN,
+            Self::Twelve => &TransformKind::TWELVE,
+            Self::Sixteen => &TransformKind::SIXTEEN,
         }
     }
 }

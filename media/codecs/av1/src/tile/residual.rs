@@ -1,8 +1,9 @@
 //! Goes through the transforms of a block, and makes its samples (sections 5.11.34 to 5.11.36).
 
-use core::ops::{Range, Shr};
+use core::ops::{Range, Shl, Shr};
 
 use crate::Error;
+use crate::Transforms;
 use crate::frame::Quantizer;
 use crate::tile::Tile;
 use crate::tile::around::Place;
@@ -12,6 +13,7 @@ use crate::tile::coefficients::{Coded, Kinds, Trace};
 use crate::tile::inverse::Inverse;
 use crate::tile::size::{BlockSize, TransformSize, halvings};
 use crate::tile::steps::Steps;
+use crate::tile::transform::TransformKind;
 
 /// The transforms of a block in one plane.
 #[derive(Clone, Copy, Debug)]
@@ -73,6 +75,7 @@ impl<S: Pixel> Tile<'_, S> {
             are_fewer: self.frame.has_fewer_transforms,
             are_coded: quantizer.index(segment) > 0,
             is_lossless,
+            luma: None,
         };
         let index = current.index(segment);
         let square = if block.size.longest() == 5 {
@@ -129,12 +132,53 @@ impl<S: Pixel> Tile<'_, S> {
         let (width, height) = part.units();
         let row = block.row.shr(y) + start.0.shr(y);
         let column = block.column.shr(x) + start.1.shr(x);
+        if plane == 0
+            && block.is_inter()
+            && !block.is_empty
+            && !transformed.kinds.is_lossless
+            && self.frame.transforms == Transforms::Any
+        {
+            return self.read_leaves(block, *transformed, row, column);
+        }
+
         // What starts outside of the frame isn't coded.
         let rows = row..(row + height).min(self.state.blocks.rows.shr(y));
         let columns = column..(column + width).min(self.state.blocks.columns.shr(x));
         for row in rows.step_by(down as usize) {
             for column in columns.clone().step_by(across as usize) {
                 self.read_transformed(block, transformed, row, column)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the values in the same order as the splits, finishing each subtree before the next (`transform_tree`).
+    fn read_leaves(
+        &mut self,
+        block: &Block,
+        transformed: Transformed,
+        row: u32,
+        column: u32,
+    ) -> Result<(), Error> {
+        let blocks = &self.state.blocks;
+        if row >= blocks.rows || column >= blocks.columns {
+            return Ok(());
+        }
+        let size = transformed.size;
+        if size == blocks.split_at(row, column) || size == TransformSize::T4x4 {
+            return self.read_transformed(block, &transformed, row, column);
+        }
+        let smaller = size.split();
+        let child = Transformed {
+            size: smaller,
+            is_whole: false,
+            ..transformed
+        };
+        let (width, height) = size.units();
+        let (across, down) = smaller.units();
+        for y in (0..height).step_by(down as usize) {
+            for x in (0..width).step_by(across as usize) {
+                self.read_leaves(block, child, row + y, column + x)?;
             }
         }
         Ok(())
@@ -150,7 +194,9 @@ impl<S: Pixel> Tile<'_, S> {
     ) -> Result<(), Error> {
         let Transformed { plane, size, .. } = *transformed;
         let (across, down) = size.units();
-        self.predict(block, (plane, size), (row, column), transformed.softens);
+        if !block.is_inter() {
+            self.predict(block, (plane, size), (row, column), transformed.softens);
+        }
         if plane == 0 {
             let end = |start: u32, size: u32| 4 * (start + size) as usize;
             self.bright = (end(row, down), end(column, across));
@@ -183,17 +229,31 @@ impl<S: Pixel> Tile<'_, S> {
         };
         let above = near(column, across, blocks.columns.shr(x));
         let left = near(row - top, down, blocks.rows.shr(y) - top);
+        let mut kinds = transformed.kinds;
+        if plane != 0 && block.is_inter() {
+            let y = row.shl(y).max(block.row) as usize % 16;
+            let x = column.shl(x).max(block.column) as usize % 16;
+            kinds.luma = Some(self.luma_kinds[y][x]);
+        }
         let coded = self.values.read(
             &mut self.symbols,
             &mut self.cdfs,
             block,
             (plane, size, transformed.is_whole),
-            transformed.kinds,
+            kinds,
             (
                 &self.state.above.planes[plane][above],
                 &self.left.planes[plane][left],
             ),
         )?;
+        if plane == 0 && block.is_inter() && block.chroma.is_some() {
+            // An all-zero transform resets the kind as well (`compute_tx_type`).
+            let kind = coded.map_or(TransformKind::COSINES, |(value, _)| value.kind);
+            let rows = self.luma_kinds.iter_mut().skip(row as usize % 16);
+            for row in rows.take(down as usize) {
+                row[column as usize % 16..][..across as usize].fill(kind);
+            }
+        }
         let trace = coded.map_or_else(Trace::default, |(_, trace)| trace);
         let part = |start: u32, size: u32| start as usize..(start + size) as usize;
         self.state.above.set(plane, part(column, across), trace);

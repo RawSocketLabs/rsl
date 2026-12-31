@@ -319,10 +319,10 @@ fn a_full_queue_leaves_the_open_frame_alone() {
 
 #[test]
 fn pictures_do_not_take_more_than_allowed() {
-    // A 64x64 picture in 4:2:0. While decoding it, allow for a 40-byte block, its index and six colors per
+    // A 64x64 picture in 4:2:0. While decoding it, allow for a 36-byte block, its index and six colors per
     // 4x4 unit, plus one row of traces for each plane, with room for a transform beyond the edge.
     const BYTES: u64 = 64 * 64 * 3 / 2;
-    const TABLES: u64 = 16 * 16 * (40 + 4 + 6 * 2) + 3 * (16 + 16);
+    const TABLES: u64 = 16 * 16 * (36 + 4 + 6 * 2) + 3 * (16 + 16);
 
     let read = |most, takes: bool| {
         let mut decoder = Decoder::new(most);

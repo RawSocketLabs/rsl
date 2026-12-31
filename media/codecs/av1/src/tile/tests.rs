@@ -15,6 +15,58 @@ use crate::{Error, Frame, FrameKind, Header, Headers, Units};
 /// Keyframes of real encoders, many streams one after another. `README.md` says how they were picked.
 const STILL: &[u8] = include_bytes!("../../tests/clips/still.obu");
 
+/// Screen patterns with copies in a tile.
+const COPIES: &[u8] = include_bytes!("../../tests/clips/copies.obu");
+
+#[test]
+fn a_partition_not_yet_read_is_not_a_motion_candidate() {
+    use super::block::Blocks;
+    use super::size::BlockSize;
+
+    let mut checked = false;
+    each_tile(COPIES, |frame, state, number, bytes| {
+        if checked {
+            return;
+        }
+        Tile::new(frame, state, number, bytes).decode().unwrap();
+        let mut blocks = Blocks::new(&frame.size, Vec::new()).unwrap();
+        let mut first = *state.blocks.get(0, 0);
+        first.size = BlockSize::B4x4;
+        blocks.add(first).unwrap();
+        assert!(blocks.written(0, 0).is_some());
+        assert!(blocks.written(0, 1).is_none());
+        checked = true;
+    });
+    assert!(checked);
+}
+
+#[test]
+fn selectable_transforms_of_copies_cost_one_byte_per_unit() {
+    use super::{Blocks, Edge, Transforms};
+
+    let mut headers = Headers::new();
+    let mut frame = Units::new(COPIES)
+        .find_map(|unit| match headers.read(&unit.unwrap()).unwrap()? {
+            Header::New(frame) => Some(frame),
+            Header::Again(_) => None,
+        })
+        .unwrap();
+    let frame = Arc::make_mut(&mut frame);
+    assert!(frame.has_block_copy);
+    assert_eq!(frame.transforms, Transforms::Any);
+    let size = &frame.size;
+    let base = Blocks::most(size) + Edge::bytes(size.columns()) + 512 * 256 * 3 / 2;
+    let extra = u64::from(size.columns()) * u64::from(size.rows());
+    let start = |frame: &Frame, most| State::<u8>::new(frame, most);
+    assert!(matches!(
+        start(frame, base + extra - 1),
+        Err(Error::OverLimit(_))
+    ));
+    start(frame, base + extra).unwrap();
+    frame.transforms = Transforms::Largest;
+    start(frame, base).unwrap();
+}
+
 /// The fourth picture in this clip is 39 samples across before widening and 78 afterwards.
 fn widened() -> Arc<Frame> {
     let mut headers = Headers::new();

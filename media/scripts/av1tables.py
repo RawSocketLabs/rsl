@@ -41,9 +41,19 @@ MODES = {
     "filter_changes": (["Delta_Lf"] * 4, (4, 4)),
     "transform_7": (["Intra_Tx_Type_Set1"], (2, 13, 7)),
     "transform_5": (["Intra_Tx_Type_Set2"], (3, 13, 5)),
+    "transform_16": (["Inter_Tx_Type_Set1"], (2, 16)),
+    "transform_12": (["Inter_Tx_Type_Set2"], (12,)),
+    "transform_2": (["Inter_Tx_Type_Set3"], (4, 2)),
     "has_wiener": (["Use_Wiener"], (2,)),
     "has_self_guided": (["Use_Sgrproj"], (2,)),
     "restorer": (["Restoration_Type"], (3,)),
+}
+VECTORS = {
+    "joint": (["Mv_Joint"], (4,)),
+    "sign": (["Mv_Sign"] * 2, (2, 2)),
+    "class": (["Mv_Class"], (2, 11)),
+    "small": (["Mv_Class0_Bit"] * 2, (2, 2)),
+    "bits": (["Mv_Bit"] * 2, (2, 10, 2)),
 }
 PALETTES = {
     "has_luma": (["Palette_Y_Mode"], (7, 3, 2)),
@@ -208,10 +218,13 @@ def main():
     ]
     starts = f"""//! How likely each value is at the start of a stream (section 9.4). `media/scripts/av1tables.py` writes this file.
 
-use super::cdfs::{{cdf, Coefficients, Modes, Palettes}};
+use super::cdfs::{{cdf, Coefficients, Modes, Palettes, Vectors}};
 
 /// For what the blocks say about themselves.
 pub(super) const MODES: Modes = Modes {{ {fields(text, MODES)} }};
+
+/// For differences from predicted motion.
+pub(super) const VECTORS: Vectors = Vectors {{ {fields(text, VECTORS)} }};
 
 /// For blocks of few colors.
 pub(super) const PALETTES: Palettes = Palettes {{ {fields(text, PALETTES)} }};

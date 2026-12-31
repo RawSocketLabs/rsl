@@ -154,22 +154,26 @@ impl<S: Pixel> Tile<'_, S> {
 
         if block.mode == Mode::Dc {
             let context = iter::chain(above, left)
-                .filter(|near| near.palettes[0].count > 0)
+                .filter(|near| near.palettes.get(0).count > 0)
                 .count();
             if self.symbols.is(&mut cdfs.has_luma[size][context]) {
                 let count = self.symbols.next(&mut cdfs.size[0][size]) + 2;
                 let near = self.state.blocks.near_colors(0, near_above, left);
                 let colors = read_colors(&mut self.symbols, &near, count, bits, 1);
-                block.palettes[0] = self.state.blocks.add_palette(colors.get())?;
+                block
+                    .palettes
+                    .set(0, self.state.blocks.add_palette(colors.get())?);
             }
         }
         if block.chroma.is_some_and(|chroma| chroma.mode == Mode::Dc) {
-            let context = usize::from(block.palettes[0].count > 0);
+            let context = usize::from(block.palettes.get(0).count > 0);
             if self.symbols.is(&mut cdfs.has_chroma[context]) {
                 let count = self.symbols.next(&mut cdfs.size[1][size]) + 2;
                 let near = self.state.blocks.near_colors(1, near_above, left);
                 let colors = read_colors(&mut self.symbols, &near, count, bits, 0);
-                block.palettes[1] = self.state.blocks.add_palette(colors.get())?;
+                block
+                    .palettes
+                    .set(1, self.state.blocks.add_palette(colors.get())?);
                 let colors = read_second_colors(&mut self.symbols, count, bits);
                 self.state.blocks.add_palette(colors.get())?;
             }
@@ -185,7 +189,8 @@ impl<S: Pixel> Tile<'_, S> {
             width.min(blocks.columns - block.column),
             height.min(blocks.rows - block.row),
         );
-        for (kind, palette) in block.palettes.iter().enumerate() {
+        for kind in 0..2 {
+            let palette = block.palettes.get(kind);
             if palette.count == 0 {
                 continue;
             }
@@ -211,7 +216,8 @@ impl<S: Pixel> Tile<'_, S> {
 impl super::block::Blocks {
     /// The colors that the blocks above and to the left have (`get_palette_cache`).
     fn near_colors(&self, kind: usize, above: Option<&Block>, left: Option<&Block>) -> Colors {
-        let of = |near: Option<&Block>| near.map_or(Palette::default(), |near| near.palettes[kind]);
+        let of =
+            |near: Option<&Block>| near.map_or(Palette::default(), |near| near.palettes.get(kind));
         Colors::merged(self.palette(of(above)), self.palette(of(left)))
     }
 }

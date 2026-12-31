@@ -1,6 +1,6 @@
 //! How likely each value is at the start of a stream (section 9.4). `media/scripts/av1tables.py` writes this file.
 
-use super::cdfs::{Coefficients, Modes, Palettes, cdf};
+use super::cdfs::{Coefficients, Modes, Palettes, Vectors, cdf};
 
 /// For what the blocks say about themselves.
 pub(super) const MODES: Modes = Modes {
@@ -478,9 +478,69 @@ pub(super) const MODES: Modes = Modes {
             cdf([1968, 5556, 12023, 18547, 32768]),
         ],
     ],
+    transform_16: [
+        cdf([
+            4458, 5560, 7695, 9709, 13330, 14789, 17537, 20266, 21504, 22848, 23934, 25474, 27727,
+            28915, 30631, 32768,
+        ]),
+        cdf([
+            1645, 2573, 4778, 5711, 7807, 8622, 10522, 15357, 17674, 20408, 22517, 25010, 27116,
+            28856, 30749, 32768,
+        ]),
+    ],
+    transform_12: cdf([
+        770, 2421, 5225, 12907, 15819, 18927, 21561, 24089, 26595, 28526, 30529, 32768,
+    ]),
+    transform_2: [
+        cdf([16384, 32768]),
+        cdf([4167, 32768]),
+        cdf([1998, 32768]),
+        cdf([748, 32768]),
+    ],
     has_wiener: cdf([11570, 32768]),
     has_self_guided: cdf([16855, 32768]),
     restorer: cdf([9413, 22581, 32768]),
+};
+
+/// For differences from predicted motion.
+pub(super) const VECTORS: Vectors = Vectors {
+    joint: cdf([4096, 11264, 19328, 32768]),
+    sign: [cdf([16384, 32768]), cdf([16384, 32768])],
+    class: [
+        cdf([
+            28672, 30976, 31858, 32320, 32551, 32656, 32740, 32757, 32762, 32767, 32768,
+        ]),
+        cdf([
+            28672, 30976, 31858, 32320, 32551, 32656, 32740, 32757, 32762, 32767, 32768,
+        ]),
+    ],
+    small: [cdf([27648, 32768]), cdf([27648, 32768])],
+    bits: [
+        [
+            cdf([17408, 32768]),
+            cdf([17920, 32768]),
+            cdf([18944, 32768]),
+            cdf([20480, 32768]),
+            cdf([22528, 32768]),
+            cdf([24576, 32768]),
+            cdf([28672, 32768]),
+            cdf([29952, 32768]),
+            cdf([29952, 32768]),
+            cdf([30720, 32768]),
+        ],
+        [
+            cdf([17408, 32768]),
+            cdf([17920, 32768]),
+            cdf([18944, 32768]),
+            cdf([20480, 32768]),
+            cdf([22528, 32768]),
+            cdf([24576, 32768]),
+            cdf([28672, 32768]),
+            cdf([29952, 32768]),
+            cdf([29952, 32768]),
+            cdf([30720, 32768]),
+        ],
+    ],
 };
 
 /// For blocks of few colors.

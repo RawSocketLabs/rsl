@@ -10,6 +10,7 @@ mod filters;
 mod info;
 mod inverse;
 mod known;
+mod motion;
 mod palette;
 mod partition;
 mod predict;
@@ -31,7 +32,7 @@ use core::ops::{Range, Shl, Shr};
 
 use media_picture::{Edges, Frame as Canvas};
 
-use crate::frame::{Frame, Segment};
+use crate::frame::{Frame, Segment, Transforms};
 use crate::tile::around::Place;
 use crate::tile::block::Blocks;
 use crate::tile::canvas::Area;
@@ -42,8 +43,9 @@ use crate::tile::filters::Work;
 use crate::tile::known::Known;
 use crate::tile::palette::Indexes;
 use crate::tile::restoration::{Last, Units};
-use crate::tile::size::{BlockSize, halvings};
+use crate::tile::size::{BlockSize, TransformSize, halvings};
 use crate::tile::symbols::Symbols;
+use crate::tile::transform::TransformKind;
 use crate::{Error, Sequence};
 
 /// What all tiles of a frame say about it.
@@ -96,6 +98,12 @@ impl<S: Pixel> State<S> {
         };
         let tables = Blocks::most(size) + Edge::bytes(size.columns());
         let mut left = most.checked_sub(tables).ok_or(Error::OverLimit(most))?;
+        let splits = if frame.has_block_copy && frame.transforms == Transforms::Any {
+            let count = size.rows() as usize * size.columns() as usize;
+            buffer(count, TransformSize::T4x4, &mut left)?
+        } else {
+            Vec::new()
+        };
         let cdef = buffer(squares as usize, None, &mut left)?;
         let units = Units::of(frame, &mut left)?;
         let work = Work::new(frame, &mut left)?;
@@ -115,7 +123,7 @@ impl<S: Pixel> State<S> {
             media_picture::Error::TooLarge(most) => Error::OverLimit(most),
             _ => Error::Memory,
         })?;
-        let blocks = Blocks::new(&frame.size)?;
+        let blocks = Blocks::new(&frame.size, splits)?;
         Ok(Self {
             picture,
             cdef,
@@ -238,6 +246,9 @@ pub(crate) struct Tile<'a, S> {
     /// The values of the transform that is read.
     values: Box<Values>,
 
+    /// Luma transform kinds that the color planes of the same 64x64 area can use (`TxTypes`).
+    luma_kinds: [[TransformKind; 16]; 16],
+
     /// Which color of its palettes each sample of the block has, for brightness and for color.
     indexes: [Indexes; 2],
 
@@ -282,6 +293,7 @@ impl<'a, S: Pixel> Tile<'a, S> {
             may_change: false,
             last: [Last::START; 3],
             values: Box::new(Values::new()),
+            luma_kinds: [[TransformKind::COSINES; 16]; 16],
             indexes: [Indexes::new(), Indexes::new()],
             known: [Known::new(); 3],
             bright: (0, 0),

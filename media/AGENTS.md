@@ -90,7 +90,8 @@ and images.
   and frames (`frame/`). `Decoder` (`decoder.rs`) makes pictures of keyframes and independent intra-only frames.
   `tile/` decodes a tile block by block. `block.rs` and those next to it read what a block says, `coefficients.rs` the
   values of its transforms, `around.rs` and `predict.rs` predict its samples, and `steps.rs` and `inverse.rs` turn the values
-  into what is added to them. `tile/filters/` smooths edges, reduces ringing, widens the picture and restores detail.
+  into what is added to them. `motion.rs` predicts where a block is copied from and checks the source against the tile
+  boundaries and decoding order. `tile/filters/` smooths edges, reduces ringing, widens the picture and restores detail.
   It keeps rows around stripe boundaries as they were before CDEF. A frame with missing blocks still gets widened,
   with gray for the lost parts, and skips the filters that need those blocks. `Headers` (`headers.rs`) keeps the header
   of the frame in each of the 8 slots, as later headers build on it. A header that can't be read empties the slots that its

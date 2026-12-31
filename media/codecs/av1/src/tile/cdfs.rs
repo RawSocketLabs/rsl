@@ -2,7 +2,7 @@
 
 use core::ops::Shr;
 
-use super::starts::{COEFFICIENTS, MODES, PALETTES};
+use super::starts::{COEFFICIENTS, MODES, PALETTES, VECTORS};
 
 /// What a limit is that no value can be over.
 const WHOLE: u16 = 32768;
@@ -55,6 +55,9 @@ pub(super) struct Cdfs {
     /// What blocks say about themselves.
     pub(super) modes: Modes,
 
+    /// Offsets for motion within this frame.
+    pub(super) copies: Vectors,
+
     /// The same for blocks with palettes.
     pub(super) palettes: Palettes,
 
@@ -73,10 +76,30 @@ impl Cdfs {
         };
         Self {
             modes: MODES,
+            copies: VECTORS,
             palettes: PALETTES,
             coefficients: COEFFICIENTS[set].clone(),
         }
     }
+}
+
+/// Differences from predicted motion. Each component has separate probabilities, vertical first.
+#[derive(Clone, Debug)]
+pub(super) struct Vectors {
+    /// Which components differ.
+    pub(super) joint: Cdf<4>,
+
+    /// Whether the difference is negative.
+    pub(super) sign: [Cdf<2>; 2],
+
+    /// How many bits specify the whole part.
+    pub(super) class: [Cdf<11>; 2],
+
+    /// The single bit for a magnitude of one or two.
+    pub(super) small: [Cdf<2>; 2],
+
+    /// Bits for larger differences, lowest first.
+    pub(super) bits: [[Cdf<2>; 10]; 2],
 }
 
 /// How likely what blocks say about themselves is.
@@ -118,8 +141,7 @@ pub(super) struct Modes {
     /// The same for blocks of up to 16, 32 and 64.
     pub(super) transform_depth: [[Cdf<3>; 3]; 3],
 
-    /// Whether a transform is cut, for blocks that are predicted from other frames.
-    #[expect(dead_code, reason = "such frames can't be decoded yet")]
+    /// Whether a transform inside a block predicted by motion is cut.
     pub(super) is_split: [Cdf<2>; 21],
 
     /// Whether brightness is predicted by a filter, by the size of the block.
@@ -148,6 +170,15 @@ pub(super) struct Modes {
 
     /// The same out of 5.
     pub(super) transform_5: [[Cdf<5>; 13]; 3],
+
+    /// Kind of transform after motion prediction, by the shorter side, with all sixteen choices.
+    pub(super) transform_16: [Cdf<16>; 2],
+
+    /// The same with twelve choices.
+    pub(super) transform_12: Cdf<12>,
+
+    /// The same with two choices.
+    pub(super) transform_2: [Cdf<2>; 4],
 
     /// Whether a unit is restored if there is only the Wiener filter.
     pub(super) has_wiener: Cdf<2>,

@@ -6,9 +6,10 @@ use core::ops::Shl;
 
 use crate::frame::Transforms;
 use crate::tile::Tile;
-use crate::tile::block::{Block, Chroma, Filter, Mode, Palette};
+use crate::tile::block::{Block, Chroma, Filter, Mode, Palettes};
 use crate::tile::canvas::Pixel;
 use crate::tile::cdfs::Cdf;
+use crate::tile::motion::Vector;
 use crate::tile::palette;
 use crate::tile::size::{BlockSize, TransformSize, halvings};
 use crate::tile::symbols::Symbols;
@@ -96,7 +97,8 @@ impl<S: Pixel> Tile<'_, S> {
             angle: 0,
             filter: None,
             chroma: None,
-            palettes: [Palette::default(); 2],
+            palettes: Palettes::default(),
+            copy: Vector::ZERO,
             transform: size.transform(),
             filter_changes: [0; 4],
         };
@@ -104,6 +106,9 @@ impl<S: Pixel> Tile<'_, S> {
         self.read_indexes(&block);
         self.read_transform(&mut block, &near);
         self.state.blocks.add(block)?;
+        if block.is_inter() {
+            self.copy_block(&block)?;
+        }
         self.read_residual(&block)
     }
 
@@ -123,7 +128,13 @@ impl<S: Pixel> Tile<'_, S> {
         self.read_changes(block);
         block.filter_changes = self.filter_changes;
         if self.frame.has_block_copy && self.symbols.is(&mut self.cdfs.modes.is_copy) {
-            return Err(Error::Unsupported("copies of blocks"));
+            block.chroma = self.has_color(block).then_some(Chroma {
+                mode: Mode::Dc,
+                angle: 0,
+                shares: [0; 2],
+            });
+            block.copy = self.read_copy(block)?;
+            return Ok(());
         }
 
         let modes = &mut self.cdfs.modes;
@@ -141,7 +152,7 @@ impl<S: Pixel> Tile<'_, S> {
         }
         let can_have_filter = self.frame.sequence.has_filter_intra
             && block.mode == Mode::Dc
-            && block.palettes[0].count == 0
+            && block.palettes.get(0).count == 0
             && block.size.longest() <= 3;
         let modes = &mut self.cdfs.modes;
         if can_have_filter && self.symbols.is(&mut modes.has_filter[block.size as usize]) {
@@ -265,17 +276,21 @@ impl<S: Pixel> Tile<'_, S> {
             })
     }
 
-    /// Reads how color is predicted, if the block has any.
-    fn read_chroma(&mut self, block: &Block) -> Option<Chroma> {
+    /// For small blocks sharing their color, only the last has the color information (`HasChroma`).
+    fn has_color(&self, block: &Block) -> bool {
         let layout = self.frame.sequence.layout;
         let (width, height) = block.size.units();
         let (across, down) = halvings(layout, 1);
-        // Of small blocks that share their color, the last one has it.
         let is_last = |size: u32, half: u8, at: u32| size > 1 || half == 0 || !at.is_multiple_of(2);
-        let has_color = !self.frame.sequence.is_gray()
+        !self.frame.sequence.is_gray()
             && is_last(width, across, block.column)
-            && is_last(height, down, block.row);
-        if !has_color {
+            && is_last(height, down, block.row)
+    }
+
+    /// Reads how color is predicted, if the block has any.
+    fn read_chroma(&mut self, block: &Block) -> Option<Chroma> {
+        let layout = self.frame.sequence.layout;
+        if !self.has_color(block) {
             return None;
         }
 
@@ -323,13 +338,28 @@ impl<S: Pixel> Tile<'_, S> {
         if block.size == BlockSize::B4x4 || self.frame.transforms != Transforms::Any {
             return;
         }
+        if block.is_inter() {
+            if !block.is_empty {
+                let (width, height) = block.size.units();
+                let (across, down) = block.transform.units();
+                for y in (0..height).step_by(down as usize) {
+                    for x in (0..width).step_by(across as usize) {
+                        self.read_tree(block, block.row + y, block.column + x, block.transform, 0);
+                    }
+                }
+            }
+            return;
+        }
+        let logs = |block: Block| {
+            if block.is_inter() {
+                block.size.logs()
+            } else {
+                block.transform.logs()
+            }
+        };
         let (width, height) = block.transform.logs();
-        let is_wide = near
-            .above
-            .is_some_and(|above| above.transform.logs().0 >= width);
-        let is_high = near
-            .left
-            .is_some_and(|left| left.transform.logs().1 >= height);
+        let is_wide = near.above.is_some_and(|above| logs(above).0 >= width);
+        let is_high = near.left.is_some_and(|left| logs(left).1 >= height);
         let context = usize::from(is_wide) + usize::from(is_high);
         let modes = &mut self.cdfs.modes;
         let depth = match block.size.longest().min(4) {
@@ -342,6 +372,54 @@ impl<S: Pixel> Tile<'_, S> {
         for _ in 0..depth {
             block.transform = block.transform.split();
         }
+    }
+
+    /// Reads the leaves of a luma transform tree in coding order (`read_var_tx_size`).
+    fn read_tree(&mut self, block: &Block, row: u32, column: u32, size: TransformSize, depth: u8) {
+        let blocks = &self.state.blocks;
+        if row >= blocks.rows || column >= blocks.columns {
+            return;
+        }
+        if depth < 2 && size != TransformSize::T4x4 {
+            let context = self.split_context(block, row, column, size);
+            if self.symbols.is(&mut self.cdfs.modes.is_split[context]) {
+                let smaller = size.split();
+                let (width, height) = size.units();
+                let (across, down) = smaller.units();
+                for y in (0..height).step_by(down as usize) {
+                    for x in (0..width).step_by(across as usize) {
+                        self.read_tree(block, row + y, column + x, smaller, depth + 1);
+                    }
+                }
+                return;
+            }
+        }
+        self.state.blocks.set_transform(row, column, size);
+    }
+
+    /// Whether each adjacent transform is smaller in the direction of the shared edge (`txfm_split`).
+    fn split_context(&self, block: &Block, row: u32, column: u32, size: TransformSize) -> usize {
+        let blocks = &self.state.blocks;
+        let logs = |y: u32, x: u32| {
+            if y < block.row || x < block.column {
+                let neighbor = blocks.get(y, x);
+                if !neighbor.is_inter() {
+                    return neighbor.transform.logs();
+                }
+                if neighbor.is_empty {
+                    return neighbor.size.logs();
+                }
+            }
+            blocks.split_at(y, x).logs()
+        };
+        let (width, height) = size.logs();
+        let above = row > self.rows.start && logs(row - 1, column).0 < width;
+        let left = column > self.columns.start && logs(row, column - 1).1 < height;
+        let largest = block.size.longest().min(4);
+        6 * usize::from(4 - largest)
+            + 3 * usize::from(size.longest() != largest)
+            + usize::from(above)
+            + usize::from(left)
     }
 }
 

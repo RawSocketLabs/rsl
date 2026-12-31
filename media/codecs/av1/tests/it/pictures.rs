@@ -11,6 +11,9 @@ const PLAIN: &[u8] = include_bytes!("../clips/plain.obu");
 /// Keyframes from three encoders using the filters.
 const STILL: &[u8] = include_bytes!("../clips/still.obu");
 
+/// Screen patterns with copies of blocks from the same tile.
+const COPIES: &[u8] = include_bytes!("../clips/copies.obu");
+
 /// Random headers and tiles with upscaling, every filter and all three depths.
 pub(crate) const FILTERED: &[u8] = include_bytes!("../clips/filtered.obu");
 
@@ -59,12 +62,34 @@ fn check(pictures: &[Shown], count: usize, sum: u32) {
 
 #[test]
 fn pictures_of_an_encoder_are_exact() {
-    for (stream, count, sum) in [(PLAIN, 46, 0xF5CC_5A4B), (STILL, 32, 0x36EF_DD94)] {
+    for (stream, count, sum) in [
+        (PLAIN, 46, 0xF5CC_5A4B),
+        (STILL, 32, 0x36EF_DD94),
+        (COPIES, 7, 0xE033_D0DA),
+    ] {
         let (pictures, errors) = decode(stream, 1 << 24);
         assert_eq!(errors, []);
         check(&pictures, count, sum);
         assert!(pictures.iter().all(|shown| !shown.is_damaged));
     }
+}
+
+/// The first block tries to copy samples that do not exist. It and the rest of the tile are lost.
+#[test]
+fn an_impossible_copy_loses_the_tile() {
+    let stream = [
+        0x0A, 6, 0x58, 0x21, 0xBF, 0xFF, 0xDB, 2, 0x32, 12, 0x4C, 0x28, 2, 8, 0, 0, 0, 0, 0, 0, 0,
+        0,
+    ];
+    let (pictures, errors) = decode(&stream, 1 << 24);
+    assert_eq!(errors, [Error::Value("mv")]);
+    assert_eq!(pictures.len(), 1);
+    assert!(pictures[0].is_damaged);
+    assert!(
+        bytes(&pictures[0].picture)
+            .iter()
+            .all(|&sample| sample == 128)
+    );
 }
 
 /// A keyframe of 10 bits with one value, whose product with its step overflows 32 bits. Its size counts, not its sign

@@ -118,6 +118,9 @@ pub(super) struct Kinds {
 
     /// Whether the segment is lossless, which has a kind of its own instead.
     pub(super) is_lossless: bool,
+
+    /// Kind at the corresponding luma position when predicting color by motion.
+    pub(super) luma: Option<TransformKind>,
 }
 
 impl Values {
@@ -345,10 +348,10 @@ impl Values {
         let choice = if kinds.is_lossless {
             Choice::One
         } else {
-            Choice::new(size, kinds.are_fewer)
+            Choice::new(size, kinds.are_fewer, block.is_inter())
         };
         let kind = if let Some(chroma) = block.chroma.filter(|_| plane > 0) {
-            let kind = TransformKind::of(chroma.mode);
+            let kind = kinds.luma.unwrap_or_else(|| TransformKind::of(chroma.mode));
             if choice.kinds().contains(&kind) {
                 kind
             } else {
@@ -359,8 +362,11 @@ impl Values {
             let shortest = usize::from(size.shortest());
             let number = match choice {
                 Choice::One => 0,
+                Choice::Two => symbols.next(&mut cdfs.modes.transform_2[shortest]),
                 Choice::Five => symbols.next(&mut cdfs.modes.transform_5[shortest][mode]),
                 Choice::Seven => symbols.next(&mut cdfs.modes.transform_7[shortest][mode]),
+                Choice::Twelve => symbols.next(&mut cdfs.modes.transform_12),
+                Choice::Sixteen => symbols.next(&mut cdfs.modes.transform_16[shortest]),
             };
             choice.kinds()[number]
         } else {

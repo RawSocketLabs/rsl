@@ -88,7 +88,7 @@ impl<S: Pixel> Tile<'_, S> {
         softens: Option<bool>,
     ) {
         let at = Place::new(start, size.units());
-        let palette = block.palettes[plane.min(1)];
+        let palette = block.palettes.get(plane);
         if palette.count > 0 {
             self.paint(block, palette, plane, &at);
             return;
@@ -114,11 +114,6 @@ impl<S: Pixel> Tile<'_, S> {
     /// Takes the samples from a palette.
     fn paint(&mut self, block: &Block, palette: Palette, plane: usize, at: &Place) {
         let (x, y) = halvings(self.frame.sequence.layout, plane);
-        // The colors of the last plane come right after those of the one before.
-        let palette = Palette {
-            start: palette.start + u32::from(palette.count) * u32::from(plane == 2),
-            ..palette
-        };
         let mut colors = [S::default(); 8];
         for (to, &color) in colors.iter_mut().zip(self.state.blocks.palette(palette)) {
             *to = S::of(color.into());
