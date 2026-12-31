@@ -104,6 +104,10 @@ fn dependent_segments_keep_probabilities_and_the_first_timestamp() {
     let second = unit(dependent, &[0x09, 0x66]);
     push(&mut decoder, &first, 997).unwrap();
     assert!(decoder.next_picture().is_none());
+    let mut enhancement = unit(idr(), FLAT);
+    enhancement[1] = 9;
+    assert_eq!(push(&mut decoder, &enhancement, 123), Err(Error::Layer(1)));
+    push(&mut decoder, &[78, 9, 0x80], 124).unwrap(); // Layer 1 prefix SEI.
     push(&mut decoder, &second, 998).unwrap();
     flat(decoder.next_picture().unwrap(), 32, 16, 8, 997);
 
@@ -182,6 +186,10 @@ fn rasl_output_depends_on_the_associated_irap_and_sequence_boundary() {
 
     // An enhancement-layer EOS must not reset base-layer random access.
     push(&mut decoder, &unit(idr(), FLAT), 0).unwrap();
+    let mut enhancement = unit(idr(), FLAT);
+    enhancement[1] = 9;
+    assert_eq!(push(&mut decoder, &enhancement, 123), Err(Error::Layer(1)));
+    push(&mut decoder, &[78, 9, 0x80], 124).unwrap(); // Layer 1 prefix SEI.
     push(&mut decoder, &[72, 9], -1).unwrap();
     push(&mut decoder, &intra(21, 3), 3).unwrap();
     push(&mut decoder, &intra(8, 1), 1).unwrap();

@@ -90,9 +90,19 @@ impl Decoder {
     /// # Errors
     ///
     /// Invalid syntax, unsupported tools and insufficient storage return
-    /// an error. A failed slice discards the partial picture. Resume at
-    /// a random access picture to establish a new sequence.
+    /// an error. A failed base-layer slice discards the partial picture.
+    /// Resume at a random access picture to establish a new sequence.
+    /// Slices and parameter sets for other layers return [`Error::Layer`]
+    /// without disturbing decoding. Other units for those layers are ignored.
     pub fn push(&mut self, unit: &Unit<'_>, time: Option<i64>) -> Result<(), Error> {
+        if unit.layer != 0 {
+            return match unit.kind {
+                Kind::Slice(_) | Kind::VideoSet | Kind::SequenceSet | Kind::PictureSet => {
+                    Err(Error::Layer(unit.layer))
+                }
+                _ => Ok(()),
+            };
+        }
         match unit.kind {
             Kind::Slice(number) => {
                 let result = self.slice(number, unit, time);
@@ -107,7 +117,7 @@ impl Decoder {
                 boundary
             }
             Kind::Delimiter | Kind::PrefixSei => self.boundary(),
-            Kind::EndOfSequence | Kind::EndOfStream if unit.layer == 0 => self.finish(),
+            Kind::EndOfSequence | Kind::EndOfStream => self.finish(),
             _ => Ok(()),
         }
     }
