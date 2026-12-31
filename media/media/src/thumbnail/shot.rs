@@ -148,10 +148,6 @@ impl Source {
 }
 
 impl Shot<'_> {
-    /// Bytes that a frame may have. The largest of any level of H.264 are far smaller. Motion JPEG has no such limit, but in
-    /// practice its frames are, too.
-    pub(super) const LARGEST: u64 = 256 << 20;
-
     /// Takes the picture that is on at this time, from the start of the source as in [`Source::range`]. Where nothing is,
     /// it is the one before that, or else the first. Of times that were cut off after three digits, the picture that was
     /// meant is taken.
@@ -569,7 +565,7 @@ impl Shot<'_> {
     /// The bytes of `packet`, which is within the file.
     fn read(input: &mut Input<'_>, track: u32, packet: &Packet) -> Result<Vec<u8>, ErrorKind> {
         let bytes = packet.payload.stored_len();
-        if bytes > Self::LARGEST {
+        if bytes > Input::LARGEST_FRAME {
             return Err(ErrorKind::no_picture(track, Refusal::LargeFrame { bytes }));
         }
         Ok(input.start_of(&packet.payload, bytes)?)

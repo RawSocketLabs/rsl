@@ -7,7 +7,6 @@ use media_picture::{Edges, Frame, Picture, Sample};
 use media_types::Packing;
 
 use super::decoded::{Decoded, MOST, vp9};
-use super::shot::Shot;
 use crate::input::Input;
 use crate::{ErrorKind, Note, Refusal, Source};
 
@@ -147,7 +146,7 @@ impl<'a> Alpha<'a> {
     fn read<'b>(&self, input: &'b mut Input<'_>, element: &Element) -> Result<&'b [u8], ErrorKind> {
         let refused = |reason| ErrorKind::no_picture(self.track.index, reason);
         let bytes = element.body.end - element.body.start;
-        if bytes > Shot::LARGEST {
+        if bytes > Input::LARGEST_FRAME {
             return Err(refused(Refusal::LargeFrame { bytes }));
         }
         let body = input.get(element.body.clone())?;

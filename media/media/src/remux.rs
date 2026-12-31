@@ -5,6 +5,8 @@ use std::ops::Range;
 use std::time::Duration;
 
 use media_matroska::{Block, DocType, Element, Entry, Event, Gone, Id, Index, Preface, WriteError};
+use media_types::Packing;
+use media_vp9::Image;
 
 use crate::input::Input;
 use crate::note::{Note, Notes};
@@ -93,6 +95,48 @@ pub(crate) struct Remux<'a> {
 }
 
 impl<'a> Remux<'a> {
+    /// Does this VP9 block start both the color and the alpha streams? Some
+    /// writers set the container keyframe flag from just one of the two.
+    fn starts_both(block: &Block, input: &mut Input<'_>) -> Result<bool, ErrorKind> {
+        let mut packets = block.packets();
+        let mut extra = block
+            .other
+            .iter()
+            .filter(|part| part.id == Id::BLOCK_ADDITIONS);
+        let (Some(packet), Some(addition)) = (packets.next(), extra.next()) else {
+            return Ok(false);
+        };
+        if packets.next().is_some() || extra.next().is_some() {
+            return Ok(false);
+        }
+
+        let key = |prefix: &[u8]| matches!(Image::keyframe(prefix), Ok(Some(_)));
+        let Some(color) = packet.payload.ranges().next() else {
+            return Ok(false);
+        };
+        let stop = color
+            .end
+            .min(color.start.saturating_add(Image::KEYFRAME_PREFIX as u64));
+        if !key(input.get(color.start..stop)?) {
+            return Ok(false);
+        }
+
+        // Usually the addition ends with the mask. If its ID comes after
+        // the mask instead, inspect the whole element within the frame limit.
+        let body = &addition.body;
+        let stop = body.end.min(body.start.saturating_add(Scan::CHUNK));
+        let head = input.get(body.start..stop)?;
+        let prefix = addition.codec_addition_prefix(head);
+        if stop == body.end || prefix.is_some_and(|packet| packet.len() >= Image::KEYFRAME_PREFIX) {
+            return Ok(prefix.is_some_and(key));
+        }
+        if body.end - body.start > Input::LARGEST_FRAME {
+            return Ok(false);
+        }
+        let bytes = input.get(body.clone())?;
+        Ok(addition.codec_addition_prefix(bytes).is_some_and(key))
+    }
+
     /// Works out a file with the tracks that have these indices, given a way to open the source. If a `range`
     /// is given, only what is in that. The new file is of the same kind unless another is given.
     pub(crate) fn run(
@@ -108,8 +152,20 @@ impl<'a> Remux<'a> {
             Some(range) => {
                 let mut survey = Survey::new(stored, source.tracks());
                 let mut scan = Scan::new(input(file.again()?));
+                let mut alpha = vec![false; stored.tracks.len()];
+                for &index in &tracks {
+                    let i = index as usize;
+                    let track = &stored.tracks[i];
+                    alpha[i] = track.codec == "V_VP9"
+                        && track.video.is_some_and(|video| video.alpha_mode == 1);
+                }
                 while let Some(event) = scan.next()? {
-                    if let Event::Block(block) = event {
+                    if let Event::Block(mut block) = event {
+                        let i = block.track as usize;
+                        if block.key && *alpha.get(i).ok_or(ErrorKind::Changed)? {
+                            block.key = stored.tracks[i].timing.packing == Packing::Whole
+                                && Self::starts_both(&block, &mut scan.source)?;
+                        }
                         survey.add(&block)?;
                     }
                 }

@@ -74,7 +74,8 @@ impl Source {
     /// What the source is makes no difference to that, only what the new file is. A Matroska or `WebM` file
     /// can't say that pictures are not to be shown. An MP4 file with fragments can, but browsers then throw them
     /// away, and what depends on them with it. So a new one of either kind starts with the keyframe before the
-    /// range, unless one starts there or is still on, and sound and text start then as well. It ends later if
+    /// range, unless one starts there or is still on, and sound and text start then as well. For transparent VP9
+    /// in Matroska or `WebM`, both the color and opacity streams must start with a keyframe. It ends later if
     /// pictures in the range depend on later ones. [`Caveat::Wider`](crate::Caveat::Wider) says by how much.
     /// Another video track may start later than the first, within the range. Then it starts with the keyframe
     /// before that: see [`Caveat::StartsEarly`](crate::Caveat::StartsEarly). Pictures that are stored after that

@@ -341,6 +341,58 @@ fn alpha_has_its_own_references_and_uses_unscaled_luma() {
 }
 
 #[test]
+fn cuts_need_a_keyframe_for_both_color_and_opacity() {
+    let duration = element(&[0x23, 0xe3, 0x83], &100_000_000_u32.to_be_bytes());
+    for (color, mask, start) in [(BLACK, AGAIN, 0), (AGAIN, BLACK, 0), (BLACK, WHITE, 100)] {
+        let blocks = [
+            group(0, WHITE, &addition(BLACK)),
+            group(100, color, &addition(mask)),
+            group(200, AGAIN, &addition(AGAIN)),
+        ];
+        let film = with_mode(&duration, &blocks.concat(), 1);
+        for container in [Container::WebM, Container::Matroska] {
+            let plan = film.source.range(millis(100)..).plan_as(container).unwrap();
+            let mut bytes = Vec::new();
+            plan.write(&mut bytes).unwrap();
+            let copy = Film::of(&Clip(bytes));
+            for time in [125, 225] {
+                let original = take(film.thumbnail().at(millis(time))).unwrap();
+                let cut = take(copy.thumbnail().at(millis(time - start))).unwrap();
+                assert_eq!(cut.bytes(), original.bytes());
+            }
+            assert_eq!(plan.range().unwrap().start, millis(start));
+        }
+    }
+}
+
+#[test]
+fn a_cut_checks_an_addition_id_even_after_a_large_mask() {
+    let duration = element(&[0x23, 0xe3, 0x83], &100_000_000_u32.to_be_bytes());
+    let mask = [WHITE, &[0; 8192]].concat();
+    let payload = element(&[0xa5], &mask);
+    for (id, start) in [
+        (Vec::new(), 100),
+        (element(&[0xee], &[1]), 100),
+        (element(&[0xee], &[2]), 0),
+    ] {
+        let more = element(&[0xa6], &[payload.as_slice(), &id].concat());
+        let extra = element(&[0x75, 0xa1], &more);
+        let blocks = [
+            group(0, BLACK, &addition(BLACK)),
+            group(100, WHITE, &extra),
+            group(200, AGAIN, &addition(AGAIN)),
+        ];
+        let film = with_mode(&duration, &blocks.concat(), 1);
+        let plan = film
+            .source
+            .range(millis(100)..)
+            .plan_as(Container::WebM)
+            .unwrap();
+        assert_eq!(plan.range().unwrap().start, millis(start));
+    }
+}
+
+#[test]
 fn a_missing_alpha_frame_keeps_its_place_until_an_independent_restart() {
     let layers = packet(&[AGAIN, &hidden(BLACK)]);
     let blocks = [

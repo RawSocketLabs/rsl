@@ -33,6 +33,9 @@ pub(crate) struct Input<'a> {
 }
 
 impl<'a> Input<'a> {
+    /// Maximum stored bytes read into memory for a video frame or its block additions.
+    pub(crate) const LARGEST_FRAME: u64 = 256 << 20;
+
     /// Reads the start of a file of `len` bytes.
     pub(crate) fn start(file: Reading, len: u64) -> Result<Self, ErrorKind> {
         if len == 0 {
