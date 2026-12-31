@@ -219,9 +219,19 @@ match command.opcode {
 }
 ```
 
-**Preferred interface.** Offer module-specific encode and decode functions alongside
-existing entry points. Preserve the distinction between exact frames and incremental
-prefix reads, the declared layout and context such as the
+### Proposed module entry points
+
+For byte slices, `bnb::decode::<Command>(bytes)` requires one complete message,
+matching `Command::decode_exact(bytes)`. Reject trailing whole bytes. For bit-packed
+messages, unused bits in the final byte count as padding.
+
+Use `bnb::decode_prefix::<Command>(bytes)` for incremental input. Given two
+five-byte commands, exact decoding rejects the extra bytes while prefix decoding
+returns the first command and a consumed count of five bytes. On `Incomplete`,
+retain the entire partial message and retry when more bytes arrive.
+
+Offer module-specific encoding and decoding alongside existing entry points.
+Preserve each type’s declared layout and context such as the
 [DNS record type and length](../../protocols/application/dns/src/record/record.rs).
 The codec alone cannot infer those values from a payload.
 
