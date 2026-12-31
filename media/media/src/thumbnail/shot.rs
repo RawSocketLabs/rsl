@@ -398,13 +398,40 @@ impl Shot<'_> {
         }
 
         let mut from = None;
+        let mut failure = None;
         for (number, packet) in wanted.lane.packets().enumerate().skip(first) {
-            let frame = self.prepare(wanted, &packet, &mut input, &mut decoding)?;
+            let frame = match self.prepare(wanted, &packet, &mut input, &mut decoding) {
+                Ok(frame) => frame,
+                Err(error @ ErrorKind::NoPicture { .. })
+                    if number < wanted.number && described.codec == Codec::Av1 =>
+                {
+                    failure.get_or_insert(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let at = Place::offset(&packet);
+
+            // A false sync flag can take us farther back than necessary. A later independent
+            // sequence supersedes both a decoding failure and any earlier hole in the file.
+            if decoding.restart(&frame) {
+                failure = None;
+                from = Some(at);
+            }
             let from = *from.get_or_insert(at);
             if number < wanted.number {
-                decoding.pass(&frame).map_err(refused)?;
+                if failure.is_none()
+                    && let Err(reason) = decoding.pass(&frame)
+                {
+                    if described.codec != Codec::Av1 {
+                        return Err(refused(reason));
+                    }
+                    failure = Some(refused(reason));
+                }
                 continue;
+            }
+            if let Some(error) = failure {
+                return Err(error);
             }
             origin.check(input.reading())?;
             let mut decoded = decoding.finish(&frame, wanted.size).map_err(refused)?;

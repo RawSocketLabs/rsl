@@ -90,9 +90,12 @@ fn an_unreadable_packet_matters_until_a_sequence_restart() {
     let whole = [&header[..], &tiles[..]].concat();
     let intact = open(strip(SETUP, &[&first, &whole, INTER], &[]));
     check(&intact, 200, 132);
+    let repeated = [HIDDEN, AGAIN].concat();
+    let intact = open(strip(SETUP, &[&first, &repeated, INTER], &[]));
+    check(&intact, 200, 132);
 
-    // Just its tiles, an empty packet, a broken unit, or only metadata.
-    for lost in [&tiles[..], &[], &[0xFF], &[42, 1, 0]] {
+    // Just its tiles, an empty packet, a broken unit, only metadata, or a hidden picture without the shown one.
+    for lost in [&tiles[..], &[], &[0xFF], &[42, 1, 0], HIDDEN] {
         let strip = strip(SETUP, &[&first, lost, INTER, &first, INTER], &[]);
         let film = open(strip.with_keys(&[0]));
         let guessed = take(film.thumbnail().at(millis(225))).unwrap();
@@ -102,6 +105,43 @@ fn an_unreadable_packet_matters_until_a_sequence_restart() {
         );
         check(&film, 300, 128);
         check(&film, 400, 128);
+    }
+}
+
+#[test]
+fn a_false_sync_flag_cannot_make_an_earlier_fault_matter_again() {
+    let first = [SEQUENCE, KEY].concat();
+    let setup = [SETUP, SEQUENCE].concat();
+    let strip = strip(&setup, &[&first, &[66, 0], &first, KEY], &[]);
+    for keys in [&[0, 2][..], &[0, 2, 3], &[0]] {
+        check(&open(strip.clone().with_keys(keys)), 300, 128);
+    }
+    let film = open(strip.with_keys(&[0]));
+    assert_eq!(
+        refusal(film.thumbnail().at(millis(125))),
+        Refusal::Av1(Error::TileList)
+    );
+}
+
+#[test]
+fn an_unmarked_restart_separates_the_picture_from_a_lost_cluster() {
+    let size = [element(&[0xB0], &[64]), element(&[0xBA], &[64])].concat();
+    let track = [entry(1, "V_AV1"), element(&[0xE0], &size)].concat();
+    let cluster = |at, bytes: &[u8]| {
+        let content = [element(&[0xE7], &[at]), bytes.to_vec()].concat();
+        element(&[0x1F, 0x43, 0xB6, 0x75], &content)
+    };
+    let shown = |flags| element(&[0xA3], &[&[0x81, 0, 0, flags][..], SEQUENCE, KEY].concat());
+    let next = element(&[0xA3], &[&[0x81, 0, 100, 0][..], INTER].concat());
+    let groups = [
+        cluster(0, &shown(0x80)),
+        cluster(100, &[0xA3, 0]),
+        cluster(200, &[shown(0), next].concat()),
+    ];
+    let film = Film::of(&matroska_with("webm", &[track], &groups.concat()));
+    for at in [225, 325] {
+        let picture = take(film.thumbnail().at(millis(at))).unwrap();
+        assert_eq!(picture.caveats(), [Caveat::Damaged]);
     }
 }
 
@@ -119,6 +159,15 @@ fn only_layers_of_the_same_packet_compete() {
     check(&film, 100, 132);
     check(&film, 200, 132);
     check(&film, 300, 128);
+
+    // A shown enhancement layer does not make up for a missing base-layer picture.
+    let missing = [&[54, 0][..], &HIDDEN[1..], HIGH].concat();
+    let film = open(strip(&setup, &[LOW, &missing], &[]));
+    let picture = take(film.thumbnail().at(millis(125))).unwrap();
+    assert_eq!(
+        picture.caveats(),
+        [Caveat::DamagedPicture { track: Some(0) }]
+    );
 
     // The track setup describes only the first sequence. A later keyframe without a sequence
     // header still needs the layer mask from the last change, even when marked as a sync sample.
@@ -147,8 +196,10 @@ fn the_display_size_fills_in_only_for_a_missing_pixel_shape() {
 #[test]
 fn bad_setup_missing_references_and_partial_pictures_are_different() {
     let setup = [SETUP, SEQUENCE].concat();
-    let delimited = [setup.as_slice(), &[0x12, 0]].concat();
-    check(&open(strip(&delimited, &[KEY], &[])), 0, 128);
+    for suffix in [&[0x12, 0][..], &[0x12, 1, 128], &[0x12, 2, 128, 0]] {
+        let delimited = [setup.as_slice(), suffix].concat();
+        check(&open(strip(&delimited, &[KEY], &[])), 0, 128);
+    }
     let reason =
         |setup: &[u8], frame: &[u8]| refusal(open(strip(setup, &[frame], &[])).thumbnail());
     assert_eq!(
@@ -157,6 +208,10 @@ fn bad_setup_missing_references_and_partial_pictures_are_different() {
     );
     assert!(matches!(
         reason(&[&setup[..], KEY].concat(), AGAIN),
+        Refusal::Setup(_)
+    ));
+    assert!(matches!(
+        reason(&[&setup[..], &[0x12, 2, 128, 1]].concat(), KEY),
         Refusal::Setup(_)
     ));
     assert_eq!(reason(SETUP, KEY), Refusal::Av1(Error::NoSequence));

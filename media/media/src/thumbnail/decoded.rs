@@ -73,6 +73,14 @@ impl Decoding {
         }
     }
 
+    /// A new AV1 sequence is independent even where the container forgot to mark it.
+    pub(super) fn restart(&mut self, frame: &[u8]) -> bool {
+        match self {
+            Self::Av1(decoding) => decoding.restart(frame),
+            Self::H264(_) | Self::Jpeg => false,
+        }
+    }
+
     /// Decodes a frame that the wanted one may depend on.
     ///
     /// # Errors

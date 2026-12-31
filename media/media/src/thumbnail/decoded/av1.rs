@@ -34,7 +34,12 @@ impl Decoding {
             for unit in Setup::new(bytes)?.units {
                 let unit = unit?;
                 match unit.kind {
-                    Kind::Delimiter if unit.body.is_empty() => {}
+                    // An empty payload can still have trailing bits (AV1 sections 5.3.1 and 5.6).
+                    Kind::Delimiter => match unit.body {
+                        [] => {}
+                        [0x80, tail @ ..] if tail.iter().all(|&b| b == 0) => {}
+                        _ => return Err(Refusal::Setup(Codec::Av1.to_string())),
+                    },
                     Kind::Sequence | Kind::Metadata | Kind::Padding | Kind::Other(_) => {
                         self.decoder.push(&unit, None)?;
                     }
@@ -56,11 +61,23 @@ impl Decoding {
             match unit.and_then(|unit| headers.read(&unit)) {
                 Ok(None) => {}
                 Ok(Some(Header::New(frame))) => {
-                    return frame.kind != FrameKind::Key || !frame.is_shown;
+                    return frame.kind != FrameKind::Key
+                        || !frame.is_shown
+                        || frame.layer.temporal != 0;
                 }
                 _ => return true,
             }
         }
+        true
+    }
+
+    /// At an independent sequence, discard even a partly decoded picture left by a previous failure.
+    pub(super) fn restart(&mut self, frame: &[u8]) -> bool {
+        if Self::is_dependent(frame) {
+            return false;
+        }
+        self.decoder = Decoder::new(super::MOST);
+        self.lost_unit = false;
         true
     }
 
@@ -84,11 +101,9 @@ impl Decoding {
 
     /// Supply the omitted delimiter so a lower layer never waits for a better one from the next packet.
     fn packet(&mut self, frame: &[u8], wanted: bool) -> Result<Option<Shown>, Refusal> {
-        if self.lost_unit && !Self::is_dependent(frame) {
-            self.lost_unit = false;
-        }
         let mut fault = None;
         let mut has_frame = false;
+        let mut hidden = [false; 4];
         for unit in Units::new(frame).chain([Ok(Unit::DELIMITER)]) {
             let unit = match unit {
                 Ok(unit) => unit,
@@ -98,12 +113,25 @@ impl Decoding {
                     continue;
                 }
             };
-            has_frame |= matches!(unit.kind, Kind::Frame | Kind::FrameHeader);
+            if matches!(unit.kind, Kind::Frame | Kind::FrameHeader) {
+                has_frame = true;
+
+                // Every coded layer must end with a shown picture (section 7.5). Only the best
+                // layer reaches next_picture(), so check the others before the decoder picks one.
+                let layer = usize::from(unit.layer.unwrap_or_default().spatial);
+                match self.decoder.headers().clone().read(&unit) {
+                    Ok(Some(Header::New(frame))) => hidden[layer] = !frame.is_shown,
+                    Ok(Some(Header::Again(_))) => hidden[layer] = false,
+                    Ok(None) => {}
+                    _ => self.lost_unit = true,
+                }
+            }
             let pushed = self.decoder.push(&unit, None);
 
             // A refused unit may have finished an earlier picture.
             while let Some(shown) = self.decoder.next_picture() {
                 if wanted {
+                    self.lost_unit |= hidden.contains(&true);
                     return Ok(Some(shown));
                 }
             }
@@ -123,7 +151,7 @@ impl Decoding {
                 }
             }
         }
-        self.lost_unit |= !has_frame;
+        self.lost_unit |= !has_frame || hidden.contains(&true);
         if wanted && let Some(error) = fault {
             return Err(error.into());
         }
