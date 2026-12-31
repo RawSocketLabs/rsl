@@ -3,20 +3,20 @@
 pub(crate) mod codes;
 
 mod arithmetic;
-mod canvas;
+pub(crate) mod canvas;
 mod compensate;
 mod contexts;
 mod kept;
-mod levels;
-mod macroblock;
+pub(crate) mod levels;
+pub(crate) mod macroblock;
 mod motion;
 mod order;
 mod picture;
-mod predict;
-mod quantizer;
+pub(crate) mod predict;
+pub(crate) mod quantizer;
 mod smooth;
 mod starts;
-mod transform;
+pub(crate) mod transform;
 
 use alloc::boxed::Box;
 use core::fmt;

@@ -1,0 +1,203 @@
+//! Encoded samples consumed through the public decoder and header APIs.
+
+use media_h264::{Decoder, EncodeError, Encoder, Kind, Sets, Setup, SizeLen, SliceKind, Units};
+use media_picture::{Color, Edges, Format, Frame, Layout, Picture, Range, Siting};
+
+fn format(width: u32, height: u32) -> Format {
+    let mut f = Format::new(width, height, Layout::Yuv420, 8);
+    f.color = Color {
+        primaries: 1,
+        transfer: 1,
+        matrix: 1,
+        range: Range::Full,
+    };
+    f.siting = Siting::Center;
+    f
+}
+
+fn sets(encoder: &Encoder) -> (Sets, SizeLen) {
+    let setup = Setup::new(encoder.setup()).unwrap();
+    assert_eq!(setup.sets.len(), 2);
+    assert_eq!(setup.sets[0].kind, Kind::SequenceSet);
+    assert_eq!(setup.sets[1].kind, Kind::PictureSet);
+    let mut sets = Sets::new();
+    for unit in setup.sets {
+        sets.add(&unit).unwrap();
+    }
+    (sets, setup.size_len)
+}
+
+fn ramp(f: Format, edges: Edges) -> Picture {
+    let mut frame = Frame::<u8>::new(f, edges, 4 << 20).unwrap();
+    for plane in 0..3 {
+        let (dx, dy) = f.layout.step(plane);
+        let left = (edges.left / dx) as usize;
+        let top = (edges.top / dy) as usize;
+        for (y, row) in frame.stored_mut(plane).rows_mut().skip(top).enumerate() {
+            for (x, value) in row.iter_mut().skip(left).enumerate() {
+                *value = (20 + 19 * plane + 2 * x + y).to_le_bytes()[0];
+            }
+        }
+    }
+    frame.into()
+}
+
+#[test]
+fn signalled_crop_color_rate_and_buffering() {
+    for siting in [
+        Siting::Unspecified,
+        Siting::Left,
+        Siting::TopLeft,
+        Siting::Center,
+        Siting::Top,
+        Siting::BottomLeft,
+        Siting::Bottom,
+    ] {
+        let mut f = format(1918, 1078);
+        f.siting = siting;
+        let encoder = Encoder::new(f, (60_000, 2_002), 26).unwrap();
+        let (sets, _) = sets(&encoder);
+        let sequence = sets.sequences().next().unwrap();
+        assert_eq!(sequence.profile, 66);
+        assert_eq!(sequence.constraints & 0x40, 0x40);
+        assert_eq!(
+            sequence.hidden,
+            Edges {
+                bottom: 10,
+                right: 2,
+                ..Edges::default()
+            }
+        );
+        if siting == Siting::Unspecified {
+            f.siting = Siting::Left;
+        }
+        assert_eq!(sequence.format(), f);
+        let vui = sequence.usability.as_ref().unwrap();
+        let time = vui.timing.unwrap();
+        assert!(time.is_fixed);
+        assert_eq!((time.scale, time.units), (60_000, 1001));
+        let buffer = vui.buffering.unwrap();
+        assert_eq!((buffer.reordered, buffer.held), (0, 1));
+    }
+}
+
+#[test]
+fn each_sample_is_an_independent_picture_even_with_padded_input() {
+    for (w, h) in [(2, 2), (14, 8), (16, 16), (18, 20), (32, 32), (62, 46)] {
+        let f = format(w, h);
+        let mut encoder = Encoder::new(f, (25, 1), 22).unwrap();
+        let (mut config, width) = sets(&encoder);
+        let mut decoder = Decoder::new(config.clone(), 4 << 20);
+        let mut sample = vec![255; 400];
+        let edges = Edges {
+            left: 4,
+            top: 2,
+            right: 3,
+            bottom: 7,
+        };
+        let input = ramp(f, edges);
+        for time in 0..3 {
+            assert_eq!(encoder.encode(&input, &mut sample).unwrap(), Kind::IdrSlice);
+            assert_eq!(
+                u32::from_be_bytes(*sample.first_chunk().unwrap()) as usize,
+                sample.len() - 4
+            );
+            let mut units = Units::sized(&sample, width);
+            let unit = units.next().unwrap().unwrap();
+            assert!(units.next().is_none());
+            let slice = config.slice(&unit).unwrap();
+            assert_eq!(slice.kind, SliceKind::I);
+            assert_eq!(slice.idr, Some(time % 2));
+            decoder.push(&unit, Some(time.into())).unwrap();
+        }
+        decoder.finish();
+        for time in 0..3 {
+            let shown = decoder.next_picture().unwrap();
+            assert_eq!(shown.time, Some(time));
+            assert!(!shown.is_damaged);
+            assert_eq!(shown.picture.format(), &f);
+            let (Picture::Eight(original), Picture::Eight(rebuilt)) = (&input, shown.picture)
+            else {
+                panic!()
+            };
+            for i in 0..3 {
+                for (a, b) in original.plane(i).rows().zip(rebuilt.plane(i).rows()) {
+                    for (&x, &y) in a.iter().zip(b) {
+                        assert!(
+                            x.abs_diff(y) < 14,
+                            "{w}x{h} plane {i} input {x} reconstructed {y}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(decoder.next_picture().is_none());
+    }
+}
+
+#[test]
+fn a_rejected_picture_changes_neither_the_output_nor_the_next_id() {
+    let f = format(18, 20);
+    let input = ramp(f, Edges::default());
+    let mut encoder = Encoder::new(f, (24, 1), 26).unwrap();
+    let mut control = Encoder::new(f, (24, 1), 26).unwrap();
+    let mut sample = vec![1, 2, 3];
+    let mut changed = f;
+    changed.color.range = Range::Limited;
+    let bad = ramp(changed, Edges::default());
+    assert_eq!(encoder.encode(&bad, &mut sample), Err(EncodeError::Changed));
+    assert_eq!(sample, [1, 2, 3]);
+    let bad = Picture::from(Frame::<u16>::new(f, Edges::default(), 1 << 20).unwrap());
+    assert_eq!(encoder.encode(&bad, &mut sample), Err(EncodeError::Format));
+    assert_eq!(sample, [1, 2, 3]);
+    encoder.encode(&input, &mut sample).unwrap();
+    let mut other = Vec::new();
+    control.encode(&input, &mut other).unwrap();
+    assert_eq!(sample, other);
+}
+
+#[test]
+fn refuses_unrepresentable_inputs_before_allocating() {
+    let f = format(16, 16);
+    for size in [
+        format(0, 4),
+        format(2, 1),
+        format(127, 6),
+        Format::new(16, 16, Layout::Yuv422, 8),
+        Format::new(8, 8, Layout::Yuv420, 10),
+    ] {
+        assert_eq!(
+            Encoder::new(size, (25, 1), 26).err(),
+            Some(EncodeError::Format)
+        );
+    }
+    for rate in [(0, 1), (1, 0), (u32::MAX, u32::MAX - 1)] {
+        assert_eq!(Encoder::new(f, rate, 26).err(), Some(EncodeError::Rate));
+    }
+    assert_eq!(
+        Encoder::new(f, (301, 1), 26).err(),
+        Some(EncodeError::Level)
+    );
+    assert_eq!(
+        Encoder::new(format(u32::MAX - 1, u32::MAX - 1), (1, 1), 26).err(),
+        Some(EncodeError::Level)
+    );
+    assert_eq!(
+        Encoder::new(f, (30, 1), 52).err(),
+        Some(EncodeError::Quantizer)
+    );
+    let mut bad = f;
+    bad.color.matrix = 0;
+    assert_eq!(
+        Encoder::new(bad, (30, 1), 26).err(),
+        Some(EncodeError::Color)
+    );
+    for transfer in [0, 3, 16, 18, 19] {
+        let mut bad = f;
+        bad.color.transfer = transfer;
+        assert_eq!(
+            Encoder::new(bad, (30, 1), 26).err(),
+            Some(EncodeError::Color)
+        );
+    }
+}

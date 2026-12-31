@@ -74,3 +74,9 @@ Use `Label::literal(bytes)` and `Label::pointer(target)` to construct labels wit
 | Keep object inspection and linking independent of Linux. Instantiate typed maps from the checked plan and verify programs individually. | Working | 1 | [Object and link lifetimes](../observability/ebpf/DESIGN.md#from-bytes-to-a-link) |
 | Build kernel producers in a separate core-only package. Replay events through the production reader on the host and exercise the live verifier and attachments inside a disposable VM. | Working | 1 | [Rust observer and kernel tests](../observability/ebpf/README.md#verification) |
 | Offer both host and kernel event pairing. Measure total loop time, loss and ring traffic together for the target workload. | Working | 1 | [Paired latency runs](../observability/ebpf/benches/README.md#guest-results) |
+
+# Media codecs
+
+| Position | Confidence | Revisions | Evidence |
+| --- | --- | --- | --- |
+| Own the codec in Rust. The encoder takes decoded pictures, supplies the track setup up front and writes each complete sample into a caller-owned buffer. Container framing and file I/O stay with the caller. | Working | 1 | [H.264 encoder tests](../media/codecs/h264/tests/it/encoder.rs) and [independent comparisons](../media/codecs/h264/README.md#comparison) |

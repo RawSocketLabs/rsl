@@ -207,7 +207,7 @@ impl SequenceSet {
     }
 
     /// Refuses pictures that are too large for every level: section A.3.1, f to h.
-    fn check_size(width: u32, height: u32) -> Result<(), Error> {
+    pub(crate) fn check_size(width: u32, height: u32) -> Result<(), Error> {
         let (long, short) = (width.max(height).into(), width.min(height).into());
         let is_small =
             u64::checked_mul(long, short).is_some_and(|all| all <= Self::MOST_MACROBLOCKS);

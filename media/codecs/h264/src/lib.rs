@@ -1,4 +1,8 @@
-//! Decodes H.264, the video codec of most files and streams (ITU-T H.264, which is the same as ISO/IEC 14496-10).
+//! Encodes, decodes and inspects H.264 video (ITU-T H.264, also ISO/IEC 14496-10).
+//!
+//! An [`Encoder`] takes progressive 8-bit YUV 4:2:0 pictures and writes one length-prefixed
+//! Constrained Baseline sample per picture. [`Encoder::setup`] gives the track's parameter
+//! sets before the first sample. The encoder has no I/O and needs no external codec.
 //!
 //! A [`Decoder`] makes pictures of the units of a stream, in all layouts and with 8 to 14 bits. Streams can be interlaced:
 //! fields, and frames in which each pair of macroblocks can be two fields.
@@ -49,6 +53,7 @@ extern crate alloc;
 
 mod bits;
 mod decoder;
+mod encoder;
 mod error;
 mod picture_set;
 mod scaling;
@@ -60,6 +65,7 @@ mod unit;
 mod usability;
 
 pub use decoder::{Decoder, Shown};
+pub use encoder::{EncodeError, Encoder};
 pub use error::{Error, Feature};
 pub use picture_set::{Entropy, Mix, PictureSet};
 pub use scaling::Scaling;

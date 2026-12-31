@@ -26,7 +26,7 @@ use crate::decoder::transform::{Scales, Scan, Transform};
 use crate::{Entropy, Error, PictureSet, Slice, SliceKind, Structure};
 
 /// Where each block of 4x4 is in a macroblock, in the order in which they are stored: its column and its row.
-const PLACES: [(usize, usize); 16] = [
+pub(crate) const PLACES: [(usize, usize); 16] = [
     (0, 0),
     (1, 0),
     (0, 1),
@@ -1123,7 +1123,7 @@ impl Current {
 }
 
 /// How many levels are to be expected in a block, from those on the left and above (`nC` in section 9.2.1).
-fn mean(near: [Option<u8>; 2]) -> u8 {
+pub(crate) fn mean(near: [Option<u8>; 2]) -> u8 {
     match near {
         [Some(left), Some(above)] => (left + above).div_ceil(2),
         [Some(count), None] | [None, Some(count)] => count,

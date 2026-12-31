@@ -158,16 +158,13 @@ impl Scale<'_, 16> {
 
     /// The DC levels of all blocks of a macroblock, one row of blocks after the other (section 8.5.10).
     pub(crate) fn luma_dc(&self, levels: [i32; 16]) -> [i32; 16] {
-        let rows = hadamard(transposed(into_rows(levels)));
-        let rows = hadamard(transposed(rows));
-        from_rows(rows).map(|level| self.scaled_dc(level, 6))
+        hadamard_four(levels).map(|level| self.scaled_dc(level, 6))
     }
 
     /// The DC levels of a plane of color in 4:2:0, for its four blocks (section 8.5.11).
     pub(crate) fn chroma_dc_four(&self, levels: [i32; 4]) -> [i32; 4] {
         // They come from the stream, which has no level that is too large to add a few of them.
-        let [a, b, c, d] = levels;
-        let all = [a + b + c + d, a - b + c - d, a + b - c - d, a - b - c + d];
+        let all = hadamard_two(levels);
         // Halved, but not rounded.
         all.map(|level| {
             level
@@ -237,6 +234,17 @@ impl<const N: usize> Shr<u32> for Row<N> {
 /// Equation 8-328 for each column: every second one is subtracted, or every second pair, or both.
 fn hadamard<const N: usize>([a, b, c, d]: [Row<N>; 4]) -> [Row<N>; 4] {
     [a + b + c + d, a + b - c - d, a - b - c + d, a - b + c - d]
+}
+
+/// DC transform of four rows of four blocks. Its inverse is the same up to a scale.
+pub(crate) fn hadamard_four(levels: [i32; 16]) -> [i32; 16] {
+    let rows = hadamard(transposed(into_rows(levels)));
+    from_rows(hadamard(transposed(rows)))
+}
+
+/// The same for two rows of two blocks.
+pub(crate) fn hadamard_two([a, b, c, d]: [i32; 4]) -> [i32; 4] {
+    [a + b + c + d, a - b + c - d, a + b - c - d, a - b - c + d]
 }
 
 /// A block that can be transformed back.

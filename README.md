@@ -40,7 +40,7 @@ no cross-repo version pinning to keep in sync.
   terms, saying what is damaged and what was not read. Remuxes them and takes out tracks without
   coding anything anew, cuts them to a range of time, and turns MP4 and Matroska files into each other.
   Converts FLAC and WAV files, Opus in Ogg files, and tracks of FLAC, Opus and PCM, to WAV and FLAC.
-  Makes PNG and JPEG thumbnails of AV1, H.264 and Motion JPEG video, and of images.
+  Makes PNG and JPEG thumbnails of AV1, H.264, HEVC, VP9 and Motion JPEG video, and of images.
   The crates after the next are what it is built on.
 - **`media-cli`** (`media/cli`) — the program `rmedia`: `rmedia inspect` prints what `media` says of a
   file, as a table or as JSON, `cut`, `extract` and `remux` make new ones, and `convert` turns FLAC,
@@ -65,10 +65,11 @@ no cross-repo version pinning to keep in sync.
   samples, how they are laid out and what their colors mean. It also makes small, upright pictures in red, green and
   blue of them, transparent ones too, and recognizes the color profiles (ICC) of well-known colors.
 - **`media-h264`** (`media/codecs/h264`) — takes H.264 streams and packets apart, reads the parameter sets and what
-  each slice says before its samples, and decodes pictures, also those of interlaced streams, doing no I/O itself.
+  each slice says before its samples, and decodes pictures, including interlaced streams. Its
+  [encoder](media/codecs/h264/README.md) turns progressive 8-bit 4:2:0 pictures into Constrained Baseline samples.
 - **`media-h265`** (`media/codecs/h265`) — reads H.265 (HEVC) units from byte streams, MP4 and Matroska packets
-  and track configurations, including layer limits and clocks in video parameter sets. The `units` example lists
-  byte offsets, sizes and layers.
+  and track configurations, including layer limits and clocks in video parameter sets. Decodes intra
+  and inter pictures, with their display timing and crop information.
 - **`media-av1`** (`media/codecs/av1`) — reads AV1 sequence and frame headers and decodes pictures in display order,
   including inter prediction and film grain, doing no I/O itself. With caller-supplied anchor pictures,
   `Decoder::camera` also decodes individual entries from a tile list.

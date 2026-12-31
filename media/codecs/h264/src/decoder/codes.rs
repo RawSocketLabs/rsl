@@ -93,7 +93,7 @@ pub(crate) static DC_EIGHT_ZEROS: [Codes; 7] = Codes::each(&DC_EIGHT_ZERO_CODES)
 pub(crate) static RUNS: [Codes; 7] = Codes::each(&RUN_CODES);
 
 /// Table 9-5, `0 <= nC < 2`. Row n has the codes for n levels, of which 0 to 3 are trailing ones.
-const FEW: [&str; 68] = [
+pub(crate) const FEW: [&str; 68] = [
     "1",
     "",
     "",
@@ -165,7 +165,7 @@ const FEW: [&str; 68] = [
 ];
 
 /// Table 9-5, `2 <= nC < 4`. Row n has the codes for n levels, of which 0 to 3 are trailing ones.
-const SOME: [&str; 68] = [
+pub(crate) const SOME: [&str; 68] = [
     "11",
     "",
     "",
@@ -237,7 +237,7 @@ const SOME: [&str; 68] = [
 ];
 
 /// Table 9-5, `4 <= nC < 8`. Row n has the codes for n levels, of which 0 to 3 are trailing ones.
-const MANY: [&str; 68] = [
+pub(crate) const MANY: [&str; 68] = [
     "1111",
     "",
     "",
@@ -309,7 +309,7 @@ const MANY: [&str; 68] = [
 ];
 
 /// Table 9-5, `nC == -1`: the DC levels of color in 4:2:0. Row n has the codes for n levels, of which 0 to 3 are trailing ones.
-const DC_FOUR: [&str; 20] = [
+pub(crate) const DC_FOUR: [&str; 20] = [
     "01",
     "",
     "",
@@ -373,7 +373,7 @@ const DC_EIGHT: [&str; 36] = [
 ];
 
 /// Tables 9-7 and 9-8: how many zeros come before the last level of a block, by how many levels there are, from 1 on.
-const ZERO_CODES: [&[&str]; 15] = [
+pub(crate) const ZERO_CODES: [&[&str]; 15] = [
     &[
         "1",
         "011",
@@ -429,7 +429,7 @@ const ZERO_CODES: [&[&str]; 15] = [
 ];
 
 /// Table 9-9 (a): the same for the DC levels of color in 4:2:0.
-const DC_FOUR_ZERO_CODES: [&[&str]; 3] =
+pub(crate) const DC_FOUR_ZERO_CODES: [&[&str]; 3] =
     [&["1", "01", "001", "000"], &["1", "01", "00"], &["1", "0"]];
 
 /// Table 9-9 (b): the same for the DC levels of color in 4:2:2.
@@ -446,7 +446,7 @@ const DC_EIGHT_ZERO_CODES: [&[&str]; 7] = [
 ];
 
 /// Table 9-10: how many zeros come right before a level, by how many are left, from 1 to 7 or more.
-const RUN_CODES: [&[&str]; 7] = [
+pub(crate) const RUN_CODES: [&[&str]; 7] = [
     &["1", "0"],
     &["1", "01", "00"],
     &["11", "10", "01", "00"],

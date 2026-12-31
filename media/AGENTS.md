@@ -89,6 +89,11 @@ and images.
   find the right pictures. What is missing is gray, and the picture says that it is damaged, like all that depend on it.
   Where the header itself is lost, all pictures before it are doubtful to those after it.
   FFmpeg differs from the standard in some places, which `h264pictures.py` names and steers clear of.
+  `Encoder` writes Constrained Baseline pictures. `encoder/prediction.rs` chooses among 16×16 luma
+  and 8×8 chroma predictions. The forward transform in `encoder/transform.rs` uses the decoder's
+  scales and reconstructs its exact pixels before the next prediction. `encoder/residual.rs` writes
+  CAVLC with the decoder's tables. A count or size that won't fit triggers coarser quantization
+  before any output is replaced.
 - `codecs/h265/` (`media-h265`) — reads H.265 (HEVC) units from Annex B byte streams or packets with explicit
   lengths. `Unit` borrows the original bytes and checks the header. `Unit::payload` removes escape bytes on
   request. `Setup` checks the arrays in MP4's `hvcC` and Matroska's `CodecPrivate`, keeping their order and
@@ -274,6 +279,8 @@ made of them. What CELT makes up for empty frames only has to come close.
 
 `codecs/h264/tests/it` puts units down number by number (`put.rs`), in the order of section 7.3 of the standard.
 `clips.rs` compares the pictures of small streams with checksums of what FFmpeg decodes, and `hostile.rs` damages them.
+`encoder.rs` decodes the samples the encoder makes. Its unit tests compare hidden and visible
+pixels at all 52 quantizers. [Encoder checks and measurements](codecs/h264/README.md) use generated input.
 
 `codecs/h265/tests/it` checks all two-byte NAL headers, truncations of configuration records, recovery at
 known boundaries and round trips of escaped payloads. Hand-encoded intervals check dependent segments,
@@ -336,6 +343,8 @@ cargo build --release -p media-h265 --example decode
 uv run media/scripts/h265pictures.py target/release/examples/decode --first video.hevc
 uv run media/scripts/h265pictures.py target/release/examples/decode --hm "$HM" --random 150
 uv run media/scripts/h265pictures.py target/release/examples/decode --hm "$HM" --random 300 --inter
+cargo build --release -p media-h264 --example encode --example decode
+uv run media/scripts/h264encode.py target/release/examples --openh264 --quality
 media/scripts/h264check.py video.h264          # media-h264 must read the numbers that ffmpeg does
 media/scripts/h264pictures.py --random 10000   # and decode streams that the script makes up to the samples that ffmpeg does
 media/scripts/av1check.py target/release/examples/headers "$TMPDIR/av1" --random 3000    # media-av1 must read what ffmpeg does
