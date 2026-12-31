@@ -401,7 +401,8 @@ encodes track 0 of talk.mp4 from 0:00.250 to 0:01.250
 
 As for [a cut](#cut-out-a-part), times very close to a picture boundary move to it. The plan shows the times used.
 The picture on screen at the start becomes a keyframe. The first and last pictures last only as long as they
-are in the selection. MP4 uses the track clock and Matroska rounds picture boundaries to milliseconds.
+are in the selection. If the first picture starts later, the output keeps that wait. MP4 uses the track
+clock and Matroska rounds picture boundaries to milliseconds.
 
 - `--key-interval 15` starts a group at least every 15 pictures. The default is 60. Use 1 to seek to any picture
   without decoding others. With `--fragments 0` in MP4, each group starts a new fragment.
