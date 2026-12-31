@@ -188,10 +188,9 @@ impl Index {
     /// If MP4 can't store it as it is, or the tables have no room for more. Nothing has changed then, except
     /// that a fragment may have ended.
     pub fn add(&mut self, track: u32, packet: &Packet) -> Result<(), WriteError> {
-        if self.lanes.len() <= track as usize {
-            return Err(WriteError::UnknownTrack(track));
+        if self.needs_fragment(track, packet)? {
+            self.start_fragment();
         }
-        self.make_room(track, packet)?;
         let lane = &mut self.lanes[track as usize];
         let size = self.size.checked_add(packet.payload.stored_len());
         // Leaves room for what comes before the frames.
@@ -230,10 +229,26 @@ impl Index {
         Ok(())
     }
 
-    /// Ends the open fragment if it can't take this packet too.
-    fn make_room(&mut self, track: u32, packet: &Packet) -> Result<(), WriteError> {
+    /// Whether [`Self::add`] would close the current fragment before adding
+    /// this packet. The decision uses the packet size, sample description
+    /// and capacity of the fragment. It does not consume the packet or
+    /// validate its timing. A file without fragments always returns false
+    /// for a known track.
+    ///
+    /// An encoder can use this before committing a dependent picture
+    /// to a file whose fragments must start at keyframes.
+    ///
+    /// # Errors
+    ///
+    /// If the track is unknown, the packet alone exceeds the fragment size
+    /// limit, or the fragment tables already exceed their memory limit.
+    pub fn needs_fragment(&self, track: u32, packet: &Packet) -> Result<bool, WriteError> {
+        let lane = self
+            .lanes
+            .get(track as usize)
+            .ok_or(WriteError::UnknownTrack(track))?;
         let Some(fragments) = &self.fragments else {
-            return Ok(());
+            return Ok(false);
         };
         let memory = fragments.memory() + self.gaps.len() * size_of::<Gap>();
         if memory > Fragments::MOST_MEMORY {
@@ -244,10 +259,7 @@ impl Index {
             return Err(WriteError::TooLarge(Code::MDAT));
         }
         let is_full = fragments.is_full() || self.size + size > Fragments::MOST_BYTES;
-        if is_full || self.lanes[track as usize].differs(packet.setup) {
-            self.start_fragment();
-        }
-        Ok(())
+        Ok(is_full || lane.differs(packet.setup))
     }
 
     /// Works out the file.

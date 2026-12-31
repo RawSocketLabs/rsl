@@ -763,6 +763,41 @@ fn a_fragment_is_no_larger_than_it_can_be() {
     assert_eq!(sound(&[most + 1]), Err(WriteError::TooLarge(Code::MOOF)));
 }
 
+#[test]
+fn fragment_capacity_can_be_checked_before_committing_a_picture() {
+    let track = picture(1, 1000);
+    let mut movie = index(std::slice::from_ref(&track)).unwrap();
+    let full = packet(0, [0, 0, 10], 0, 1 << 30);
+    let next = packet(0, [10, 10, 10], 1 << 30, 1);
+    assert_eq!(
+        movie.needs_fragment(1, &full),
+        Err(WriteError::UnknownTrack(1))
+    );
+    assert!(!movie.needs_fragment(0, &full).unwrap());
+    movie.add(0, &full).unwrap();
+    assert!(movie.needs_fragment(0, &next).unwrap());
+    assert!(movie.needs_fragment(0, &next).unwrap());
+    movie.start_fragment();
+    assert!(!movie.needs_fragment(0, &next).unwrap());
+    movie.add(0, &next).unwrap();
+    let mut changed = next.clone();
+    changed.setup = 1;
+    assert!(movie.needs_fragment(0, &changed).unwrap());
+    let huge = packet(0, [20, 20, 10], 0, (1 << 30) + 1);
+    assert_eq!(
+        movie.needs_fragment(0, &huge),
+        Err(WriteError::TooLarge(Code::MDAT))
+    );
+    // The payload is not materialized. Each piece begins with its own moof.
+    let made = movie.finish().unwrap();
+    assert_eq!(made.pieces.len(), 2);
+    assert!(made.pieces.iter().all(|piece| piece.new > 0));
+
+    let header = Preface::new(Code::ISOM, &[Code::ISOM]);
+    let plain = Index::new(header, vec![TrackPreface::new(&track).unwrap()]).unwrap();
+    assert!(!plain.needs_fragment(0, &huge).unwrap());
+}
+
 /// The number of samples in one is limited too, so that even if each of them is described on its own, it can
 /// be read.
 #[test]
@@ -782,7 +817,12 @@ fn a_fragment_with_as_many_samples_as_it_takes() {
         packet
     });
     let packets: Vec<_> = packets.collect();
-    let made = plan(&[picture(1, 1000)], &packets, &[]).unwrap();
+    let mut movie = index(&[picture(1, 1000)]).unwrap();
+    for (i, picture) in packets.iter().enumerate() {
+        assert_eq!(movie.needs_fragment(0, picture), Ok(i == 3 << 17));
+        movie.add(0, picture).unwrap();
+    }
+    let made = movie.finish().unwrap();
     let file = assembled(&made);
     assert_eq!(contents(&file, "mfhd").len(), 2);
     // Twelve bytes for each, and eight before the next one.
