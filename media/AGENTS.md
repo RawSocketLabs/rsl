@@ -101,6 +101,12 @@ and images.
   `Sets::slice` reads a slice segment header, including predictions and filters for independent segments.
   Entry points are byte positions in both the stored unit and the unescaped payload. Dependent segments
   leave inherited fields to the caller.
+  `Decoder` reconstructs intra pictures from NAL units, including dependent segments, wavefronts,
+  tiles, PCM and range extension tools. `decoder/segments.rs` carries adaptive state across subsets.
+  `tree.rs` reads coding units and transform blocks. `intra.rs` predicts samples and `residual.rs`
+  and `inverse.rs` recover their corrections. `deblock.rs` runs before `sao.rs`. Only complete
+  pictures marked for output are returned, in decoding order. Inter prediction and separate colour
+  planes are unsupported.
 - `codecs/av1/` (`media-av1`) — takes AV1 apart into units (`unit.rs`), and reads the headers of sequences (`sequence.rs`)
   and frames (`frame/`). `Units::new` reads low-overhead streams and `Units::annex_b` reads length-delimited ones.
   `Setup` reads the AV1 configuration in MP4 or Matroska. `Units::colors` reads through the first header's
@@ -258,7 +264,10 @@ made of them. What CELT makes up for empty frames only has to come close.
 `clips.rs` compares the pictures of small streams with checksums of what FFmpeg decodes, and `hostile.rs` damages them.
 
 `codecs/h265/tests/it` checks all two-byte NAL headers, truncations of configuration records, recovery at
-known boundaries and round trips of escaped payloads. The `units` example lists what is in an Annex B stream.
+known boundaries and round trips of escaped payloads. Hand-encoded intervals check dependent segments,
+wavefront synchronization, PCM and memory limits. Four small ramps compare visible samples with HM.
+The `units` and `slices` examples inspect Annex B streams. `decode` writes the visible planes in order.
+`h265pictures.py` compares those bytes with PyAV or the high bit depth build of HM's TAppDecoder.
 
 `codecs/av1/tests/it` also puts units down number by number, in the order of section 5 of the standard. `clips.rs` compares
 what is read from random headers with a checksum of what the reader in `av1check.py` says, and `pictures.rs` compares
@@ -308,6 +317,9 @@ media/scripts/jpegcheck.py "$TMPDIR/jpeg"      # files of media-jpeg must be as 
 media/scripts/jpegdecodecheck.py "$TMPDIR/jpegd"   # what media-jpeg decodes must be what ffmpeg and libjpeg do, or one off
 cargo run -p media-h265 --example units -- video.hevc
 cargo run -p media-h265 --example slices -- video.hevc
+cargo build --release -p media-h265 --example decode
+uv run media/scripts/h265pictures.py target/release/examples/decode --first video.hevc
+uv run media/scripts/h265pictures.py target/release/examples/decode --hm "$HM" --random 150
 media/scripts/h264check.py video.h264          # media-h264 must read the numbers that ffmpeg does
 media/scripts/h264pictures.py --random 10000   # and decode streams that the script makes up to the samples that ffmpeg does
 media/scripts/av1check.py target/release/examples/headers "$TMPDIR/av1" --random 3000    # media-av1 must read what ffmpeg does
