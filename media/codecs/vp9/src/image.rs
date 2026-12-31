@@ -27,6 +27,39 @@ pub struct Image {
 }
 
 impl Image {
+    /// Bytes sufficient to read through the optional render size of any keyframe.
+    /// At most 9 bits precede the sync code, followed by 24 bits of sync, up to 8
+    /// of color configuration, 32 of coded size and up to 33 of render size.
+    pub const KEYFRAME_PREFIX: usize = 14;
+
+    /// Reads a keyframe's picture description from the beginning of a frame.
+    /// A hidden keyframe counts. Returns `None` for a redisplay or a frame that
+    /// is not a keyframe, including an intra-only frame.
+    ///
+    /// Only the first frame of a packet is examined. For example, a copy cut
+    /// may need to know whether a packet starts with a keyframe, even when a
+    /// container marks every packet as independent. This does not validate the
+    /// rest of the header, compressed data or a superframe index.
+    ///
+    /// # Errors
+    ///
+    /// On an invalid or incomplete prefix. At most [`Self::KEYFRAME_PREFIX`]
+    /// bytes are needed, even when a separate render size is given.
+    pub fn keyframe(bytes: &[u8]) -> Result<Option<Self>, Error> {
+        let mut bits = Bits::new(bytes);
+        let profile = bits.profile()?;
+
+        // show_existing_frame or a nonzero frame_type.
+        if bits.flag()? || bits.flag()? {
+            return Ok(None);
+        }
+
+        // show_frame and error_resilient_mode do not affect the picture description.
+        bits.byte(2)?;
+        let (image, _) = Self::intra(&mut bits, profile, true)?;
+        Ok(Some(image))
+    }
+
     /// Keyframes and intra-only frames carry their own sizes and refresh masks.
     pub(crate) fn intra(bits: &mut Bits<'_>, profile: u8, key: bool) -> Result<(Self, u8), Error> {
         if bits.short()? != 0x4983 || bits.byte(8)? != 0x42 {

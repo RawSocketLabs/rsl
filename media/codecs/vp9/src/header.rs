@@ -213,13 +213,7 @@ impl Headers {
     /// nothing is changed, so a corrected frame may be retried. Start with a new reader after a gap.
     pub fn read<'a>(&mut self, bytes: &'a [u8]) -> Result<Header<'a>, Error> {
         let mut bits = Bits::new(bytes);
-        if bits.byte(2)? != 2 {
-            return Err(Error::Value("frame_marker"));
-        }
-        let profile = bits.byte(1)? + 2 * bits.byte(1)?;
-        if profile == 3 {
-            bits.zero()?;
-        }
+        let profile = bits.profile()?;
         if bits.flag()? {
             let slot = bits.byte(3)?;
             if bits.aligned()?.iter().any(|&byte| byte != 0) {

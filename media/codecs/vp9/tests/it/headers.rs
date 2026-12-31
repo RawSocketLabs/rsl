@@ -1,7 +1,7 @@
 //! Frames put together field by field, including the state passed from one to the next.
 
 use media_picture::{Layout, Range, Siting};
-use media_vp9::{Error, Frame, FrameKind, Header, Headers};
+use media_vp9::{Error, Frame, FrameKind, Header, Headers, Image};
 
 use crate::put::Put;
 
@@ -49,6 +49,9 @@ fn profiles_control_depth_subsampling_and_the_extra_reserved_bit() {
         let mut headers = Headers::new();
         let first = frame(&mut headers, &data);
         let image = first.image;
+        let prefix = &data[..Image::KEYFRAME_PREFIX];
+        assert_eq!(Image::keyframe(prefix), Ok(Some(image)));
+        assert_eq!(Image::keyframe(&data), Ok(Some(image)));
         assert_eq!(u32::from(image.profile), profile);
         assert_eq!((image.render_width, image.render_height), (65_536, 1));
         let f = image.format;
@@ -76,10 +79,33 @@ fn profiles_control_depth_subsampling_and_the_extra_reserved_bit() {
 }
 
 #[test]
+fn a_keyframe_prefix_needs_no_tile_or_references() {
+    let mut data = key(1920, 1080).bytes(&[]);
+    assert!(data.len() < Image::KEYFRAME_PREFIX);
+    let image = Image::keyframe(&data).unwrap().unwrap();
+    assert_eq!((image.format.width, image.format.height), (1920, 1080));
+    for end in 0..data.len() {
+        assert_eq!(Image::keyframe(&data[..end]), Err(Error::Short));
+    }
+    // A hidden keyframe, then a bad sync code.
+    data[0] &= !2;
+    assert_eq!(Image::keyframe(&data), Ok(Some(image)));
+    data[2] ^= 1;
+    assert_eq!(Image::keyframe(&data), Err(Error::Value("frame sync code")));
+
+    for first in [0x88, 0x86, 0x84] {
+        assert_eq!(Image::keyframe(&[first]), Ok(None));
+    }
+    assert_eq!(Image::keyframe(&[0xb8]), Err(Error::Value("reserved_zero")));
+    assert_eq!(Image::keyframe(&[0]), Err(Error::Value("frame_marker")));
+}
+
+#[test]
 fn invalid_colors_and_nonzero_padding_are_refused() {
     for (profile, colors) in [(0, "111"), (1, "010 0 11 0"), (3, "1 111 1"), (2, "0 111")] {
         let bytes = Put::key(profile, colors).size(8, 8).bits("0").finish("0");
         assert!(matches!(Headers::new().read(&bytes), Err(Error::Value(_))));
+        assert!(matches!(Image::keyframe(&bytes), Err(Error::Value(_))));
     }
     let mut headers = Headers::new();
     assert_eq!(headers.read(&[0xb8]), Err(Error::Value("reserved_zero")));

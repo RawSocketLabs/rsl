@@ -49,6 +49,18 @@ impl<'a> Bits<'a> {
         self.take(16)
     }
 
+    /// Frame marker and profile, through the extra reserved bit in profile 3.
+    pub(crate) fn profile(&mut self) -> Result<u8, Error> {
+        if self.byte(2)? != 2 {
+            return Err(Error::Value("frame_marker"));
+        }
+        let profile = self.byte(1)? + 2 * self.byte(1)?;
+        if profile == 3 {
+            self.zero()?;
+        }
+        Ok(profile)
+    }
+
     /// The magnitude comes first. Even a zero has a sign bit.
     pub(crate) fn signed(&mut self, count: u8) -> Result<i8, Error> {
         debug_assert!(count <= 7);
