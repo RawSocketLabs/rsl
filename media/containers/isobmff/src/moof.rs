@@ -303,8 +303,11 @@ impl Fragments {
         let mut at = first;
         let mut start = first;
         for group in groups {
-            let sync = !main.is_video() || (group.start.key && group.start.leads);
-            if at > start && sync && !group.start.overlaps {
+            // For any track a merge can move the earliest presentation
+            // before the sample that starts the group. Then its original
+            // boundary is no longer a safe place to split.
+            let sync = !main.is_video() || group.start.key;
+            if at > start && sync && group.start.leads && !group.start.overlaps {
                 let boundary = main
                     .boundary(group.start.at, end.clock)
                     .ok_or(WriteError::TimeRange)?;

@@ -1085,3 +1085,56 @@ fn streaming_does_not_separate_a_keyframe_from_an_earlier_fragment_that_still_pl
     let split = usize::try_from(after.bytes.start).unwrap();
     assert_eq!(contents(&assembled(&plan)[..split], "mfhd").len(), 3);
 }
+
+#[test]
+fn streaming_merges_reordered_audio_across_multiple_fragment_breaks() {
+    let mut movie = index(&[sound(1)]).unwrap();
+    for (dts, pts) in [0, 2, 3, 1, 4].into_iter().enumerate() {
+        if dts >= 2 {
+            movie.start_fragment();
+        }
+        let sample = packet(0, [pts, u32::try_from(dts).unwrap(), 1], dts as u64, 1);
+        movie.add(0, &sample).unwrap();
+    }
+    let (_, layout) = movie.finish_streaming().unwrap();
+    let ends: Vec<_> = layout
+        .media
+        .iter()
+        .map(|segment| segment.end.ticks)
+        .collect();
+    assert_eq!(ends, [4, 5]);
+}
+
+proptest! {
+    #[test]
+    fn streaming_every_sample_plays_inside_its_own_byte_range(
+        audio in any::<bool>(), samples in vec((0u32..32, any::<bool>()), 1..32),
+    ) {
+        let track = if audio { sound(1) } else { picture(1, 1000) };
+        let mut movie = index(&[track]).unwrap();
+        for (i, &(pts, key)) in samples.iter().enumerate() {
+            movie.start_fragment();
+            let mut sample = packet(0, [pts, u32::try_from(i).unwrap(), 1], i as u64, 1);
+            sample.key = i == 0 || key;
+            movie.add(0, &sample).unwrap();
+        }
+
+        let (plan, layout) = movie.finish_streaming().unwrap();
+        let file = assembled(&plan);
+        let mut first = 0;
+        let mut start = 0;
+        for segment in layout.media {
+            let bytes = segment.bytes;
+            let bytes = &file[usize::try_from(bytes.start).unwrap()..usize::try_from(bytes.end).unwrap()];
+            let count = contents(bytes, "mfhd").len();
+            prop_assert!(count > 0);
+            prop_assert!(audio || first == 0 || samples[first].1);
+            for &(pts, _) in &samples[first..first + count] {
+                prop_assert!((start..segment.end.ticks).contains(&u64::from(pts)));
+            }
+            first += count;
+            start = segment.end.ticks;
+        }
+        prop_assert_eq!(first, samples.len());
+    }
+}
