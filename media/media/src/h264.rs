@@ -10,7 +10,7 @@ use std::path::Path;
 
 use media_h264::{Encoder, Kind as Unit};
 use media_isobmff::Code;
-use media_matroska::{Block, Id, Track as MatroskaTrack};
+use media_matroska::{Block, Id, Shape, Track as MatroskaTrack};
 use media_picture::{Edges, Format, Frame, Layout, Picture};
 use media_types::{Packing, Payload};
 
@@ -21,6 +21,7 @@ use crate::input::Input;
 use crate::origin::Spool;
 use crate::remux::Remuxed;
 use crate::scan::Scan;
+use crate::splice::lane::Lane;
 use crate::splice::{FromMatroska, Splice};
 use crate::thumbnail::View;
 use crate::{
@@ -132,6 +133,9 @@ impl<'a> H264<'a> {
     /// progressive SDR 4:2:0 with even dimensions and square pixels.
     /// Greater sample depths are rounded to 8 bits and reported in the plan.
     /// Samples outside the selection can still be decoded as references.
+    /// If the video starts late, the file waits for its first picture.
+    /// Nonzero Matroska video codec delay, negative video timestamps and
+    /// gaps between explicitly timed blocks are unsupported.
     ///
     /// # Errors
     ///
@@ -177,8 +181,11 @@ impl<'a> H264<'a> {
                 let selected = &stored.tracks[index];
                 Self::display(selected, &mut input)?;
                 let read = Input::new(origin.open()?, source.size(), Scan::CHUNK);
-                layout = FromMatroska { source, stored }
-                    .lay_out_with(&[track], read, |block| Self::block(selected, block))?;
+                let mut spans = Vec::new();
+                layout = FromMatroska { source, stored }.lay_out_with(&[track], read, |block| {
+                    Self::block(selected, block, &mut spans)
+                })?;
+                Self::durations(spans).map_err(refused)?;
                 if layout.notes.first_damage().is_some() {
                     return Err(refused(Refusal::DamagedVideo));
                 }
@@ -188,7 +195,20 @@ impl<'a> H264<'a> {
         };
         let cut = splice.asked(self.selection.range)?;
         let timeline = Timeline::new(&splice, track, cut, to)?;
-        let lane = splice.lane(index);
+        self.encode(source, to, &splice.lane(index), timeline, &mut input)
+    }
+
+    fn encode(
+        &self,
+        source: &Source,
+        to: Container,
+        lane: &Lane<'_>,
+        timeline: Timeline,
+        input: &mut Input<'_>,
+    ) -> Result<Plan<Container>, ErrorKind> {
+        let track = lane.described.index;
+        let index = track as usize;
+        let refused = |reason: Refusal| ErrorKind::refused(Some(track), reason);
         let number = lane.packets().next().ok_or(ErrorKind::NoFrames)?.setup;
         let description = lane
             .described
@@ -242,25 +262,34 @@ impl<'a> H264<'a> {
         for shown in ready.drain() {
             encoded.push(shown, self)?;
         }
-        origin.check(input.reading())?;
+        source.origin().check(input.reading())?;
         encoded.finish(source)
     }
 
-    /// RFC 9559 sections 5.1.4.1.28.1 and 5.1.4.1.28.2. The container
+    /// RFC 9559 sections 5.1.4.1.28.1–3 and 18.10. The container
     /// retains `FlagInterlaced` as an element range. `FieldOrder` is ignored
     /// unless the flag is 1, which is itself unsupported.
     fn display(track: &MatroskaTrack, input: &mut Input<'_>) -> Result<(), ErrorKind> {
         let refused = || ErrorKind::refused(Some(track.index), Refusal::VideoDisplay);
-        if track.video.is_some_and(|video| video.alpha_mode != 0) {
+        if track.timing.delay != 0 {
+            return Err(ErrorKind::refused(Some(track.index), Refusal::VideoTiming));
+        }
+        if track.video.is_some_and(|video| {
+            video.alpha_mode != 0 || video.projection.is_some_and(|p| p.shape != Shape::Flat)
+        }) {
             return Err(refused());
         }
-        for flag in track.other.iter().filter(|e| e.id.get() == 0x9a) {
+        for flag in track
+            .other
+            .iter()
+            .filter(|e| matches!(e.id.get(), 0x9a | 0x53b8))
+        {
             if flag.body.end.abs_diff(flag.body.start) > 8 {
                 return Err(refused());
             }
             let bytes = input.get(flag.body.clone())?;
             let value = bytes.iter().fold(0_u64, |v, &b| (v << 8) | u64::from(b));
-            if !matches!(value, 0 | 2) {
+            if value != 0 && !(flag.id.get() == 0x9a && value == 2) {
                 return Err(refused());
             }
         }
@@ -269,7 +298,11 @@ impl<'a> H264<'a> {
 
     /// Block additions can carry another picture. A lace has just one
     /// combined duration, which must agree with its individual frame times.
-    fn block(track: &MatroskaTrack, block: &Block) -> Result<(), ErrorKind> {
+    fn block(
+        track: &MatroskaTrack,
+        block: &Block,
+        spans: &mut Vec<(i64, u64)>,
+    ) -> Result<(), ErrorKind> {
         if block.track != track.index {
             return Ok(());
         }
@@ -284,12 +317,42 @@ impl<'a> H264<'a> {
         if block.discard.start != 0 || block.discard.end != 0 {
             return Err(refused(Refusal::VideoTiming));
         }
+        // The remuxer can infer durations from successive timestamps.
+        // Keep the original block endpoints until gaps have been checked.
+        let start = block
+            .pts
+            .filter(|&at| at >= 0)
+            .ok_or_else(|| refused(Refusal::VideoTiming))?;
+        if block.duration == Some(0) {
+            return Err(refused(Refusal::VideoTiming));
+        }
+        if !block.invisible {
+            spans
+                .try_reserve(1)
+                .map_err(|_| refused(Refusal::TooManyFrames))?;
+            spans.push((start, block.duration.unwrap_or(0)));
+        }
         if let Some(duration) = block.duration {
             let frames = block.packets().count() as u64;
             if frames > 1
                 && track.timing.frame.and_then(|t| t.checked_mul(frames)) != Some(duration)
             {
                 return Err(refused(Refusal::VideoTiming));
+            }
+        }
+        Ok(())
+    }
+
+    /// RFC 9559 section 5.1.3.5.3 permits a break after a block.
+    /// Use presentation order, including the full duration of a lace.
+    fn durations(mut spans: Vec<(i64, u64)>) -> Result<(), Refusal> {
+        if spans.iter().any(|&(_, length)| length != 0) {
+            spans.sort_unstable();
+            for pair in spans.windows(2) {
+                let (at, length) = pair[0];
+                if length != 0 && at.checked_add_unsigned(length) != Some(pair[1].0) {
+                    return Err(Refusal::VideoTiming);
+                }
             }
         }
         Ok(())
@@ -305,6 +368,16 @@ impl<'a> H264<'a> {
             Stored::Mp4(stored) => {
                 let view = View::of_mp4(stored, index, number)?;
                 let entry = &stored.tracks[index].entries[number];
+                // QuickTime field handling. Only one field per picture
+                // is progressive. Never discard ambiguous field declarations.
+                let fields = Code(*b"fiel");
+                if entry.atoms.iter().filter(|a| a.code == fields).count() > 1
+                    || entry
+                        .get(fields)
+                        .is_some_and(|bytes| !matches!(bytes, [1, _]))
+                {
+                    return Err(Refusal::VideoDisplay);
+                }
                 let setup = match description.codec {
                     Codec::H264 => entry.get(Code::AVCC),
                     Codec::H265 => entry.get(Code::HVCC),
@@ -360,6 +433,7 @@ impl Encoded<'_> {
                 self.to,
                 self.track,
                 self.timeline.clock,
+                self.timeline.delay,
                 format,
                 encoder.setup(),
             )?;

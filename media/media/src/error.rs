@@ -305,7 +305,7 @@ pub enum Refusal {
 
     /// The input needs a display transform before it can be encoded.
     #[error(
-        "video conversion needs upright, progressive pictures with square pixels and no extra cropping or transparency"
+        "video conversion needs upright, progressive, flat, monoscopic pictures with square pixels and no extra cropping or transparency"
     )]
     VideoDisplay,
 
@@ -313,8 +313,8 @@ pub enum Refusal {
     #[error("video conversion cannot preserve Matroska block additions")]
     VideoAdditions,
 
-    /// A video block has padding or a combined duration that cannot be divided reliably.
-    #[error("video conversion cannot preserve this block's duration or discard padding")]
+    /// An interval, delay or discard operation cannot be represented here.
+    #[error("video conversion cannot preserve this track's timing or discard padding")]
     VideoTiming,
 
     /// The minimum fragment duration exceeds the MP4 writer's capacity.

@@ -90,7 +90,7 @@ fn read_each_supported_container_and_codec() {
         );
         for (index, (_, pts, duration, key, _)) in frames.iter().enumerate() {
             let at = |i: usize| {
-                let i = u64::try_from(i).unwrap();
+                let i = u64::try_from(i).unwrap() + if name == "talk.frag.mp4" { 2 } else { 0 };
                 if deep {
                     i * 100_000_000
                 } else {
@@ -406,5 +406,179 @@ fn matroska_chroma_positions_are_in_the_encoded_sps() {
             sets.add(&unit).unwrap();
         }
         assert_eq!(sets.sequences().next().unwrap().format().siting, expected);
+    }
+}
+
+/// Make a short AVC Matroska track with an explicit two-frame Xiph lace
+/// and a third frame. Times are stored in milliseconds.
+fn laced(start: i16, next: i16, delay: u32, extra: &[u8]) -> Clip {
+    use crate::clip::{element, entry, matroska_with};
+    let source = variable();
+    let mp4 = Movie::new(1000, [source.clone()]).clip();
+    let film = media::spool(&mp4.0[..]).unwrap();
+    let Stored::Mp4(stored) = film.stored() else {
+        panic!()
+    };
+    let setup = stored.tracks[0].entries[0]
+        .get(media_isobmff::Code::AVCC)
+        .unwrap();
+    let a = &source.samples[0].body;
+    let b = &source.samples[1].body;
+    let c = &source.samples[2].body;
+    let lace = [
+        &[0x81][..],
+        &start.to_be_bytes(),
+        &[2, 1, u8::try_from(a.len()).unwrap()],
+        a,
+        b,
+    ]
+    .concat();
+    let timed = [element(&[0xa1], &lace), element(&[0x9b], &[200])].concat();
+    let single = [&[0x81][..], &next.to_be_bytes(), &[0x80], c].concat();
+    let blocks = [
+        element(&[0xe7], &[0]),
+        element(&[0xa0], &timed),
+        element(&[0xa3], &single),
+    ]
+    .concat();
+    let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &blocks);
+    let video = [
+        element(&[0xb0], &[32]),
+        element(&[0xba], &[18]),
+        extra.to_vec(),
+    ]
+    .concat();
+    let track = [
+        entry(1, "V_MPEG4/ISO/AVC"),
+        element(&[0xe0], &video),
+        element(&[0x63, 0xa2], setup),
+        element(&[0x56, 0xaa], &delay.to_be_bytes()),
+        element(&[0x23, 0xe3, 0x83], &100_000_000_u32.to_be_bytes()),
+    ]
+    .concat();
+    matroska_with("matroska", &[track], &cluster)
+}
+
+#[test]
+fn declared_block_endpoints_cannot_be_stretched_or_overlapped() {
+    let good = laced(0, 200, 0, &[]);
+    let source = media::spool(&good.0[..]).unwrap();
+    let plan = source.h264().plan_as(MP4).unwrap();
+    let Stored::Mp4(stored) = plan.result().stored() else {
+        panic!()
+    };
+    assert_eq!(stored.samples[0].packets().count(), 3);
+    for (at, then, delay) in [
+        (0, 400, 0),
+        (0, 180, 0),
+        (-100, 100, 0),
+        (50, 250, 50_000_000),
+    ] {
+        let movie = laced(at, then, delay, &[]);
+        let source = media::spool(&movie.0[..]).unwrap();
+        let gap = Duration::from_millis(240)..Duration::from_millis(260);
+        for h264 in [source.h264(), source.range(gap).h264()] {
+            assert!(
+                matches!(
+                    h264.plan_as(MP4).unwrap_err().kind,
+                    ErrorKind::Refused {
+                        reason: Refusal::VideoTiming,
+                        ..
+                    }
+                ),
+                "{at} {then} {delay}"
+            );
+        }
+    }
+}
+
+#[test]
+fn interlaced_stereo_and_non_flat_video_cannot_be_relabelled() {
+    use crate::clip::element;
+    for extra in [
+        element(&[0x53, 0xb8], &[13]),
+        element(&[0x76, 0x70], &element(&[0x76, 0x71], &[1])),
+        element(&[0x9a], &[1]),
+    ] {
+        let movie = laced(0, 200, 0, &extra);
+        let source = media::spool(&movie.0[..]).unwrap();
+        assert!(matches!(
+            source.h264().plan_as(MP4).unwrap_err().kind,
+            ErrorKind::Refused {
+                reason: Refusal::VideoDisplay,
+                ..
+            }
+        ));
+    }
+    for body in [&[1, 0][..], &[2, 1], &[2, 14], &[1], &[]] {
+        let track = variable().with_codec(*b"avc1", &atom(*b"fiel", body));
+        let clip = Movie::new(1000, [track]).clip();
+        let source = media::spool(&clip.0[..]).unwrap();
+        let plan = source.h264().plan_as(MP4);
+        if body == [1, 0] {
+            plan.unwrap().write(std::io::sink()).unwrap();
+        } else {
+            assert!(matches!(
+                plan.unwrap_err().kind,
+                ErrorKind::Refused {
+                    reason: Refusal::VideoDisplay,
+                    ..
+                }
+            ));
+        }
+    }
+}
+
+#[test]
+fn an_unedited_final_picture_needs_a_duration() {
+    let mut track = variable();
+    track.samples.last_mut().unwrap().duration = 0;
+    let input = Movie::new(1000, [track]).clip();
+    let source = media::spool(&input.0[..]).unwrap();
+    assert!(matches!(
+        source.h264().plan_as(MP4).unwrap_err().kind,
+        ErrorKind::Refused {
+            reason: Refusal::VideoTiming,
+            ..
+        }
+    ));
+    let cut = source.range(..Duration::from_millis(120));
+    let plan = cut.h264().plan_as(MP4).unwrap();
+    let Stored::Mp4(stored) = plan.result().stored() else {
+        panic!()
+    };
+    assert_eq!(stored.samples[0].packets().count(), 3);
+}
+
+#[test]
+fn preserve_the_wait_before_the_first_picture_even_when_cut() {
+    let video = variable().with_edits(&[[500, u32::MAX, 0x1_0000], [160, 0, 0x1_0000]]);
+    let clip = Movie::new(1000, [video, Strip::pcm(32_000)]).clip();
+    let source = media::spool(&clip.0[..]).unwrap();
+    let range = Duration::from_millis(200)..Duration::from_millis(650);
+    for (h264, wait) in [
+        (source.h264(), 500_i64),
+        (source.range(range.clone()).h264(), 300),
+    ] {
+        for to in [
+            MP4,
+            Container::Mp4 {
+                fragments: Some(Duration::ZERO),
+            },
+        ] {
+            let plan = h264.plan_as(to).unwrap();
+            if wait == 300 {
+                assert_eq!(plan.range(), Some(&range));
+            }
+            let start = plan.result().tracks()[0].start.unwrap();
+            assert_eq!(
+                start.ticks * 1000,
+                wait * i64::from(start.clock.ticks_per_second())
+            );
+        }
+        let plan = h264.plan_as(Container::Matroska).unwrap();
+        let mut bytes = Vec::new();
+        plan.write(&mut bytes).unwrap();
+        assert_eq!(crate::remux::frames(&bytes)[0].1, Some(wait * 1_000_000));
     }
 }
