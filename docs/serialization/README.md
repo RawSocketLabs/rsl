@@ -236,9 +236,11 @@ holding a two-byte header therefore holds seven bytes after a successful five-by
 command and just the original header on failure. Capacity may grow in either case.
 Call `buffer.clear()` first to reuse the allocation for a replacement value.
 
-Specify allocation and partial writes separately for slices and streams. For example,
-[XML slice encoding](../../codecs/xml/src/encode.rs) stages a document in a
-temporary vector to leave the destination unchanged on error.
+`encode_slice` leaves every byte of the destination unchanged on any `Err`,
+including insufficient capacity and errors discovered late in encoding.
+Codecs may use temporary storage to meet this guarantee. For example,
+[XML slice encoding](../../codecs/xml/src/encode.rs) stages the complete document
+in a vector before copying it into the caller's slice.
 
 For byte slices, `bnb::decode::<Command>(bytes)` requires one complete message,
 matching `Command::decode_exact(bytes)`. Reject trailing whole bytes. For bit-packed
