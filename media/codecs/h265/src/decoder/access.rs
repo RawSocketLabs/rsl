@@ -24,6 +24,11 @@ pub(super) enum Access {
 }
 
 impl Access {
+    /// A RASL at a broken link or initial CRA is never reconstructed.
+    pub(super) fn suppresses(self, number: u8) -> bool {
+        matches!(number, 8 | 9) && self == Self::Suppress
+    }
+
     pub(super) fn after(self, number: u8) -> Result<Self, Error> {
         match number {
             16 => Ok(Self::Suppress),

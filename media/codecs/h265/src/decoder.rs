@@ -18,7 +18,6 @@ mod sao;
 mod segments;
 mod tree;
 
-use access::Access;
 use arithmetic::Arithmetic;
 use buffer::Buffer;
 use contexts::Contexts;
@@ -163,12 +162,12 @@ impl Decoder {
             return Err(Error::Limit("slice storage"));
         }
         let budget = self.most - segment.bytes();
-        if matches!(number, 8 | 9) && self.buffer.access == Access::Suppress {
+        if self.buffer.access.suppresses(number) {
             if previous.is_some() {
                 return Err(Error::Short);
             }
             if segment.first {
-                self.buffer.skipped(number, &segment, budget)?;
+                self.buffer.begin(number, unit, &segment, budget)?;
             }
             return Ok(());
         }

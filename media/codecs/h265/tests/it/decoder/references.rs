@@ -101,7 +101,7 @@ fn a_missing_following_picture_can_duplicate_an_implicit_current_count() {
 
 #[test]
 fn generated_counts_survive_short_and_long_term_marking() {
-    for keep in [false, true] {
+    for (keep, skip) in [(false, false), (true, false), (true, true)] {
         let mut d = decoder(4);
 
         // CRA0 generates a short-term picture at 17. I1 can promote
@@ -121,6 +121,13 @@ fn generated_counts_survive_short_and_long_term_marking() {
         let mut cra = unit(header.se(0), FLAT);
         cra[0] = 42;
         push(&mut d, &cra, 0).unwrap();
+        if skip {
+            // A skipped RASL at −1 still retires the generated entry.
+            let rasl = start(2, 4, 15).ue(0).ue(0).ue(0).bits("0");
+            let mut data = trailing(rasl, FLAT);
+            data[0] = 16;
+            push(&mut d, &data, -1).unwrap();
+        }
         let i = start(2, 4, 1).ue(0).ue(0);
         let i = if keep {
             i.ue(1).u(4, 1).bits("0 0")
@@ -139,10 +146,103 @@ fn generated_counts_survive_short_and_long_term_marking() {
             .bits("1 0 0 0")
             .ue(4);
         let result = push(&mut d, &trailing(p, SKIP), 2);
-        if keep {
+        if keep && !skip {
             assert_eq!(result, Err(Error::Value("ambiguous long-term reference")));
         } else {
             result.unwrap();
+        }
+    }
+}
+
+/// The limit of 2^24 in 8.3.2 applies to the resolved count.
+#[test]
+fn generated_long_term_references_have_the_same_distance_limit_as_stored_ones() {
+    for low in [2, 1] {
+        let mut d = decoder(4);
+        let header = Put::default()
+            .bits("1 0")
+            .ue(0)
+            .ue(2)
+            .u(4, 0)
+            .bits("0")
+            .ue(0)
+            .ue(0)
+            .ue(1)
+            .u(4, low)
+            .bits("0 1")
+            .ue(1 << 20)
+            .bits("0");
+        let mut cra = unit(header.se(0), FLAT);
+        cra[0] = 42;
+        push(&mut d, &cra, 0).unwrap();
+        let i = start(2, 4, 1).ue(0).ue(0).ue(1).u(4, low).bits("0 0 0");
+        let result = push(&mut d, &trailing(i, FLAT), 1);
+        if low == 1 {
+            assert_eq!(result, Err(Error::Value("incompatible reference picture")));
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_skipped_rasl_can_disable_motion_from_an_earlier_radl() {
+    for enabled in [true, false] {
+        for (body, limit) in [([0x4f, 0x0f], 1), ([0xc1, 0x60], 2)] {
+            let mut d = decoder(4);
+            let header = Put::default()
+                .bits("1 0")
+                .ue(0)
+                .ue(2)
+                .u(4, 3)
+                .bits("0")
+                .ue(0)
+                .ue(0)
+                .ue(0)
+                .bits("0");
+            let mut cra = unit(header.se(0), FLAT);
+            cra[0] = 42;
+            push(&mut d, &cra, 3).unwrap();
+
+            // RADL_R 1 references CRA3, then the skipped RASL_N 0
+            // keeps picture 1 for the final RADL_R 2.
+            let p = start(1, 4, 1)
+                .ue(0)
+                .ue(1)
+                .ue(1)
+                .bits("1")
+                .ue(0)
+                .bits("0 0")
+                .ue(4);
+            let mut first = trailing(p, SKIP);
+            first[0] = 14;
+            push(&mut d, &first, 1).unwrap();
+            let i = start(2, 4, 0)
+                .ue(0)
+                .ue(1)
+                .ue(0)
+                .bits("0")
+                .ue(0)
+                .bits(if enabled { "1" } else { "0" });
+            let mut skip = trailing(i, FLAT);
+            skip[0] = 16;
+            push(&mut d, &skip, 0).unwrap();
+            let p = start(1, 4, 2)
+                .ue(1)
+                .ue(0)
+                .ue(0)
+                .bits("1")
+                .ue(0)
+                .bits("1 0")
+                .ue(5 - limit);
+            let mut last = trailing(p, &body);
+            last[0] = 14;
+            let result = push(&mut d, &last, 2);
+            if enabled {
+                result.unwrap();
+            } else {
+                assert_eq!(result, Err(Error::Value("temporal motion vector")));
+            }
         }
     }
 }

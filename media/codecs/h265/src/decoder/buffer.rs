@@ -92,9 +92,9 @@ pub(super) struct Stored {
 /// long-term reference ambiguous (7.4.7.1).
 #[derive(Default)]
 struct Unavailable {
-    /// At most fifteen entries in the RPS. Generated counts can lie
-    /// outside the signed range of coded picture order counts.
-    values: [i64; 15],
+    /// At most fifteen RPS entries plus a skipped RASL. Generated counts
+    /// can lie outside the signed range of coded picture order counts.
+    values: [i64; 16],
 
     /// Short-term prefix, followed by pictures marked long term.
     short: usize,
@@ -121,7 +121,7 @@ pub(super) struct Buffer {
     /// At most sixteen pictures, in decoding order.
     pictures: Vec<Stored>,
 
-    /// Generated references still retained by the current RPS.
+    /// Generated and skipped pictures still marked for reference.
     unavailable: Unavailable,
 
     /// Output in display order, including any undrained prior sequences.
@@ -310,28 +310,9 @@ impl Buffer {
         Some(shown)
     }
 
-    /// A skipped RASL picture has no sample allocation or reference lists
-    /// but its count still participates in the sequence ordering rules.
-    pub(super) fn skipped(
-        &mut self,
-        number: u8,
-        segment: &Segment<'_, '_>,
-        budget: u64,
-    ) -> Result<(), Error> {
-        let slice = segment.slice.as_ref().ok_or(Error::Value("first slice"))?;
-        let width = segment.sets.sequence.poc_bits;
-        self.history.activate(&segment.sets, false)?;
-        let poc = picture_order(self.previous.unwrap_or(0), slice.poc_lsb, width)?;
-        if poc >= self.anchor {
-            return Err(Error::Value("picture order count"));
-        }
-        self.history
-            .record(number, poc, false, budget - self.bytes())?;
-        self.history
-            .remember(poc, width, false, core::iter::empty());
-        Ok(())
-    }
-
+    /// Apply picture order and marking for every first slice. A skipped
+    /// RASL can still retire references and disable temporal prediction,
+    /// even though it has no sample allocation or output.
     pub(super) fn begin(
         &mut self,
         number: u8,
@@ -361,8 +342,9 @@ impl Buffer {
             return Err(Error::Value("picture order count"));
         }
         self.history.activate(&segment.sets, reset)?;
+        let output = slice.output && !access.suppresses(number);
         self.history
-            .record(number, poc, slice.output, budget - self.bytes())?;
+            .record(number, poc, output, budget - self.bytes())?;
         let sublayer_non_reference = !irap && number & 1 == 0;
         let source = Source {
             number,
@@ -372,7 +354,7 @@ impl Buffer {
         };
         let candidates = self.mark(s, poc, source, &slice.references, reset)?;
         self.bump(limits, true)?;
-        if slice.output && self.last_output.is_some_and(|last| poc <= last) {
+        if output && self.last_output.is_some_and(|last| poc <= last) {
             return Err(Error::Value("picture output order"));
         }
         if !slice.temporal_mvp && unit.temporal == 0 {
@@ -411,6 +393,12 @@ impl Buffer {
         generate: bool,
     ) -> Result<Candidates, Error> {
         let mut unavailable = Unavailable::default();
+        let skipped = self.access.suppresses(source.number);
+        if skipped {
+            // A later RASL can keep this picture in its RPS. A RADL or
+            // trailing picture cannot use its samples (8.3.2).
+            unavailable.push(i64::from(poc));
+        }
         let mut candidates = Candidates::default();
         let mut keep = [None; 16];
         for entry in &refs.short_term {
@@ -428,7 +416,7 @@ impl Buffer {
             {
                 unavailable.push(wanted);
             }
-            if entry.used {
+            if entry.used && !skipped {
                 let slot = found.ok_or(Error::Value("missing short-term reference"))?;
                 candidates.push(&self.pictures[slot], source)?;
                 candidates.before += usize::from(entry.delta < 0);
@@ -437,6 +425,7 @@ impl Buffer {
         unavailable.short = unavailable.len;
         candidates.short = candidates.count;
         let mask = (1i32 << s.poc_bits) - 1;
+        let too_old = |reference: i64| i64::from(poc) - reference >= 1 << 24;
         for entry in &refs.long_term {
             if entry.cycles.is_none() && self.history.ambiguous(entry.poc_lsb) {
                 return Err(Error::Value("ambiguous long-term reference"));
@@ -463,16 +452,19 @@ impl Buffer {
                     return Err(Error::Value("ambiguous long-term reference"));
                 }
                 keep[slot] = Some(true);
-                if entry.used {
+                if entry.used && !skipped {
                     candidates.push(p, source)?;
                 }
-            } else if entry.used {
+            } else if entry.used && !skipped {
                 return Err(Error::Value("missing long-term reference"));
             } else if generate {
                 unavailable.push(entry.order(poc, s.poc_bits));
             } else if let Some(value) = self.unavailable.counts().find(|&value| {
                 full.map_or(value & i64::from(mask) == i64::from(low), |v| value == v)
             }) {
+                if too_old(value) {
+                    return Err(Error::Value("incompatible reference picture"));
+                }
                 unavailable.push(value);
             }
         }
@@ -485,10 +477,7 @@ impl Buffer {
                 0..=5 | 21 => p.source.anchor != self.anchor || p.id.poc < self.anchor,
                 _ => false,
             };
-            if invalid
-                || (mark == Some(true) && i64::from(poc) - i64::from(p.id.poc) >= 1 << 24)
-                || !p.compatible(s)
-            {
+            if invalid || (mark == Some(true) && too_old(i64::from(p.id.poc))) || !p.compatible(s) {
                 return Err(Error::Value("incompatible reference picture"));
             }
         }
