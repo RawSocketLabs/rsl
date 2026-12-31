@@ -189,6 +189,11 @@ The first packet carries a clock 200 ms ahead of decoding. The writer inserts
 clock-only packets for gaps over 100 ms. Append the packet from `finish` even
 for one picture. Drain each iterator before asking for the next one.
 
+For byte-range delivery, call `packets_before_pat()` on the iterator before
+draining it. At a random access point it returns the number of clock-only
+packets that belong at the end of the preceding range. The next two packets
+are the PAT and PMT. A periodic table pair alone does not imply random access.
+
 This is variable-rate file output. Transmission pacing, decoder buffer
 verification, additional programs and audio multiplexing are outside this writer.
 

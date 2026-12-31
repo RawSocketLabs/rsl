@@ -215,6 +215,24 @@ pub struct AvcPackets<'a> {
     start: bool,
 }
 
+impl AvcPackets<'_> {
+    /// Number of packets before the program association table, counted
+    /// from the next packet this iterator will emit. `None` if there is
+    /// no PAT left in this access unit. A PMT always follows the PAT.
+    ///
+    /// At a random access point, keep the preceding clock-only packets
+    /// in the previous segment so the new segment starts with both tables.
+    #[must_use]
+    pub fn packets_before_pat(&self) -> Option<usize> {
+        (self.tables == 2).then(|| self.clocks())
+    }
+
+    /// Clock references still needed before the video PES.
+    fn clocks(&self) -> usize {
+        usize::try_from(self.steps - self.step).expect("at most six clock packets")
+    }
+}
+
 impl Iterator for AvcPackets<'_> {
     type Item = [u8; Packet::SIZE];
 
@@ -245,8 +263,7 @@ impl Iterator for AvcPackets<'_> {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let clocks = usize::try_from(self.steps - self.step).expect("at most six clock packets");
-        let n = clocks + usize::from(self.tables) + wire::count(&self.unit, self.start);
+        let n = self.clocks() + usize::from(self.tables) + wire::count(&self.unit, self.start);
         (n, Some(n))
     }
 }

@@ -258,3 +258,40 @@ fn reject_before_output_and_never_resume_after_a_partial_picture() {
     );
     assert_eq!(mux.finish(), Err(MuxError::Incomplete));
 }
+
+#[test]
+fn segment_start_follows_any_extra_clock_packets() {
+    let mut mux = AvcMuxer::new([66, 0xc0, 30]);
+    let start = AvcMuxer::LEAD;
+    for (offset, key, leading) in [
+        (0, true, Some(0)),
+        (3000, false, None),
+        (25_500, true, Some(2)),
+        (88_500, false, Some(6)),
+    ] {
+        let unit = AvcAccessUnit {
+            random_access: key,
+            ..picture(start + offset)
+        };
+        let mut packets = mux.packets(unit).unwrap();
+        assert_eq!(packets.packets_before_pat(), leading);
+        if let Some(count) = leading {
+            for before in (1..=count).rev() {
+                assert_eq!(packets.packets_before_pat(), Some(before));
+                let bytes = packets.next().unwrap();
+                let packet = Packet::read(&bytes).unwrap();
+                assert_eq!(packet.pid(), AvcMuxer::VIDEO_PID);
+                assert_eq!(packet.payload(), []);
+            }
+            assert_eq!(packets.packets_before_pat(), Some(0));
+            let pat = packets.next().unwrap();
+            assert_eq!(Packet::read(&pat).unwrap().pid(), Packet::PAT);
+            assert_eq!(packets.packets_before_pat(), None);
+            let map = packets.next().unwrap();
+            assert_eq!(Packet::read(&map).unwrap().pid(), AvcMuxer::MAP_PID);
+        }
+        assert_eq!(packets.packets_before_pat(), None);
+        assert_eq!(packets.by_ref().count(), 1);
+        assert_eq!(packets.packets_before_pat(), None);
+    }
+}
