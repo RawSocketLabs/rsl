@@ -6,6 +6,7 @@ use core::ops::Shl;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::Error;
 use crate::tile::Tile;
 use crate::tile::block::{Block, Mode, Palette};
 use crate::tile::canvas::Pixel;
@@ -143,7 +144,7 @@ impl<S: Pixel> Tile<'_, S> {
         block: &mut Block,
         above: Option<&Block>,
         left: Option<&Block>,
-    ) {
+    ) -> Result<(), Error> {
         let bits = u32::from(self.frame.sequence.bits);
         let (across, down) = block.size.logs();
         let size = usize::from(across + down - 2);
@@ -159,7 +160,7 @@ impl<S: Pixel> Tile<'_, S> {
                 let count = self.symbols.next(&mut cdfs.size[0][size]) + 2;
                 let near = self.state.blocks.near_colors(0, near_above, left);
                 let colors = read_colors(&mut self.symbols, &near, count, bits, 1);
-                block.palettes[0] = self.state.blocks.add_palette(&colors);
+                block.palettes[0] = self.state.blocks.add_palette(colors.get())?;
             }
         }
         if block.chroma.is_some_and(|chroma| chroma.mode == Mode::Dc) {
@@ -168,11 +169,12 @@ impl<S: Pixel> Tile<'_, S> {
                 let count = self.symbols.next(&mut cdfs.size[1][size]) + 2;
                 let near = self.state.blocks.near_colors(1, near_above, left);
                 let colors = read_colors(&mut self.symbols, &near, count, bits, 0);
-                block.palettes[1] = self.state.blocks.add_palette(&colors);
+                block.palettes[1] = self.state.blocks.add_palette(colors.get())?;
                 let colors = read_second_colors(&mut self.symbols, count, bits);
-                self.state.blocks.add_palette(&colors);
+                self.state.blocks.add_palette(colors.get())?;
             }
         }
+        Ok(())
     }
 
     /// Reads which color each sample of a block has (`palette_tokens`).
@@ -211,16 +213,6 @@ impl super::block::Blocks {
     fn near_colors(&self, kind: usize, above: Option<&Block>, left: Option<&Block>) -> Colors {
         let of = |near: Option<&Block>| near.map_or(Palette::default(), |near| near.palettes[kind]);
         Colors::merged(self.palette(of(above)), self.palette(of(left)))
-    }
-
-    /// Keeps a palette for the blocks that come after it.
-    fn add_palette(&mut self, colors: &Colors) -> Palette {
-        let start = u32::try_from(self.colors.len()).unwrap_or(u32::MAX);
-        self.colors.extend_from_slice(colors.get());
-        Palette {
-            start,
-            count: colors.count.to_le_bytes()[0],
-        }
     }
 }
 

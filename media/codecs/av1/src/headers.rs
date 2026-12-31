@@ -57,6 +57,9 @@ struct Open {
     /// Its header.
     frame: Arc<Frame>,
 
+    /// Its tiles must have the same layer, including whether the unit names one (section 7.5).
+    layer: Option<Layer>,
+
     /// The tile that has to come next.
     next: u32,
 }
@@ -256,7 +259,7 @@ impl Headers {
                 let (header, tiles) = self.read_frame(unit)?;
                 Ok((Some(header), tiles))
             }
-            Kind::Tiles => self.read_tiles(unit.body).map(|tiles| (None, Some(tiles))),
+            Kind::Tiles => self.read_tiles(unit).map(|tiles| (None, Some(tiles))),
             Kind::RepeatedHeader if self.open.is_none() => Err(Error::NoFrame),
             Kind::TileList => Err(Error::TileList),
             Kind::RepeatedHeader | Kind::Metadata | Kind::Padding | Kind::Other(_) => {
@@ -371,6 +374,7 @@ impl Headers {
             bits.finish()?;
             self.open = Some(Open {
                 frame: Arc::clone(&frame),
+                layer: unit.layer,
                 next: 0,
             });
             None
@@ -379,10 +383,11 @@ impl Headers {
     }
 
     /// Reads which tiles a unit has, to know when the frame is complete.
-    fn read_tiles<'a>(&mut self, body: &'a [u8]) -> Result<Group<'a>, Error> {
-        let open = self.open.as_mut().ok_or(Error::NoFrame)?;
+    fn read_tiles<'a>(&mut self, unit: &Unit<'a>) -> Result<Group<'a>, Error> {
+        let open = self.open.as_mut().filter(|open| open.layer == unit.layer);
+        let open = open.ok_or(Error::NoFrame)?;
         let tiles = &open.frame.tiles;
-        let group = tiles.read_group(&mut Bits::new(body), true)?;
+        let group = tiles.read_group(&mut Bits::new(unit.body), true)?;
         if group.first != open.next {
             return Err(Error::Value("tg_start"));
         }

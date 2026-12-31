@@ -1199,7 +1199,7 @@ class Model:
                 self.open = None
                 raise
         elif kind == TILE_GROUP:
-            if self.open is None:
+            if self.open is None or self.open[0].layer != layer:
                 raise Bad("no frame")
             self.tile_group(r, True)
         elif kind == REDUNDANT and self.open is None:

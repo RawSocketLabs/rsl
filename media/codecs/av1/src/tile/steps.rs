@@ -100,9 +100,10 @@ impl Steps {
                 step = (step * i32::from(weight) + 16).shr(5_u32);
             }
             let value = values[place];
-            // The highest bits of a product are dropped, so it doesn't matter if they were lost before.
-            let product = value.wrapping_mul(step).wrapping_abs();
-            let product = product.bitand(0xFF_FFFF).shr(finer);
+
+            // Section 7.12.3 keeps the low 24 bits of the magnitude. A signed product can overflow and change sign.
+            let product = value.unsigned_abs().wrapping_mul(step.unsigned_abs());
+            let product = product.bitand(0xFF_FFFF).shr(finer).cast_signed();
             values[place] = if value < 0 {
                 (-product).max(-most - 1)
             } else {

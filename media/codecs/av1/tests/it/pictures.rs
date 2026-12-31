@@ -59,6 +59,24 @@ fn pictures_of_an_encoder_are_exact() {
     assert!(pictures.iter().all(|shown| !shown.is_damaged));
 }
 
+/// A keyframe of 10 bits with one value, whose product with its step overflows 32 bits. Its size counts, not its sign
+/// (section 7.12.3).
+#[test]
+fn large_products_keep_the_lowest_bits_of_their_size() {
+    let stream = [
+        0x12, 0x00, 0x0A, 0x0C, 0x00, 0x00, 0x00, 0x06, 0x58, 0x0F, 0xC0, 0xFC, 0x02, 0x8C, 0x40,
+        0x40, 0x32, 0x0D, 0x18, 0x1F, 0xF0, 0x00, 0x00, 0x00, 0x0A, 0x04, 0x0F, 0x20, 0x83, 0xC7,
+        0x6C,
+    ];
+    let (pictures, errors) = decode(&stream, 1 << 24);
+    assert_eq!(errors, []);
+    assert!(!pictures[0].is_damaged);
+    let Picture::Sixteen(frame) = &pictures[0].picture else {
+        panic!("10 bits");
+    };
+    assert_eq!(frame.plane(0).rows().next().unwrap()[0], 543);
+}
+
 #[test]
 fn pictures_that_use_everything_are_exact() {
     let (pictures, errors) = decode(MADE, 1 << 24);

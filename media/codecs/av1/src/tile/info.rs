@@ -137,7 +137,7 @@ impl<S: Pixel> Tile<'_, S> {
         let most = u32::from(palette::MOST_SIDE) / 4;
         let can_have_palette = block.size as usize >= BlockSize::B8x8 as usize;
         if can_have_palette && width.max(height) <= most && self.frame.has_screen_content_tools {
-            self.read_palettes(block, near.above.as_ref(), near.left.as_ref());
+            self.read_palettes(block, near.above.as_ref(), near.left.as_ref())?;
         }
         let can_have_filter = self.frame.sequence.has_filter_intra
             && block.mode == Mode::Dc

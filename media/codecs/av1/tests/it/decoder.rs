@@ -12,9 +12,6 @@ const DARK: [u8; 2] = [0x03, 0x58];
 const LIGHT: [u8; 2] = [0x00, 0xA0];
 const LIGHTER: [u8; 2] = [0x03, 0x48];
 
-/// How many bytes a picture of 64x64 samples takes, with a quarter as many samples of each color.
-const BYTES: u64 = 64 * 64 * 3 / 2;
-
 /// A keyframe of one tile.
 fn frame(shot: Shot, tile: [u8; 2]) -> Vec<u8> {
     shot.put().unit_with(FRAME, &tile)
@@ -233,8 +230,92 @@ fn the_best_layer_is_shown() {
     assert_eq!(shown(&mut decoder), [(6, vec![130], false)]);
 }
 
+/// An intra-only frame can be shown any number of times, even in another layer.
+const REPEATABLE: Shot = Shot {
+    kind: FrameKind::IntraOnly,
+    refreshes: 1,
+    ..Shot::KEY
+};
+
+#[test]
+fn showing_an_earlier_frame_uses_the_layer_that_shows_it() {
+    let mut decoder = started(1, 0x301);
+    let first = REPEATABLE.put().layer(0, 0).unit_with(FRAME, &DARK);
+    push(&mut decoder, &first, 7).unwrap();
+    assert_eq!(shown(&mut decoder), []);
+    push(&mut decoder, &again(0).layer(0, 1).unit(FRAME_HEADER), 7).unwrap();
+    decoder.finish();
+    assert_eq!(shown(&mut decoder), [(7, vec![126], false)]);
+}
+
+#[test]
+fn tiles_need_their_own_layers_header() {
+    let mut decoder = started(1, 0x303);
+    let first = Shot::KEY.put().layer(0, 0).unit(FRAME_HEADER);
+    push(&mut decoder, &first, 7).unwrap();
+    for other in [Put::new(), Put::new().layer(0, 1), Put::new().layer(1, 0)] {
+        let wrong = other.unit_with(TILES, &LIGHT);
+        assert_eq!(push(&mut decoder, &wrong, 7), Err(Error::NoFrame));
+    }
+
+    // None advanced the tile number. Tiles outside the operating point are still skipped.
+    let skipped = Put::new().layer(2, 0).unit_with(TILES, &LIGHT);
+    push(&mut decoder, &skipped, 7).unwrap();
+    let right = Put::new().layer(0, 0).unit_with(TILES, &DARK);
+    push(&mut decoder, &right, 7).unwrap();
+    push(&mut decoder, &first, 8).unwrap();
+    assert_eq!(push(&mut decoder, &skipped, 8), Ok(()));
+    decoder.finish();
+    assert_eq!(
+        shown(&mut decoder),
+        [(7, vec![126], false), (8, vec![128], true)]
+    );
+}
+
+#[test]
+fn even_repeated_displays_fill_the_queue() {
+    let mut decoder = started(1, 0);
+    push(&mut decoder, &frame(REPEATABLE, LIGHT), 0).unwrap();
+    let show = again(0).unit(FRAME_HEADER);
+    for time in 1..8 {
+        push(&mut decoder, &show, time).unwrap();
+    }
+    assert_eq!(push(&mut decoder, &show, 8), Err(Error::OutputFull));
+    assert_eq!(decoder.next_picture().unwrap().time, Some(0));
+    push(&mut decoder, &show, 8).unwrap();
+    let expected: Vec<_> = (1..=8).map(|time| (time, vec![129], false)).collect();
+    assert_eq!(shown(&mut decoder), expected);
+}
+
+/// A refused header must leave room to complete the old frame, even with a layer still waiting.
+#[test]
+fn a_full_queue_leaves_the_open_frame_alone() {
+    let mut decoder = started(1, 0x301);
+    let top = Shot::KEY.put().layer(0, 1).unit_with(FRAME, &DARK);
+    for time in 0..6 {
+        push(&mut decoder, &top, time).unwrap();
+    }
+    let low = Shot::KEY.put().layer(0, 0).unit_with(FRAME, &LIGHT);
+    push(&mut decoder, &low, 6).unwrap();
+    let header = Shot::KEY.put().layer(0, 1).unit(FRAME_HEADER);
+    push(&mut decoder, &header, 7).unwrap();
+    assert_eq!(push(&mut decoder, &top, 8), Err(Error::OutputFull));
+    let last = Put::new().layer(0, 1).unit_with(TILES, &LIGHTER);
+    push(&mut decoder, &last, 7).unwrap();
+    let mut expected: Vec<_> = (0..6).map(|time| (time, vec![126], false)).collect();
+    expected.extend([(6, vec![129], false), (7, vec![130], false)]);
+    assert_eq!(shown(&mut decoder), expected);
+    push(&mut decoder, &top, 8).unwrap();
+    assert_eq!(shown(&mut decoder), [(8, vec![126], false)]);
+}
+
 #[test]
 fn pictures_do_not_take_more_than_allowed() {
+    // A 64x64 picture in 4:2:0. While decoding it, allow for a 40-byte block, its index and six colors per
+    // 4x4 unit, plus one row of traces for each plane, with room for a transform beyond the edge.
+    const BYTES: u64 = 64 * 64 * 3 / 2;
+    const TABLES: u64 = 16 * 16 * (40 + 4 + 6 * 2) + 3 * (16 + 16);
+
     let read = |most, takes: bool| {
         let mut decoder = Decoder::new(most);
         push(&mut decoder, &sequence(1, 0).unit(SEQUENCE), 0).unwrap();
@@ -250,15 +331,19 @@ fn pictures_do_not_take_more_than_allowed() {
         (4, Ok(()))
     };
     let error = |most| Err(Error::OverLimit(most));
-    assert_eq!(read(BYTES - 1, true), (0, error(BYTES - 1)));
+    let one = BYTES + TABLES;
+    assert_eq!(read(one - 1, true), (0, error(one - 1)));
+    assert_eq!(read(one, true), (1, error(one)));
 
     // The last keyframe stays until the next one is complete.
-    assert_eq!(read(2 * BYTES - 1, true), (1, error(2 * BYTES - 1)));
-    assert_eq!(read(2 * BYTES, true), (4, Ok(())));
+    let two = one + BYTES;
+    assert_eq!(read(two - 1, true), (1, error(two - 1)));
+    assert_eq!(read(two, true), (4, Ok(())));
 
     // Those that nobody takes count too, but only once if they are in the slots as well.
-    assert_eq!(read(4 * BYTES - 1, false), (3, error(4 * BYTES - 1)));
-    assert_eq!(read(4 * BYTES, false), (4, Ok(())));
+    let four = one + 3 * BYTES;
+    assert_eq!(read(four - 1, false), (3, error(four - 1)));
+    assert_eq!(read(four, false), (4, Ok(())));
 }
 
 /// Only a keyframe can be decoded without others, and a new sequence makes a new start.

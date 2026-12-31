@@ -193,7 +193,8 @@ def main():
     paths = [Path(path) for path in sys.argv[1:] if path != "--check"]
     if len(paths) != 2:
         raise SystemExit(__doc__)
-    text = paths[0].read_text().replace("\f", "\n")
+    # The left margin in pdftotext -layout varies from page to page.
+    text = "\n".join(line.lstrip() for line in paths[0].read_text().splitlines())
     # What stands at the top and the bottom of each page.
     text = re.sub(r"^.*(AV1 Bitstream|Section:|Page \d+ of|Final Deliverable).*$", "", text, flags=re.M)
     text = re.sub(r"^\s*\d+ +(Section|Syntax).*$", "", text, flags=re.M)

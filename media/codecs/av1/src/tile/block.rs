@@ -1,7 +1,7 @@
 //! What is known of the blocks of a frame.
 
-use alloc::vec;
 use alloc::vec::Vec;
+use core::mem::size_of;
 
 use crate::Error;
 use crate::frame::Size;
@@ -208,20 +208,39 @@ pub(super) struct Blocks {
     at: Vec<u32>,
 
     /// The colors of all palettes.
-    pub(super) colors: Vec<u16>,
+    colors: Vec<u16>,
 }
+
+/// How many colors there can be for each unit of 4x4 samples: 24 for each block of 8x8 samples or more.
+const COLORS: usize = 6;
 
 impl Blocks {
     /// Those of a frame of which nothing has been read yet.
-    pub(super) fn new(size: &Size) -> Self {
+    pub(super) fn new(size: &Size) -> Result<Self, Error> {
         let (rows, columns) = (size.rows(), size.columns());
-        Self {
+        let units = rows as usize * columns as usize;
+        let mut at = Vec::new();
+        at.try_reserve_exact(units).map_err(|_| Error::Memory)?;
+        at.resize(units, 0);
+        Ok(Self {
             rows,
             columns,
             all: Vec::new(),
-            at: vec![0; rows as usize * columns as usize],
+            at,
             colors: Vec::new(),
-        }
+        })
+    }
+
+    /// How many bytes they can take at most for a frame of a size.
+    pub(super) fn most(size: &Size) -> u64 {
+        let units = u64::from(size.rows()) * u64::from(size.columns());
+        let each = size_of::<Block>() + size_of::<u32>() + COLORS * size_of::<u16>();
+        units * each as u64
+    }
+
+    /// How many units of 4x4 samples there are.
+    const fn units(&self) -> usize {
+        self.rows as usize * self.columns as usize
     }
 
     /// How many there are so far.
@@ -239,6 +258,10 @@ impl Blocks {
     /// Adds a block, which may go beyond the end of the frame.
     pub(super) fn add(&mut self, block: Block) -> Result<(), Error> {
         let number = u32::try_from(self.all.len()).map_err(|_| Error::Value("partition"))?;
+
+        // Each starts in a unit of its own.
+        let units = self.units();
+        grow(&mut self.all, units, 1)?;
         let (width, height) = block.size.units();
         let end = (block.column + width).min(self.columns) as usize;
         let rows = self.at.chunks_exact_mut(self.columns as usize);
@@ -249,9 +272,45 @@ impl Blocks {
         Ok(())
     }
 
+    /// Keeps a palette for the blocks that come after it.
+    pub(super) fn add_palette(&mut self, colors: &[u16]) -> Result<Palette, Error> {
+        let count = u8::try_from(colors.len()).map_err(|_| Error::Value("palette_size"))?;
+        let most = self.units() * COLORS;
+        grow(&mut self.colors, most, colors.len())?;
+        let start = u32::try_from(self.colors.len()).map_err(|_| Error::Memory)?;
+        self.colors.extend_from_slice(colors);
+        Ok(Palette { start, count })
+    }
+
     /// The colors of a palette.
     pub(super) fn palette(&self, palette: Palette) -> &[u16] {
         let start = palette.start as usize;
         &self.colors[start..start + usize::from(palette.count)]
     }
+}
+
+/// Makes room for `more` items in a list that never has more than `most`. The room grows in steps, so that it isn't much
+/// larger than what is used, and never beyond `most`.
+fn grow<T>(list: &mut Vec<T>, most: usize, more: usize) -> Result<(), Error> {
+    let left = most.saturating_sub(list.len());
+    if more > left {
+        return Err(Error::Value("partition"));
+    }
+    if list.capacity() - list.len() >= more {
+        return Ok(());
+    }
+    let step = list.capacity().max(64).min(left).max(more);
+    list.try_reserve_exact(step).map_err(|_| Error::Memory)
+}
+
+#[test]
+fn blocks_do_not_round_the_last_allocation_up_to_a_power_of_two() {
+    // A 192x64 frame can have 768 blocks of 4x4.
+    let mut blocks = Vec::new();
+    for _ in 0..768 {
+        grow(&mut blocks, 768, 1).unwrap();
+        blocks.push(0_u32);
+    }
+    assert_eq!(blocks.capacity(), 768);
+    assert_eq!(grow(&mut blocks, 768, 1), Err(Error::Value("partition")));
 }

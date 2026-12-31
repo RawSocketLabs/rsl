@@ -8,11 +8,13 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::error::Error;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufWriter, Write, stderr, stdout};
+use std::path::Path;
 
 use media_av1::{Decoder, Shown, Units};
 use media_picture::Picture;
+use tempfile::NamedTempFile;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = env::args_os().skip(1);
@@ -20,7 +22,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("give a stream and the file to write".into());
     };
     let stream = fs::read(from)?;
-    let mut file = BufWriter::new(File::create(to)?);
+    let to = Path::new(&to);
+    let folder = to.parent().filter(|path| !path.as_os_str().is_empty());
+    let output = NamedTempFile::new_in(folder.unwrap_or(Path::new(".")))?;
+    let mut file = BufWriter::new(output);
     let mut decoder = Decoder::new(1 << 30);
     let mut refused = BTreeMap::new();
     let mut count = 0;
@@ -41,8 +46,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (error, units) in refused {
         writeln!(stderr(), "{units} units refused: {error}")?;
     }
+    file.into_inner()?.persist_noclobber(to)?;
     writeln!(stdout(), "{count} pictures")?;
-    file.flush()?;
     Ok(())
 }
 

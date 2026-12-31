@@ -3,7 +3,6 @@
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Shr;
 
@@ -12,6 +11,9 @@ use media_picture::{Frame as Canvas, Picture, Sample};
 use crate::frame::Group;
 use crate::tile::{State, Tile};
 use crate::{Error, Frame, Header, Headers, Kind, Unit};
+
+/// Includes a picture that waits for a better layer and one whose tiles are still coming.
+const OUTPUTS: usize = 8;
 
 /// Decodes pictures from the units of a stream.
 ///
@@ -44,7 +46,7 @@ use crate::{Error, Frame, Header, Headers, Kind, Unit};
 pub struct Decoder {
     headers: Headers,
 
-    /// How many bytes the samples of all pictures may take.
+    /// How many bytes the pictures and the blocks of the current frame may take.
     most: u64,
 
     /// The frame of which some tiles are still missing.
@@ -110,10 +112,12 @@ struct Kept {
 }
 
 impl Decoder {
-    /// `most` is how many bytes the samples may take of all pictures that it has at the same time. That is the one that it
-    /// works on, up to 8 others that later ones can depend on, and those that [`next_picture`](Self::next_picture) has
-    /// not given yet. So take all that are ready after each unit. Notes about the blocks of the one that it works on come on
-    /// top, with up to 3 bytes for each pixel.
+    /// `most` limits the bytes held for the samples of all pictures and the block tables of the current frame. It counts
+    /// shared samples once and allows for the largest tables the frame can need. It excludes headers, fixed scratch space
+    /// and allocator overhead, including temporary copies when a table grows.
+    ///
+    /// Take all pictures that are ready with [`next_picture`](Self::next_picture) after each unit. There is room for
+    /// eight, including one waiting for a better layer and one still being decoded.
     #[must_use]
     pub fn new(most: u64) -> Self {
         Self {
@@ -122,7 +126,7 @@ impl Decoder {
             current: None,
             slots: Default::default(),
             waiting: None,
-            ready: VecDeque::new(),
+            ready: VecDeque::with_capacity(OUTPUTS),
         }
     }
 
@@ -134,10 +138,16 @@ impl Decoder {
     /// If the unit is broken, or needs something that this crate can't do. The decoder can go on with the next one. If
     /// it had tiles of a frame, the picture comes all the same, with [`Shown::is_damaged`]. If its header can't be read or
     /// asks for what is not supported, there is no picture, and the tiles that follow are skipped.
+    ///
+    /// On [`Error::OutputFull`] the unit hasn't been read. Take the pictures that are ready and give it again.
     pub fn push(&mut self, unit: &Unit<'_>, time: Option<i64>) -> Result<(), Error> {
-        // What is missing of the last frame doesn't come any more.
         let starts_frame = matches!(unit.kind, Kind::FrameHeader | Kind::Frame);
         if starts_frame && self.headers.is_wanted(unit.layer) {
+            // Reserve a place before changing anything. Even finish() can then give all pictures without failing.
+            let pending = usize::from(self.waiting.is_some()) + usize::from(self.current.is_some());
+            if self.ready.len() + pending >= OUTPUTS {
+                return Err(Error::OutputFull);
+            }
             self.end_frame();
         }
         let result = self.headers.read_all(unit);
@@ -154,7 +164,7 @@ impl Decoder {
                     let kept = self.slots[usize::from(again.slot)].clone();
                     let kept = kept.ok_or(Error::NoReference)?;
                     self.store(Some(&kept));
-                    self.show(&kept, time);
+                    self.show(&kept, time, unit.layer.unwrap_or_default().spatial);
                 }
                 None => {}
             }
@@ -238,7 +248,7 @@ impl Decoder {
         };
         self.store(Some(&kept));
         if kept.frame.is_shown {
-            self.show(&kept, current.time);
+            self.show(&kept, current.time, kept.frame.layer.spatial);
         }
     }
 
@@ -253,13 +263,12 @@ impl Decoder {
     }
 
     /// Gives a frame out, once it is clear that no better one shows the same.
-    fn show(&mut self, kept: &Kept, time: Option<i64>) {
+    fn show(&mut self, kept: &Kept, time: Option<i64>, layer: u8) {
         let shown = Shown {
             picture: kept.picture.clone(),
             time,
             is_damaged: kept.is_damaged,
         };
-        let layer = kept.frame.layer.spatial;
         let is_better = |(other, before): &(u8, Shown)| *other < layer && before.time == time;
         if self.waiting.as_ref().is_some_and(is_better) {
             self.waiting = None;
@@ -289,14 +298,23 @@ impl Decoder {
         let kept = self.slots.iter().flatten().map(|kept| &kept.picture);
         let waiting = self.waiting.iter().map(|(_, shown)| &shown.picture);
         let ready = self.ready.iter().map(|shown| &shown.picture);
-        // One can be in several places.
-        let mut all: Vec<&Picture> = Vec::new();
+
+        // One picture can be in several slots and shown several times. There are only eight slots and eight outputs.
+        let mut all = [None; 8 + OUTPUTS];
+        let mut count = 0;
+        let mut total = 0;
         for picture in kept.chain(waiting).chain(ready) {
-            if !all.iter().any(|other| is_same(other, picture)) {
-                all.push(picture);
+            if !all[..count]
+                .iter()
+                .flatten()
+                .any(|&other| is_same(other, picture))
+            {
+                all[count] = Some(picture);
+                count += 1;
+                total += bytes(picture);
             }
         }
-        all.into_iter().map(bytes).sum()
+        total
     }
 }
 

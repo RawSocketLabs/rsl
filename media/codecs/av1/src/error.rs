@@ -37,6 +37,9 @@ pub enum Error {
     /// Frames would take more bytes than the caller allows, which is this many.
     OverLimit(u64),
 
+    /// Take the pictures that are ready and give the same unit again.
+    OutputFull,
+
     /// There is not enough memory for a frame.
     Memory,
 }
@@ -54,6 +57,9 @@ impl fmt::Display for Error {
             Self::TileList => f.write_str("lists of tiles are not supported"),
             Self::Unsupported(tool) => write!(f, "{tool} are not supported yet"),
             Self::OverLimit(most) => write!(f, "frames would take more than {most} bytes"),
+            Self::OutputFull => {
+                f.write_str("take the pictures that are ready before giving another frame")
+            }
             Self::Memory => f.write_str("not enough memory for a frame"),
         }
     }

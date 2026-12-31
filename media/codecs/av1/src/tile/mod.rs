@@ -24,7 +24,6 @@ mod tests;
 mod transform;
 
 use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::array;
 use core::ops::{Range, Shl, Shr};
@@ -66,9 +65,19 @@ pub(crate) struct State<S> {
 }
 
 impl<S: Pixel> State<S> {
-    /// That of a frame before its first tile. Its samples can take `most` bytes. There are also 4 bytes for every 16 samples
-    /// of brightness, and later one [`Block`](block::Block) for each block.
+    /// That of a frame before its first tile, which can take `most` bytes, with all that its blocks can need later. Only
+    /// small parts of a fixed size are not counted.
     pub(crate) fn new(frame: &Frame, most: u64) -> Result<Self, Error> {
+        let size = &frame.size;
+        let squares = if frame.cdef.is_some() {
+            size.columns().div_ceil(16) * size.rows().div_ceil(16)
+        } else {
+            0
+        };
+        let tables = Blocks::most(size)
+            + Edge::bytes(size.columns())
+            + u64::from(squares) * size_of::<Option<u8>>() as u64;
+        let most = most.checked_sub(tables).ok_or(Error::OverLimit(most))?;
         let layout = frame.sequence.layout;
         let mut format = frame.format();
         format.width = frame.size.coded_width;
@@ -81,11 +90,14 @@ impl<S: Pixel> State<S> {
             media_picture::Error::TooLarge(most) => Error::OverLimit(most),
             _ => Error::Memory,
         })?;
-        let blocks = Blocks::new(&frame.size);
-        let squares = blocks.columns.div_ceil(16) * blocks.rows.div_ceil(16);
+        let blocks = Blocks::new(&frame.size)?;
+        let mut cdef = Vec::new();
+        cdef.try_reserve_exact(squares as usize)
+            .map_err(|_| Error::Memory)?;
+        cdef.resize(squares as usize, None);
         Ok(Self {
             picture,
-            cdef: vec![None; squares as usize],
+            cdef,
             units: Units::of(frame),
             above: Edge::new(
                 blocks.columns as usize,

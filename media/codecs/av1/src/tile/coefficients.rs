@@ -389,6 +389,11 @@ pub(super) struct Edge {
 }
 
 impl Edge {
+    /// Bytes for the traces of the three planes, including transforms that extend past the edge.
+    pub(super) fn bytes(length: u32) -> u64 {
+        3 * (u64::from(length) + 16) * size_of::<Trace>() as u64
+    }
+
     /// An edge of that many units of 4 samples of brightness, and some more for transforms that go beyond the frame.
     pub(super) fn new(length: usize, halvings: [u8; 3]) -> Self {
         Self {

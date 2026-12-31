@@ -21,11 +21,11 @@ ctypes. dav1d runs without its assembler code, on one thread and without film gr
 import argparse
 import concurrent.futures
 import ctypes
-import os
 import pathlib
 import random
 import subprocess
 import sys
+import tempfile
 import zlib
 from ctypes import POINTER, Structure, byref, c_int, c_int64, c_size_t, c_ssize_t, c_uint, c_uint8, c_void_p
 
@@ -214,12 +214,14 @@ def check_random(program, folder, filters, seed):
 
 def check(program, folder, filters, path, is_random=False):
     """What is wrong with a stream, if anything, and how many pictures were compared."""
-    out = folder / f"{os.getpid()}.yuv"
-    run = subprocess.run([program, path, out], capture_output=True, text=True, timeout=300)
+    with tempfile.TemporaryDirectory(dir=folder) as temporary:
+        out = pathlib.Path(temporary) / "picture.yuv"
+        run = subprocess.run([program, path, out], capture_output=True, text=True, timeout=300)
+        if run.returncode:
+            return f"exit {run.returncode}: {run.stderr[-300:]}", 0
+        ours = out.read_bytes()
     pictures, errors = expected(path.read_bytes(), filters)
-    if run.returncode:
-        return f"exit {run.returncode}: {run.stderr[-300:]}", 0
-    ours, theirs = out.read_bytes(), b"".join(pictures)
+    theirs = b"".join(pictures)
     if errors:
         return f"dav1d refused something {errors} times; ours: {run.stderr.strip() or 'nothing'}", 0
     # The mark at the end of a tile is missing in random ones.
