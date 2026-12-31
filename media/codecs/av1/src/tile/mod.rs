@@ -41,7 +41,7 @@ use alloc::vec::Vec;
 use core::array;
 use core::ops::{Range, Shl, Shr};
 
-use media_picture::{Edges, Frame as Canvas};
+use media_picture::{Edges, Frame as Canvas, Picture};
 
 use crate::frame::{Frame, Segment, Transforms};
 use crate::tile::around::Place;
@@ -119,6 +119,7 @@ impl<S: Pixel> State<S> {
         frame: &Frame,
         slots: &[Option<Arc<Kept>>; 8],
         most: u64,
+        is_camera: bool,
     ) -> Result<Self, Error> {
         let size = &frame.size;
         let squares = if frame.cdef.is_some() {
@@ -129,7 +130,7 @@ impl<S: Pixel> State<S> {
         let mut left = most
             .checked_sub(frame.block_bytes())
             .ok_or(Error::OverLimit(most))?;
-        let references = References::new(frame, slots, &mut left)?;
+        let references = References::new(frame, slots, &mut left, is_camera)?;
         let predictions = inter::Predictions::new(frame, &mut left)?;
         let splits = if (frame.has_block_copy || frame.inter.is_some())
             && frame.transforms == Transforms::Any
@@ -178,7 +179,40 @@ impl<S: Pixel> State<S> {
     /// Starts an independent picture.
     #[cfg(test)]
     pub(crate) fn new(frame: &Frame, most: u64) -> Result<Self, Error> {
-        Self::start(frame, &Default::default(), most)
+        Self::start(frame, &Default::default(), most, false)
+    }
+
+    /// Decodes one independently selected camera tile (section 7.3.2). Nothing is filtered
+    /// or saved for another frame, and even a bad tile releases its anchor immediately.
+    pub(crate) fn camera_tile(
+        &mut self,
+        frame: &Arc<Frame>,
+        number: u32,
+        data: &[u8],
+        anchor: &Picture,
+        output: &mut Canvas<S>,
+    ) -> Result<(), Error> {
+        let (rows, columns) = frame.tiles.place(number);
+        let (x, y) = (4 * columns.start, 4 * rows.start);
+        self.blocks.reset_tile(rows, columns);
+        self.references.frames[0] = Some(Kept::anchor(frame, anchor));
+        let mut tile = Tile::new(frame, self, number, data);
+        tile.is_camera = true;
+        let result = tile.decode_blocks().and_then(|()| tile.symbols.finish());
+        self.references.frames[0] = None;
+        result?;
+
+        let layout = frame.sequence.layout;
+        for plane in 0..layout.planes() {
+            let (dx, dy) = layout.step(plane);
+            let column = (x / dx) as usize;
+            let source = self.picture.plane(plane).rows().skip((y / dy) as usize);
+            let mut destination = output.stored_mut(plane);
+            for (to, from) in destination.rows_mut().zip(source) {
+                to.copy_from_slice(&from[column..][..to.len()]);
+            }
+        }
+        Ok(())
     }
 
     /// Makes a tile gray.
@@ -257,6 +291,9 @@ impl Segments {
 pub(crate) struct Tile<'a, S> {
     frame: &'a Frame,
 
+    /// Only `LAST_FRAME` can supply inter prediction in a camera tile.
+    is_camera: bool,
+
     segments: Segments,
 
     state: &'a mut State<S>,
@@ -324,6 +361,7 @@ impl<'a, S: Pixel> Tile<'a, S> {
             .clear(3, &(columns.start as usize..columns.end as usize));
         Self {
             segments: Segments::of(frame),
+            is_camera: false,
             cdfs: state.references.probabilities(),
             state,
             symbols: Symbols::new(bytes, frame.is_adaptive),

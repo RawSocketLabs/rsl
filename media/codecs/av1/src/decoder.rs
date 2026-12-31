@@ -1,5 +1,9 @@
 //! Decodes pictures.
 
+mod camera;
+
+pub use camera::Camera;
+
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -266,15 +270,7 @@ impl Decoder {
         if let Some(picture) = &display {
             left -= bytes(picture);
         }
-        let samples = if frame.sequence.bits == 8 {
-            State::start(&frame, &self.slots, left).map(|state| Samples::Eight(Box::new(state)))
-        } else {
-            State::start(&frame, &self.slots, left).map(|state| Samples::Sixteen(Box::new(state)))
-        };
-        let samples = samples.map_err(|error| match error {
-            Error::OverLimit(_) => Error::OverLimit(self.most),
-            other => other,
-        })?;
+        let samples = self.samples(&frame, left, false)?;
         self.current = Some(Current {
             frame,
             time,
@@ -284,6 +280,21 @@ impl Decoder {
             is_damaged: false,
         });
         Ok(())
+    }
+
+    /// Allocates the workspace for a frame or a camera, after setting aside its output.
+    fn samples(&self, frame: &Frame, left: u64, is_camera: bool) -> Result<Samples, Error> {
+        let samples = if frame.sequence.bits == 8 {
+            State::start(frame, &self.slots, left, is_camera)
+                .map(|state| Samples::Eight(Box::new(state)))
+        } else {
+            State::start(frame, &self.slots, left, is_camera)
+                .map(|state| Samples::Sixteen(Box::new(state)))
+        };
+        samples.map_err(|error| match error {
+            Error::OverLimit(_) => Error::OverLimit(self.most),
+            other => other,
+        })
     }
 
     /// Decodes tiles of the current frame, unless that was refused.

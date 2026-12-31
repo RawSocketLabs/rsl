@@ -125,7 +125,9 @@ impl Layer {
     /// are none.
     pub(crate) fn is_in(self, layers: u16) -> bool {
         let named = |bit: u8| layers.shr(bit).bitand(1) == 1;
-        layers == 0 || (named(self.temporal) && named(self.spatial + 8))
+        self.temporal < 8
+            && self.spatial < 4
+            && (layers == 0 || (named(self.temporal) && named(self.spatial + 8)))
     }
 }
 

@@ -75,6 +75,9 @@ pub struct Sequence {
     /// How the times are written at which a frame is decoded and shown.
     pub(crate) model: Option<Model>,
 
+    /// Whether each operating point can specify its initial display delay.
+    pub(crate) has_initial_delay: bool,
+
     /// Which layers there are to choose from, the best choice first. There is at least one.
     pub points: Vec<Point>,
 
@@ -246,6 +249,7 @@ impl Sequence {
         }
         let mut timing = None;
         let mut model = None;
+        let mut has_initial_delay = false;
         let points = if is_reduced {
             let level = bits.byte(5)?;
             if purpose == Purpose::Decode {
@@ -261,7 +265,8 @@ impl Sequence {
                     .then(|| Model::read(bits, purpose))
                     .transpose()?;
             }
-            Point::read_all(bits, model.as_ref(), purpose)?
+            has_initial_delay = bits.flag()?;
+            Point::read_all(bits, model.as_ref(), has_initial_delay, purpose)?
         };
         let width_bits = bits.byte(4)? + 1;
         let height_bits = bits.byte(4)? + 1;
@@ -271,6 +276,7 @@ impl Sequence {
             is_reduced,
             timing,
             model,
+            has_initial_delay,
             points,
             width_bits,
             height_bits,
@@ -480,9 +486,9 @@ impl Point {
     fn read_all(
         bits: &mut Bits<'_>,
         model: Option<&Model>,
+        has_delay: bool,
         purpose: Purpose,
     ) -> Result<Vec<Self>, Error> {
-        let has_delay = bits.flag()?;
         let count = bits.byte(5)? + 1;
         let mut points = Vec::<Self>::new();
         for _ in 0..count {

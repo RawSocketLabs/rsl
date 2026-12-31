@@ -35,7 +35,8 @@
 //! green and blue, and frames may be larger than the sequence says, as SVT-AV1 makes some that are.
 //! The names in brackets are those that the standard uses, and section
 //! numbers are those of its version 1.0.0 with Errata 1. [`TileList`] reads the lists of tiles used in light fields.
-//! They need external anchor pictures, so ordinary decoding returns [`Error::TileList`].
+//! Use [`Decoder::camera`] with external anchor pictures to decode individual entries. Ordinary
+//! decoding returns [`Error::TileList`] for these lists.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -53,7 +54,7 @@ mod setup;
 mod tile;
 mod unit;
 
-pub use decoder::{Decoder, Shown};
+pub use decoder::{Camera, Decoder, Shown};
 pub use error::Error;
 pub use frame::{
     Cdef, ColorGrain, Filter, FilterChange, Frame, FrameKind, Grain, GrainPoint, Inter, LoopFilter,

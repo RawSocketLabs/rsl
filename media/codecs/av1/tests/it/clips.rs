@@ -69,10 +69,10 @@ fn check(stream: &[u8], count: usize, errors: usize, sum: u32) {
 
 #[test]
 fn headers_that_use_everything_are_read() {
-    check(RANDOM, 520, 0, 0xC367_1896);
+    check(RANDOM, 520, 0, 0x7F76_38C0);
 }
 
 #[test]
 fn headers_that_break_rules_are_refused_and_the_others_read() {
-    check(BROKEN, 416, 98, 0xA384_E09A);
+    check(BROKEN, 416, 98, 0x71B1_E764);
 }

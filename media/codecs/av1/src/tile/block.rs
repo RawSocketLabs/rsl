@@ -358,6 +358,21 @@ impl Blocks {
         &self.all[self.at[place] as usize]
     }
 
+    /// Only this camera tile can be read until the next reset. A new entry can revisit
+    /// the same tile with different partitions, even if the previous entry failed.
+    pub(super) fn reset_tile(&mut self, rows: Range<u32>, columns: Range<u32>) {
+        self.all.clear();
+        self.colors.clear();
+        for row in rows {
+            let offset = row * self.columns;
+            let part = (offset + columns.start) as usize..(offset + columns.end) as usize;
+            self.at[part.clone()].fill(UNWRITTEN);
+            if !self.splits.is_empty() {
+                self.splits[part].fill(TransformSize::T4x4);
+            }
+        }
+    }
+
     /// Marks the top left of each lost 64x64 square, including one in which decoding stopped partway through.
     pub(super) fn lose(&mut self, rows: Range<u32>, columns: Range<u32>) {
         for row in rows.step_by(16) {

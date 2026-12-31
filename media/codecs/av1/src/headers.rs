@@ -278,6 +278,30 @@ impl Headers {
         self.open.is_some()
     }
 
+    /// Camera tiles take their samples from the application. With order hints disabled, even
+    /// an external reference has a known hint. A primary reference still needs a real header.
+    pub(crate) fn camera(&self, unit: &Unit<'_>) -> Result<Arc<Frame>, Error> {
+        if self.is_open() || unit.kind != Kind::FrameHeader {
+            return Err(Error::Value("camera frame header"));
+        }
+        let mut input = self.clone();
+        if input
+            .sequence
+            .as_ref()
+            .is_some_and(|s| s.order_hint_bits == 0)
+        {
+            for slot in &mut input.slots.0 {
+                if let Slot::Lost { order_hint, .. } = slot {
+                    *order_hint = Some(0);
+                }
+            }
+        }
+        match input.read(unit)? {
+            Some(Header::New(frame)) => Ok(frame),
+            _ => Err(Error::Value("camera frame header")),
+        }
+    }
+
     /// Forgets all frames, as what follows is another part of the stream.
     pub(crate) fn restart(&mut self) {
         self.open = None;

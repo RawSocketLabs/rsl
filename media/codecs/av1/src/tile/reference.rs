@@ -49,6 +49,20 @@ enum Probabilities {
 }
 
 impl Kept {
+    /// Section 7.3.1 makes `LAST_FRAME` use the camera dimensions and the supplied samples.
+    /// Its saved tables are never consulted. The camera has already loaded its primary state.
+    pub(super) fn anchor(frame: &Arc<Frame>, picture: &Picture) -> Arc<Self> {
+        Arc::new(Self {
+            frame: Arc::clone(frame),
+            picture: picture.clone(),
+            is_damaged: false,
+            has_gaps: false,
+            probabilities: None,
+            segments: None,
+            motion: Field::default(),
+        })
+    }
+
     /// Counts tables shared by several slots or passed on unchanged only once.
     pub(crate) fn bytes_before(&self, earlier: &[Option<Arc<Self>>]) -> u64 {
         let mut bytes = 0;
@@ -117,6 +131,7 @@ impl References {
         frame: &Frame,
         slots: &[Option<Arc<Kept>>; 8],
         left: &mut u64,
+        is_camera: bool,
     ) -> Result<Self, Error> {
         let mut frames: [Option<Arc<Kept>>; 7] = Default::default();
         let mut start = Probabilities::Initial(frame.quantizer.base);
@@ -124,7 +139,11 @@ impl References {
         let mut is_damaged = false;
         if let Some(inter) = &frame.inter {
             let sequence = &frame.sequence;
-            for (to, reference) in core::iter::zip(&mut frames, inter.references) {
+            let pairs = core::iter::zip(&mut frames, inter.references);
+            for (index, (to, reference)) in (0..).zip(pairs) {
+                if is_camera && frame.primary != Some(index) {
+                    continue;
+                }
                 let from = slots[usize::from(reference.slot)]
                     .as_ref()
                     .ok_or(Error::NoReference)?;
@@ -145,6 +164,9 @@ impl References {
                     .ok_or(Error::NoReference)?;
                 start = from.probabilities.clone().ok_or(Error::NoReference)?;
                 is_damaged = from.is_damaged;
+                if is_camera && is_damaged {
+                    return Err(Error::NoReference);
+                }
                 let size = &from.frame.size;
                 if size.rows() == frame.size.rows() && size.columns() == frame.size.columns() {
                     previous.clone_from(&from.segments);
@@ -297,7 +319,7 @@ mod tests {
 
     /// Leave out all samples to exercise the saved tables independently of the entropy decoder.
     fn blank(frame: &Frame, slots: &[Option<Arc<Kept>>; 8]) -> State<u16> {
-        let mut state = State::start(frame, slots, 1 << 24).unwrap();
+        let mut state = State::start(frame, slots, 1 << 24, false).unwrap();
         for tile in 0..frame.tiles.count() {
             state.blank_tile(frame, tile);
         }
@@ -324,7 +346,7 @@ mod tests {
         let lost = Arc::new(missing.keep(Arc::clone(&first), true));
         let slots = core::array::from_fn(|_| Some(Arc::clone(&lost)));
         assert!(matches!(
-            References::new(&second, &slots, &mut (1 << 24)),
+            References::new(&second, &slots, &mut (1 << 24), false),
             Err(Error::NoReference)
         ));
 

@@ -90,6 +90,9 @@ pub struct Frame {
     /// Which of the 8 slots it goes to once it is decoded (`refresh_frame_flags`): the lowest bit stands for slot 0.
     pub refreshes: u8,
 
+    /// Whether the frame overrides its sequence size, even if the sizes agree.
+    pub(crate) has_size: bool,
+
     /// How large it is.
     pub size: Size,
 
@@ -311,10 +314,8 @@ impl Frame {
             .ids
             .map(|ids| bits.short(ids.bits.into()))
             .transpose()?;
-        let has_size = match showing.kind {
-            FrameKind::Switch => true,
-            _ => !sequence.is_reduced && bits.flag()?,
-        };
+        let has_size =
+            showing.kind == FrameKind::Switch || (!sequence.is_reduced && bits.flag()?);
         let order_hint = bits.byte(sequence.order_hint_bits.into())?;
         let mut primary = None;
         if !is_intra && !is_error_resilient {
@@ -376,6 +377,7 @@ impl Frame {
             order_hint,
             primary,
             refreshes: *refreshes,
+            has_size,
             size,
             has_block_copy,
             inter,

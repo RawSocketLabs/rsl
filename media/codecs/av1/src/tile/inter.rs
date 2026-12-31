@@ -120,6 +120,9 @@ impl<S: Pixel> Tile<'_, S> {
         near: &Near,
     ) -> Result<Compensation, Error> {
         let references = self.read_references(inter, block, near);
+        if self.is_camera && references != [1, NONE] {
+            return Err(Error::Value("camera tile reference"));
+        }
         let mut motion = self.vectors(block, inter, references)?;
         let size = block.size as usize;
         let mut result = Compensation {

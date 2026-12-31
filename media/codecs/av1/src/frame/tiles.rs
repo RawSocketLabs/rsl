@@ -153,7 +153,7 @@ impl Tiles {
     }
 
     /// How many columns and rows of tiles there are, at most 64 each.
-    fn grid(&self) -> (u32, u32) {
+    pub(crate) fn grid(&self) -> (u32, u32) {
         let count = |starts: &[u32]| u32::try_from(starts.len() - 1).unwrap_or(MOST);
         (count(&self.columns), count(&self.rows))
     }

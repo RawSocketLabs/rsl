@@ -228,6 +228,7 @@ class Sequence:
         if self.reduced and not self.still_picture:
             raise Bad("reduced_still_picture_header")
         self.timing = self.model = None
+        self.has_delay = False
         self.points = []
         if self.reduced:
             self.points.append(dict(idc=0, level=f(5, "seq_level_idx[0]"), tier=0, model=0, delay=None))
@@ -298,7 +299,7 @@ class Sequence:
 
     def operating_points(self, r):
         f = r.f
-        has_delay = f(1, "initial_display_delay_present_flag")
+        self.has_delay = f(1, "initial_display_delay_present_flag")
         for i in range(f(5, "operating_points_cnt_minus_1", [0, 0, 0, 1, 2, 5]) + 1):
             point = dict(tier=0, model=0, delay=None)
             point["idc"] = f(12, f"operating_point_idc[{i}]", None if i else [0, 0, 0, 0x103, 0x301, 0xF07])
@@ -311,7 +312,7 @@ class Sequence:
                     f(self.model["delay"], f"decoder_buffer_delay[{i}]")
                     f(self.model["delay"], f"encoder_buffer_delay[{i}]")
                     f(1, f"low_delay_mode_flag[{i}]")
-            if has_delay and f(1, f"initial_display_delay_present_for_this_op[{i}]"):
+            if self.has_delay and f(1, f"initial_display_delay_present_for_this_op[{i}]"):
                 point["delay"] = f(4, f"initial_display_delay_minus_1[{i}]") + 1
             if point["idc"] in [other["idc"] for other in self.points]:
                 raise Bad("operating_point_idc")
@@ -395,6 +396,7 @@ class Sequence:
                 is_reduced=bool(self.reduced),
                 timing=option(timing),
                 model=option(model),
+                has_initial_delay=bool(self.has_delay),
                 points=points,
                 width_bits=self.width_bits,
                 height_bits=self.height_bits,
@@ -1100,6 +1102,7 @@ class Frame:
             order_hint=self.OrderHint,
             primary=None if self.primary == NONE else Some(self.primary),
             refreshes=self.refresh,
+            has_size=bool(self.size_override),
             size=size,
             has_block_copy=bool(self.intrabc),
             inter=None if self.intra else Some(self.inter_text()),
