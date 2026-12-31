@@ -565,16 +565,8 @@ impl Reader<'_, '_> {
         let cost = self.range.used_eighths() - used;
         self.left -= cost;
 
-        let mut lean = share.lean(width);
-        if whole.blocks > 1 && share.0 % Share::ALL != 0 {
-            // A quiet block gets more than it seems to need, as it is easily heard next to a loud one.
-            if share.0 > Share::ALL / 2 {
-                lean -= lean.shr(4 - half.doubled);
-            } else {
-                lean = (lean + (count(one) * BIT).shr(5 - half.doubled)).min(0);
-            }
-        }
-        let [bits, other_bits] = Share::split(whole.bits - cost, lean);
+        let [bits, other_bits] =
+            share.halves(whole.bits - cost, width, half.doubled, whole.blocks > 1);
         let [gain, other_gain] = share.gains();
         let (fill, other_fill) = share.fills(&half);
         let (source, other_source) = whole.source.map(|source| source.split_at(width)).unzip();
@@ -782,6 +774,21 @@ impl Share {
                 product((width - 1) * 128, logarithm(second) - logarithm(first))
             }
         }
+    }
+
+    /// In a transient, a quiet block gets more than its energy alone
+    /// would suggest. Use the same integer adjustment in both directions.
+    fn halves(self, bits: i32, width: usize, doubled: i32, across_time: bool) -> [i32; 2] {
+        let mut lean = self.lean(width);
+        if across_time && self != Self::FIRST && self != Self::SECOND {
+            if self.0 > Self::ALL / 2 {
+                lean -= lean.shr(4 - doubled);
+            } else {
+                let width = i32::try_from(width).unwrap_or(0);
+                lean = (lean + (width * BIT).shr(5 - doubled)).min(0);
+            }
+        }
+        Self::split(bits, lean)
     }
 
     /// Shares out the bits.

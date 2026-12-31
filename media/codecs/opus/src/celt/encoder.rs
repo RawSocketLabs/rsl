@@ -252,18 +252,29 @@ impl Encoder {
             channels: self.channels,
             bands: 0..BANDS,
         };
-        let mut coefficients = [[0.0; MOST_SAMPLES]; MOST_CHANNELS];
-        let mut silent = true;
-        for ch in 0..usize::from(self.channels) {
-            silent &= history[ch].analyse(input[ch], &mut coefficients[ch]);
+        let mut filtered = [[0.0; MOST_SAMPLES + OVERLAP]; MOST_CHANNELS];
+        let channels = usize::from(self.channels);
+        for ch in 0..channels {
+            history[ch].filter(input[ch], &mut filtered[ch]);
         }
+        let filtered = &filtered[..channels];
+        let silent = filtered.iter().flatten().all(|&x| x == 0.0);
 
         // Configuration 31, one frame, code 0.
         output[before] = if self.channels == 1 { 0xF8 } else { 0xFC };
         let mut range = RangeEncoder::new(&mut output[before + 1..]);
         range.bit(silent, 15);
         if !silent {
-            write(&mut range, &shape, &mut coefficients);
+            let short = filtered.iter().any(|lane| transient(lane));
+            let mut coefficients = [[0.0; MOST_SAMPLES]; MOST_CHANNELS];
+            for (sound, values) in filtered.iter().zip(&mut coefficients) {
+                if short {
+                    short_blocks(sound, values);
+                } else {
+                    mdct::forward(sound, values);
+                }
+            }
+            write(&mut range, &shape, &mut coefficients, short);
         }
         let Some(state) = range.finish() else {
             output.truncate(before);
@@ -278,8 +289,7 @@ impl Encoder {
 impl History {
     /// Filter the zero padding too, so the last sample contributes even
     /// when it is right at the packet boundary.
-    fn analyse(&mut self, samples: &[f32], coefficients: &mut [f32]) -> bool {
-        let mut input = [0.0; MOST_SAMPLES + OVERLAP];
+    fn filter(&mut self, samples: &[f32], input: &mut [f32]) {
         input[..OVERLAP].copy_from_slice(&self.tail);
         for (i, value) in input[OVERLAP..].iter_mut().enumerate() {
             let next = samples.get(i).copied().unwrap_or(0.0) * 32768.0;
@@ -287,34 +297,64 @@ impl History {
             self.previous = next;
         }
         self.tail.copy_from_slice(&input[MOST_SAMPLES..]);
-        if input.iter().all(|&v| v == 0.0) {
-            return true;
-        }
-        mdct::forward(&input, coefficients);
-        false
     }
 }
 
-/// A long transform with independent levels, no postfilter and no
-/// spreading. Give the loudest bands extra precision.
-fn write(range: &mut RangeEncoder, shape: &Shape, coefficients: &mut Coefficients) {
+/// Use short transforms when a quarter of the frame's energy falls
+/// within 0.625 ms. This limits ringing before a sudden attack.
+fn transient(input: &[f32]) -> bool {
+    let mut total = 0.0;
+    let mut peak = 0.0_f32;
+    for part in input.as_chunks::<{ OVERLAP / 4 }>().0 {
+        let energy = part.iter().map(|x| x * x).sum::<f32>();
+        total += energy;
+        peak = peak.max(energy);
+    }
+    4.0 * peak > total
+}
+
+/// The eight transforms are consecutive in time. Within each band,
+/// put their coefficients together in the order required for coding.
+fn short_blocks(input: &[f32], values: &mut [f32]) {
+    let mut block = [0.0; OVERLAP];
+    for i in 0..8 {
+        mdct::forward(&input[i * OVERLAP..][..2 * OVERLAP], &mut block);
+        for pair in super::EDGES.windows(2) {
+            let start = usize::from(pair[0]);
+            let width = usize::from(pair[1]) - start;
+            values[8 * start + i * width..][..width].copy_from_slice(&block[start..][..width]);
+        }
+    }
+}
+
+/// Independent levels, no postfilter and no spreading. Give the loudest
+/// bands extra precision.
+fn write(range: &mut RangeEncoder, shape: &Shape, coefficients: &mut Coefficients, short: bool) {
     range.bit(false, 1);
-    range.bit(false, 3);
+    range.bit(short, 3);
     range.bit(true, 3);
     let target = Levels::measure(shape, coefficients);
     let mut levels = Levels::USUAL;
     levels.write(range, shape, &target, true);
 
-    // No change in time resolution in any band, then no spreading.
-    range.bit(false, 4);
+    // Select zero joins or splits in every band (section 4.3.4.5).
+    // For short blocks this is the first choice with all bands changed.
+    range.bit(short, if short { 2 } else { 4 });
     for _ in 1..BANDS {
-        range.bit(false, 5);
+        range.bit(false, if short { 4 } else { 5 });
+    }
+    if short {
+        range.bit(false, 1);
     }
     range.symbol(0, &[25, 23, 2, 0], 5);
-    let wishes = Wishes::write(range, shape, &target);
-    let bits = range.len() * BIT - range.used_eighths() - 1;
+    let wishes = Wishes::write(range, shape, &target, short);
+    let bits = range.len() * BIT - range.used_eighths() - 1 - i32::from(short) * BIT;
     let allocation = Allocation::new(range, shape, &wishes, bits);
     levels.write_fine(range, shape, &allocation.precision, &target);
-    bands::write(range, shape, &allocation, coefficients);
+    bands::write(range, shape, &allocation, coefficients, short);
+    if short {
+        // Preserve the silence between impulses.
+        range.raw(0, 1);
+    }
     levels.write_last(range, shape, &allocation.precision, &target);
 }

@@ -64,7 +64,8 @@ and makes thumbnails of video and images.
   packet at a constant bit rate. It keeps the last 120 samples for the next transform, including at
   the end. Save `Encoder::head().write()` and the padding from `Encoder::finish`. The range encoder
   writes symbols from one end and raw bits from the other. The forward MDCT shares the FFT with the
-  inverse. Both directions use the same level predictors, band allocation and pulse costs.
+  inverse. A sharp attack uses eight 2.5 ms transforms to limit sound before the attack. Both
+  directions use the same level predictors, band allocation, pulse costs and integer gain splits.
 - `picture/` (`media-picture`) — a decoded `Frame`: planes of `u8` or `u16`, and a `Format` that says what they are.
   The filters of a video decoder were measured up to three times as fast on `u8`, so there are two types, and `Picture` is either.
   A frame knows which part of it is shown. Colors are the numbers of H.273, as files store them, and only

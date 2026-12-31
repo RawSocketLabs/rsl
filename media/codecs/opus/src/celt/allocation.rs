@@ -94,7 +94,12 @@ impl Wishes {
 
     /// Request extra bits where the signal is concentrated. The receiver
     /// spends exactly the same steps as it reads their flags.
-    pub(super) fn write(range: &mut RangeEncoder, shape: &Shape, target: &Levels) -> Self {
+    pub(super) fn write(
+        range: &mut RangeEncoder,
+        shape: &Shape,
+        target: &Levels,
+        short: bool,
+    ) -> Self {
         let available = range.len() * BIT - range.used_eighths();
         let requested = Self::priorities(shape, target, available);
         let mut wishes = Self::baseline(shape);
@@ -107,7 +112,11 @@ impl Wishes {
             more
         });
         if range.used_eighths() + 6 * BIT <= left {
-            range.symbol(5, &Self::TRIMS, 7);
+            // A short transform has few coefficients per block in each
+            // low band. Spend more there to keep attacks localized.
+            let trim = if short { 0_u8 } else { 5 };
+            wishes.trim = trim.into();
+            range.symbol(trim.into(), &Self::TRIMS, 7);
         }
         wishes
     }

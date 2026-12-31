@@ -199,3 +199,51 @@ fn stereo_tones_keep_their_level_phase_and_channel() {
         assert!(error < energy * 0.001, "relative error {}", error / energy);
     }
 }
+
+#[test]
+fn attacks_stay_local_when_the_other_channel_is_steady() {
+    let mut encoder = Encoder::stereo();
+    let head = encoder.head();
+    let size = encoder.packet_bytes();
+    let tone = tone(460.0, 9600);
+    let mut clicks = vec![0.0; tone.len()];
+    let positions = [777, 1920, 3663, 5771, 7536, 9460];
+    for index in positions {
+        clicks[index] = 0.85;
+    }
+    let mut packets = Vec::new();
+    let mut decoder = Decoder::new(&head);
+    let mut block = Block::new();
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for (hit, sound) in clicks
+        .as_chunks::<960>()
+        .0
+        .iter()
+        .zip(tone.as_chunks::<960>().0)
+    {
+        encoder
+            .encode([&hit[..], &sound[..]], &mut packets)
+            .unwrap();
+        decoder
+            .decode(&packets[packets.len() - size..], &mut block)
+            .unwrap();
+        assert_eq!(decoder.final_range(), encoder.final_range());
+        assert_eq!(block.damaged(), 0);
+        left.extend_from_slice(block.channel(0));
+        right.extend_from_slice(block.channel(1));
+    }
+    for index in positions {
+        let at = index + usize::from(head.skip);
+        let early = &left[at - 600..at - 240];
+        let energy: f32 = early.iter().map(|x| x * x).sum();
+        assert!(energy < 0.03, "energy {energy} before {at}");
+        assert!(left[at] > 0.4, "peak {} at {at}", left[at]);
+    }
+    let error: f32 = tone
+        .iter()
+        .zip(&right[head.skip.into()..])
+        .map(|(x, y)| (x - y).powi(2))
+        .sum();
+    assert!(error < 1.0, "steady channel error {error}");
+}
