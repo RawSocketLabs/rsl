@@ -68,7 +68,8 @@ impl<S: Sample> Frame<S> {
     ///
     /// # Errors
     ///
-    /// If there can be no such frame, or it would be too large.
+    /// If there can be no such frame, it would be too large, or the plane
+    /// descriptors or their samples cannot be allocated.
     pub fn new(format: Format, hidden: Edges, most: u64) -> Result<Self, Error> {
         if format.width == 0 || format.height == 0 {
             return Err(Error::Empty);
@@ -93,16 +94,22 @@ impl<S: Sample> Frame<S> {
             left = rest.ok_or(Error::TooLarge(most))?;
             *size = Some((across, down));
         }
-        // Nothing is filled before there is memory for all of it.
-        let planes = sizes
-            .into_iter()
-            .flatten()
-            .map(|(across, down)| Stored::reserve(across, down))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
-            format,
-            planes: planes.into_iter().map(Stored::filled).collect(),
-        })
+
+        // Reserve both the descriptors and the samples before filling any plane.
+        let mut planes = Vec::new();
+        planes
+            .try_reserve_exact(format.layout.planes())
+            .map_err(|_| Error::Memory)?;
+        let mut lengths = [0; 3];
+        for ((across, down), length) in sizes.into_iter().flatten().zip(&mut lengths) {
+            let (plane, count) = Stored::reserve(across, down)?;
+            planes.push(plane);
+            *length = count;
+        }
+        for (plane, count) in planes.iter_mut().zip(lengths) {
+            plane.samples.resize(count, S::default());
+        }
+        Ok(Self { format, planes })
     }
 
     /// The samples of a plane that are shown. The first plane is 0, and one that is not there is empty.
@@ -275,11 +282,5 @@ impl<S: Sample> Stored<S> {
             height: size(down.shown)?,
         };
         Ok((stored, count))
-    }
-
-    /// With all of its samples, each 0.
-    fn filled((mut stored, count): (Self, usize)) -> Self {
-        stored.samples.resize(count, S::default());
-        stored
     }
 }
