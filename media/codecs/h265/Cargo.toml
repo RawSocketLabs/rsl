@@ -8,6 +8,9 @@ repository.workspace = true
 rust-version = "1.100"
 publish = false
 
+[dependencies]
+media-picture = { workspace = true }
+
 [dev-dependencies]
 proptest = { workspace = true }
 

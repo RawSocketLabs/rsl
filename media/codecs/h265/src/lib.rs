@@ -38,6 +38,25 @@
 //! read the layer sets, picture buffering limits and any clock. Parameter
 //! sets are bounded to 32 MiB each before removing escape bytes.
 //!
+//! Use [`SequenceSet`] for the picture format and reference sets. Its
+//! [`format`](SequenceSet::format) applies the conformance window. The
+//! optional display margins in [`Usability::display`] are additional.
+//!
+//! ```no_run
+//! use media_h265::{Error, Kind, SequenceSet, Units};
+//!
+//! fn first_size(stream: &[u8]) -> Result<Option<(u32, u32)>, Error> {
+//!     for unit in Units::after_start_codes(stream)? {
+//!         let unit = unit?;
+//!         if unit.kind == Kind::SequenceSet && unit.layer == 0 {
+//!             let sequence = SequenceSet::new(&unit)?;
+//!             return Ok(sequence.format().map(|f| (f.width, f.height)));
+//!         }
+//!     }
+//!     Ok(None)
+//! }
+//! ```
+//!
 //! Section numbers refer to ITU-T H.265, edition 11.
 
 #![no_std]
@@ -46,18 +65,28 @@
 extern crate alloc;
 
 mod bits;
+mod blocks;
 mod error;
 mod profile;
+mod references;
+mod scaling;
+mod sequence_set;
 mod setup;
 mod timing;
 mod unit;
 mod units;
+mod usability;
 mod video_set;
 
+pub use blocks::{Blocks, Pcm};
 pub use error::Error;
 pub use profile::ProfileTierLevel;
+pub use references::{LongTerm, ShortTerm};
+pub use scaling::ScalingLists;
+pub use sequence_set::{RangeExtension, SequenceSet};
 pub use setup::{Array, Setup};
 pub use timing::{Ordering, Timing};
 pub use unit::{Kind, Unit};
 pub use units::{SizeLen, Units};
+pub use usability::{Restrictions, Usability};
 pub use video_set::VideoSet;

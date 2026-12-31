@@ -67,6 +67,11 @@ impl<'a> Bits<'a> {
         Ok(u32::try_from(word >> (64 - count)).unwrap_or(u32::MAX))
     }
 
+    pub(crate) fn word(&mut self, count: u32) -> Result<u16, Error> {
+        debug_assert!(count <= 16);
+        u16::try_from(self.take(count)?).map_err(|_| Error::Value("word"))
+    }
+
     pub(crate) fn byte(&mut self, count: u32) -> Result<u8, Error> {
         debug_assert!(count <= 8);
         Ok(self.take(count)?.to_le_bytes()[0])
@@ -93,6 +98,18 @@ impl<'a> Bits<'a> {
         }
         self.skip(zeros)?;
         Ok(self.take(zeros + 1)? - 1)
+    }
+
+    /// Signed Exp-Golomb alternates positive and negative values after zero.
+    pub(crate) fn se(&mut self) -> Result<i32, Error> {
+        let code = self.ue()?;
+        let magnitude = i32::try_from(code.div_ceil(2)).map_err(|_| Error::Value("se(v)"))?;
+        Ok(if code % 2 == 0 { -magnitude } else { magnitude })
+    }
+
+    /// An unsigned Exp-Golomb field bounded to a small range.
+    pub(crate) fn small(&mut self, max: u8, name: &'static str) -> Result<u8, Error> {
+        Ok(self.limited(u32::from(max), name)?.to_le_bytes()[0])
     }
 
     /// Check a count before using it for a loop, index or allocation.

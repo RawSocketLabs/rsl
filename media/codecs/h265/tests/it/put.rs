@@ -26,6 +26,11 @@ impl Put {
         self.u(width, 0).u(width + 1, value + 1)
     }
 
+    pub(crate) fn se(self, value: i32) -> Self {
+        let code = value.unsigned_abs() * 2 - u32::from(value > 0);
+        self.ue(code)
+    }
+
     /// The general profile, including all six constraint bytes.
     pub(crate) fn profile(self) -> Self {
         self.u(8, 1)

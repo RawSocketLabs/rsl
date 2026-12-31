@@ -92,8 +92,9 @@ and images.
 - `codecs/h265/` (`media-h265`) — reads H.265 (HEVC) units from Annex B byte streams or packets with explicit
   lengths. `Unit` borrows the original bytes and checks the header. `Unit::payload` removes escape bytes on
   request. `Setup` checks the arrays in MP4's `hvcC` and Matroska's `CodecPrivate`, keeping their order and
-  completeness flags. `VideoSet` reads the layer sets, clock and buffering limits. The ordering and clock
-  syntax is shared with sequence parameter sets in `timing.rs`.
+  completeness flags. `VideoSet` reads the layer sets, clock and buffering limits. `SequenceSet` reads the coded
+  dimensions, block sizes, scaling lists, reference pictures, VUI and range extension. `SequenceSet::format`
+  applies the conformance window in luma units. The optional display window is relative to that result.
 - `codecs/av1/` (`media-av1`) — takes AV1 apart into units (`unit.rs`), and reads the headers of sequences (`sequence.rs`)
   and frames (`frame/`). `Units::new` reads low-overhead streams and `Units::annex_b` reads length-delimited ones.
   `Setup` reads the AV1 configuration in MP4 or Matroska. `Units::colors` reads through the first header's
