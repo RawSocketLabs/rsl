@@ -236,9 +236,9 @@ def check_packets(path, mode, times, interval, size, tick, trimmed, codec, qp):
         return video.codec_context.extradata
 
 
-def check_pictures(path, expected, interval, color):
+def check_pictures(path, expected, interval, color, av1):
     _, _, got, _, actual = decoded(path, interval)
-    if color[:4] != actual[:4] or (color[4] and color[4] != actual[4]):
+    if color[:4] != actual[:4] or ((av1 or color[4]) and color[4] != actual[4]):
         raise ValueError(f"{path.name}: expected colors {color}, got {actual}")
     for i, (picture, reference) in enumerate(zip(got, expected, strict=True)):
         h264encode.compare(f"{path.name} picture {i}", picture, reference)
@@ -330,7 +330,7 @@ def check(build, folder, source, codec, aom):
                 setup = folder / "parameters.avcc"
                 setup.write_bytes(config)
                 expected = direct_h264(build, setup, frames, w, h, qp, interval, positions, tick, trimmed)
-            check_pictures(dst, expected, interval, color)
+            check_pictures(dst, expected, interval, color, av1)
             if aom:
                 check_aom(dst, expected, tick)
             files += 1

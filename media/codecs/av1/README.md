@@ -78,8 +78,9 @@ The [video check](../../scripts/videocheck.py) decodes the input independently
 and compares a direct encode with every picture decoded from MP4, fragmented
 MP4, Matroska and WebM. It also checks the quantizer, colors, keyframe flags
 and timestamps. `--generate` adds motion, odd sizes and deeper inputs.
-`--aom` adds a second decoder to dav1d. These options need the system FFmpeg
-with high bit depth libvpx and libaom respectively.
+Generation uses PyAV with x264, x265, libvpx and SVT-AV1 plus the system
+FFmpeg with high bit depth libvpx. `--aom` uses the system FFmpeg with
+libaom to check every output alongside dav1d.
 
 The [audio check](../../scripts/soundcheck.py) compares the MP4 edits, packet
 bytes and decoded samples against the input. It counts playback differences
