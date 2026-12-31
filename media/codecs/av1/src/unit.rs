@@ -88,8 +88,8 @@ pub struct AnnexB<'a> {
     /// OBUs left in the current frame unit.
     frame: &'a [u8],
 
-    /// Whether this frame unit has a header, and whether it included the tiles.
-    header: Option<Kind>,
+    /// The kind and layer of the header in this frame unit, if any.
+    header: Option<(Kind, Option<Layer>)>,
 }
 
 impl Unit<'static> {
@@ -228,6 +228,16 @@ impl<'a> AnnexB<'a> {
         Ok(part)
     }
 
+    /// Both lengths, when given, must end at the same byte.
+    fn obu(frame: &mut &'a [u8]) -> Result<Unit<'a>, Error> {
+        let bytes = Self::take(frame, "obu_length")?;
+        let (unit, rest) = Units::split(bytes)?;
+        if !rest.is_empty() {
+            return Err(Error::Value("obu_length"));
+        }
+        Ok(unit)
+    }
+
     fn read(&mut self) -> Result<Option<Unit<'a>>, Error> {
         let starts_frame = self.frame.is_empty();
         let mut first = false;
@@ -245,11 +255,7 @@ impl<'a> AnnexB<'a> {
                 return Err(Error::Short);
             }
         }
-        let bytes = Self::take(&mut self.frame, "obu_length")?;
-        let (unit, rest) = Units::split(bytes)?;
-        if !rest.is_empty() {
-            return Err(Error::Value("obu_length"));
-        }
+        let unit = Self::obu(&mut self.frame)?;
 
         // B.3 puts the delimiter first and keeps each frame with all of its tiles.
         if first && unit.kind != Kind::Delimiter {
@@ -259,18 +265,18 @@ impl<'a> AnnexB<'a> {
             Kind::Delimiter if !first => {
                 // Argon has additional delimiters immediately before a new sequence in a later frame unit.
                 let mut rest = self.frame;
-                if !starts_frame
-                    || Units::split(Self::take(&mut rest, "obu_length")?)?.0.kind != Kind::Sequence
-                {
+                if !starts_frame || Self::obu(&mut rest)?.kind != Kind::Sequence {
                     return Err(Error::Value("temporal_delimiter"));
                 }
             }
             Kind::Frame | Kind::FrameHeader => {
-                if self.header.replace(unit.kind).is_some() {
+                if self.header.replace((unit.kind, unit.layer)).is_some() {
                     return Err(Error::Value("frame_unit"));
                 }
             }
-            Kind::Tiles | Kind::RepeatedHeader if self.header != Some(Kind::FrameHeader) => {
+            Kind::Tiles | Kind::RepeatedHeader
+                if self.header != Some((Kind::FrameHeader, unit.layer)) =>
+            {
                 return Err(Error::NoFrame);
             }
             _ => {}

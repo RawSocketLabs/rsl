@@ -193,4 +193,21 @@ fn an_argon_frame_unit_can_start_with_another_delimiter_and_sequence() {
     let stream = [12, 4, 1, 0x10, 1, 0x30, 6, 1, 0x10, 1, 0x08, 1, 0x30];
     let units: Vec<_> = Units::annex_b(&stream).collect();
     assert_eq!(units, all(&[0x12, 0, 0x32, 0, 0x12, 0, 0x0A, 0, 0x32, 0]));
+
+    // A sequence with an inconsistent size cannot justify a second delimiter.
+    let broken = [10, 2, 1, 0x10, 6, 1, 0x10, 3, 0x0A, 0, 0];
+    let mut units = Units::annex_b(&broken);
+    assert_eq!(units.next(), Some(Ok(Unit::DELIMITER)));
+    assert_eq!(units.next(), Some(Err(Error::Value("obu_length"))));
+    assert_eq!(units.next(), None);
+}
+
+#[test]
+fn an_excluded_layer_cannot_supply_an_earlier_frame_with_tiles() {
+    // A decoder that skips spatial layer 2 must not accept the tiles of layer 0 in that frame unit.
+    let bytes = [13, 5, 1, 0x10, 2, 0x1C, 0, 6, 2, 0x1C, 16, 2, 0x24, 0];
+    let mut units = Units::annex_b(&bytes);
+    assert!(units.by_ref().take(3).all(|unit| unit.is_ok()));
+    assert_eq!(units.next(), Some(Err(Error::NoFrame)));
+    assert_eq!(units.next(), None);
 }
