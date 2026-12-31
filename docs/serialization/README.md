@@ -230,7 +230,13 @@ can tell which buffer or stream contract applies from the function name.
 | `bnb::encode_slice(&cmd, &mut buf[..])` | Fixed-size `&mut [u8]` |
 | `bnb::encode_writer(&cmd, &mut stream)` | Output stream |
 
-Specify allocation, append behavior and partial writes separately. For example,
+`encode_into` appends one complete value to the vector. On `Err`, the original
+bytes and length are unchanged, even if encoding failed partway through. A vector
+holding a two-byte header therefore holds seven bytes after a successful five-byte
+command and just the original header on failure. Capacity may grow in either case.
+Call `buffer.clear()` first to reuse the allocation for a replacement value.
+
+Specify allocation and partial writes separately for slices and streams. For example,
 [XML slice encoding](../../codecs/xml/src/encode.rs) stages a document in a
 temporary vector to leave the destination unchanged on error.
 
