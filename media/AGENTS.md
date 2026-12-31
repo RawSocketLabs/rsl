@@ -361,6 +361,7 @@ cargo build --release -p media-h264 --example encode --example decode
 uv run media/scripts/h264encode.py target/release/examples --openh264 --quality
 cargo build --release -p media-cli
 uv run media/scripts/videocheck.py target/release --generate  # compare rmedia video with a direct encode of independently decoded samples
+uv run media/scripts/soundcheck.py target/release/rmedia  # check copied audio packets, edits and decoded samples with H.264 video
 media/scripts/h264check.py video.h264          # media-h264 must read the numbers that ffmpeg does
 media/scripts/h264pictures.py --random 10000   # and decode streams that the script makes up to the samples that ffmpeg does
 media/scripts/av1check.py target/release/examples/headers "$TMPDIR/av1" --random 3000    # media-av1 must read what ffmpeg does
