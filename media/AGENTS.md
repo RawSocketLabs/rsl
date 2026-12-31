@@ -357,6 +357,8 @@ reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvproped
 media/scripts/corpus.sh "$TMPDIR/clips"        # build the clips and their dumps
 media/scripts/flaccheck.py "$TMPDIR/flac"      # what media-flac decodes must be what ffmpeg does, and the other way round
 media/scripts/opuscheck.py "$TMPDIR/opus"      # what media-opus decodes must be what libopus does
+cargo build --release -p media-opus --examples
+uv run media/scripts/opusencode.py target/release/examples --all-rates --quality
 media/scripts/pngcheck.py "$TMPDIR/png"        # ffmpeg must see the pixels that media-png was given
 media/scripts/pngdecodecheck.py "$TMPDIR/pngd"    # what media-png decodes must be what libpng and ffmpeg do
 media/scripts/jpegcheck.py "$TMPDIR/jpeg"      # files of media-jpeg must be as good as those of libjpeg, and as small
