@@ -2423,6 +2423,14 @@ name = "media-types"
 version = "0.1.0"
 
 [[package]]
+name = "media-vp9"
+version = "0.1.0"
+dependencies = [
+ "media-picture",
+ "proptest",
+]
+
+[[package]]
 name = "media-wav"
 version = "0.1.0"
 dependencies = [

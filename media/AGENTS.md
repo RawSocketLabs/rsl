@@ -109,6 +109,9 @@ and images.
   (`current_frame_id`) are read but not checked. `TileList` reads borrowed entries with source and destination
   coordinates. `Decoder::camera` checks a camera header and decodes individual entries against external anchors.
   Each result contains just that tile. The caller keeps all other output cells intact.
+- `codecs/vp9/` (`media-vp9`) — `Frames` splits a packet using its superframe index. `Headers` reads each frame
+  in coding order, including hidden ones, and remembers the description in each of eight slots. Reading a frame
+  that shows an earlier one leaves the decoding history intact. `Tiles` gives each tile and its position.
 - `codecs/png/` (`media-png`) — an encoder of PNG images from a gray or RGB `Picture`. It converts nothing: another
   layout or depth is an error. How opaque it is comes as a gray picture of its own. Each row gets the filter that leaves
   the smallest numbers (`filter.rs`), and `compression` does the rest. sRGB is written as an `sRGB` chunk, other known
@@ -232,6 +235,9 @@ made of them. What CELT makes up for empty frames only has to come close.
 what is read from random headers with a checksum of what the reader in `av1check.py` says, and `pictures.rs` compares
 pictures with one of what dav1d decodes. The scripts find what differs. `decoder.rs` looks at which pictures come out, and when.
 
+`codecs/vp9/tests/it` builds indexed packets, headers and tiles field by field. It checks that a failed frame
+can be retried, and that a hidden frame can change size before a previous picture is shown again.
+
 `codecs/png/tests/it` decodes images with the `png` crate and compares one of them byte by byte. For the decoder, `put.rs`
 writes images of all kinds and knows what each pixel has to be. Their rows are not compressed, so where a file is cut
 tells which of them are left.
@@ -256,7 +262,7 @@ block in a gray of its own, so that a test knows which picture it sees and which
 have one column of their own, so that it also knows which of them were decoded. It has the same blocks as JPEG images, too.
 `images.rs` makes JPEG and PNG files with Exif, color profiles and transparency of its own, whose corners tell which side is up.
 
-Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-jpeg -p media-h264 -p media-av1 -p media -p media-cli`. To add a clip, or to check the dumps, the
+Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-jpeg -p media-h264 -p media-av1 -p media-vp9 -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh
@@ -272,6 +278,8 @@ media/scripts/h264pictures.py --random 10000   # and decode streams that the scr
 media/scripts/av1check.py target/release/examples/headers "$TMPDIR/av1" --random 3000    # media-av1 must read what ffmpeg does
 media/scripts/av1pictures.py target/release/examples/decode "$TMPDIR/av1p" --random 3000    # and decode what dav1d does
 media/scripts/av1argon.py target/release/examples/decode "$TMPDIR/argon.zip"   # optional AOMedia verification streams
+cargo build --release -p media-vp9 --example headers
+uv run --offline media/scripts/vp9check.py target/release/examples/headers --generate media/media/tests/clips/talk.webm
 media/scripts/wavcheck.py "$TMPDIR/wav"        # ffmpeg must read what media-wav wrote, and media-wav find what ffmpeg does
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source

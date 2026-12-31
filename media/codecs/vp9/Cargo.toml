@@ -1,0 +1,18 @@
+[package]
+name = "media-vp9"
+version = "0.1.0"
+description = "Reads VP9 packets, frame headers and tile boundaries"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+media-picture = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true
