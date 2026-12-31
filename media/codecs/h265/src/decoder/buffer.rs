@@ -290,6 +290,12 @@ impl Buffer {
         bytes
     }
 
+    pub(super) fn is_delayed(&self, time: i64) -> bool {
+        self.pictures
+            .iter()
+            .any(|p| p.latency.is_some() && p.shown.time == Some(time))
+    }
+
     pub(super) fn take(&mut self) -> Option<Shown> {
         let shown = self.ready.pop_front()?;
         self.queued -= shown.picture.sample_bytes();

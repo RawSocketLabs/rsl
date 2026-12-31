@@ -178,6 +178,29 @@ fn intra(number: u8, poc: u32) -> Vec<u8> {
 }
 
 #[test]
+fn a_delayed_picture_can_be_released_or_discarded() {
+    for discard in [false, true] {
+        let mut decoder = Decoder::new(simple(16, 16, 8), 4096);
+        let mut next = unit(idr(), FLAT);
+        push(&mut decoder, &next, 10).unwrap();
+        assert!(decoder.is_delayed(10));
+        assert!(!decoder.is_delayed(11));
+        assert!(decoder.next_picture().is_none());
+        if discard {
+            next[2] |= 0x40;
+        }
+        push(&mut decoder, &next, 11).unwrap();
+        assert!(!decoder.is_delayed(10));
+        assert!(decoder.is_delayed(11));
+        let output = decoder.next_picture().and_then(|picture| picture.time);
+        assert_eq!(output, (!discard).then_some(10));
+        decoder.finish().unwrap();
+        assert!(!decoder.is_delayed(11));
+        assert_eq!(decoder.next_picture().unwrap().time, Some(11));
+    }
+}
+
+#[test]
 fn delayed_frames_keep_the_display_information_they_were_decoded_with() {
     let sequence = Put::before_pcm(0, 16, 16, 8)
         .bits("0")

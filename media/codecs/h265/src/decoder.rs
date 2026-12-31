@@ -148,6 +148,18 @@ impl Decoder {
         }
     }
 
+    /// Whether a complete picture with this input time is still waiting
+    /// for output. A later random access picture may discard it.
+    ///
+    /// Use a distinct time on each first slice to track one picture.
+    /// This is false for incomplete and hidden pictures, and once a
+    /// picture has been released to [`Self::next_picture`], even if the
+    /// caller has not taken it yet. At end of input call [`Self::finish`].
+    #[must_use]
+    pub fn is_delayed(&self, time: i64) -> bool {
+        self.buffer.is_delayed(time)
+    }
+
     /// Take a complete picture in display order. Hidden pictures remain
     /// available for prediction. A random access start omits RASL pictures.
     pub fn next_picture(&mut self) -> Option<Shown> {
