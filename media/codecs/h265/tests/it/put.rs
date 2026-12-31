@@ -33,9 +33,13 @@ impl Put {
 
     /// The general profile, including all six constraint bytes.
     pub(crate) fn profile(self) -> Self {
+        self.profile_with_sources(0xb0)
+    }
+
+    pub(crate) fn profile_with_sources(self, flags: u8) -> Self {
         self.u(8, 1)
             .u(32, 0x6000_0000)
-            .u(32, 0xb000_0000)
+            .u(32, u32::from(flags) << 24)
             .u(16, 0)
             .u(8, 93)
     }

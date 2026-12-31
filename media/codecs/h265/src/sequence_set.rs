@@ -79,7 +79,8 @@ pub struct SequenceSet {
     pub pcm: Option<Pcm>,
 
     /// Short-term reference sets after prediction. Negative deltas come
-    /// first, then positive, each group nearest to farthest.
+    /// first, then positive, each group nearest to farthest. Intermediate
+    /// predictions can contain more entries than a slice can select.
     pub short_term: Vec<Vec<ShortTerm>>,
 
     /// Long-term candidates. An empty list still allows long-term
@@ -200,7 +201,7 @@ impl SequenceSet {
         let strong_intra_smoothing = bits.flag()?;
         let usability = bits
             .flag()?
-            .then(|| Usability::read(bits, layout, visible, sublayers))
+            .then(|| Usability::read(bits, layout, visible, sublayers, profile.constraints[0]))
             .transpose()?;
         let flags = if bits.flag()? { bits.byte(8)? } else { 0 };
         let range = (flags & 0x80 != 0)

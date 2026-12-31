@@ -62,10 +62,10 @@ pub struct Restrictions {
     /// Lower bound on spatial segmentation (`min_spatial_segmentation_idc`).
     pub min_spatial_segmentation: u16,
 
-    /// Exponent in the bound on bytes per picture.
+    /// Divisor in the picture byte limit. Zero specifies no limit.
     pub max_bytes_per_pic_denom: u8,
 
-    /// Exponent in the bound on bits per minimum coding unit.
+    /// Divisor in the coding unit bit limit. Zero specifies no limit.
     pub max_bits_per_min_cu_denom: u8,
 
     /// Base-two logarithms of the horizontal and vertical motion limits.
@@ -78,6 +78,7 @@ impl Usability {
         layout: Layout,
         visible: (u32, u32),
         sublayers: u8,
+        source_flags: u8,
     ) -> Result<Self, Error> {
         let aspect_ratio = Self::aspect_ratio(bits)?;
         let overscan = bits.flag()?.then(|| bits.flag()).transpose()?;
@@ -106,6 +107,15 @@ impl Usability {
         let neutral_chroma = bits.flag()?;
         let field_sequence = bits.flag()?;
         let frame_field_info = bits.flag()?;
+
+        // The first constraint byte starts with progressive source,
+        // interlaced source, non-packed and frame-only (E.3.1).
+        if field_sequence && source_flags & 0x10 != 0 {
+            return Err(Error::Value("field_seq_flag"));
+        }
+        if !frame_field_info && (field_sequence || source_flags & 0xc0 == 0xc0) {
+            return Err(Error::Value("frame_field_info_present_flag"));
+        }
         let display = window(bits, layout)?;
         if let Some(edges) = display {
             cropped(visible, edges).ok_or(Error::Value("default_display_window"))?;

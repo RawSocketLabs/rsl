@@ -44,7 +44,7 @@ impl ShortTerm {
                 .rev()
                 .nth(distance)
                 .ok_or(Error::Value("delta_idx_minus1"))?;
-            return Self::predict(bits, source, limit);
+            return Self::predict(bits, source);
         }
 
         let negative = bits.small(limit, "num_negative_pics")?;
@@ -69,7 +69,10 @@ impl ShortTerm {
         Ok(i32::try_from(bits.limited(32767, field)?).map_err(|_| Error::Value(field))? + 1)
     }
 
-    fn predict(bits: &mut Bits<'_>, source: &[Self], limit: u8) -> Result<Vec<Self>, Error> {
+    // Unlike the explicitly signalled counts, an intermediate predicted
+    // candidate need not fit the picture buffer. Only a slice selecting
+    // it has to fit (7.4.7.1). Each prediction adds at most one entry.
+    fn predict(bits: &mut Bits<'_>, source: &[Self]) -> Result<Vec<Self>, Error> {
         let sign = if bits.flag()? { -1 } else { 1 };
         let shift = sign * Self::step(bits, "abs_delta_rps_minus1")?;
         let mut entries = Vec::with_capacity(source.len() + 1);
@@ -83,9 +86,6 @@ impl ShortTerm {
             if keep && delta != 0 {
                 entries.push(Self { delta, used });
             }
-        }
-        if entries.len() > usize::from(limit) {
-            return Err(Error::Value("NumDeltaPocs"));
         }
 
         // Prediction can move entries across zero. Restore the order in

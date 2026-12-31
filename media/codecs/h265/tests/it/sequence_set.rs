@@ -179,6 +179,35 @@ fn crop_units_and_default_siting_follow_the_chroma_layout() {
     }
 }
 
+fn source(flags: u8) -> Put {
+    let picture = Put::default()
+        .bits("0101 000 1")
+        .profile_with_sources(flags)
+        .ue(13)
+        .ue(1)
+        .ue(32)
+        .ue(32)
+        .bits("0");
+    blocks(depths(picture))
+        .bits("0 0 0 0")
+        .ue(0)
+        .bits("0 1 0 1")
+}
+
+#[test]
+fn contradictory_field_indications_are_rejected() {
+    assert_eq!(
+        read(&source(0xb0).bits("0000 011 000")),
+        Err(Error::Value("field_seq_flag"))
+    );
+    for (flags, tail) in [(0x40, "0000 010 000"), (0xc0, "0000 000 000")] {
+        assert_eq!(
+            read(&source(flags).bits(tail)),
+            Err(Error::Value("frame_field_info_present_flag"))
+        );
+    }
+}
+
 #[test]
 fn fields_and_standard_aspect_ratios() {
     for (id, expected) in [
@@ -188,7 +217,7 @@ fn fields_and_standard_aspect_ratios() {
         (16, Some((2, 1))),
         (17, None),
     ] {
-        let v = read(&usability().bits("1").u(8, id).bits("0 0 0 1 1 1 0 0 0 0"))
+        let v = read(&source(0x40).bits("1").u(8, id).bits("0 0 0 1 1 1 0 0 0 0"))
             .unwrap()
             .usability
             .unwrap();
@@ -196,6 +225,32 @@ fn fields_and_standard_aspect_ratios() {
         assert!(v.field_sequence && v.frame_field_info && v.neutral_chroma);
         assert_eq!(v.color.range, Range::Limited);
     }
+}
+
+#[test]
+fn an_intermediate_candidate_can_exceed_the_storage_available_to_a_slice() {
+    let limits = picture().ue(0).ue(0).ue(4).bits("0").ue(1).ue(0).ue(0);
+    let data = blocks(limits)
+        .bits("0 0 0 0")
+        .ue(3)
+        .ue(1)
+        .ue(0)
+        .ue(0)
+        .bits("1")
+        .bits("1 1")
+        .ue(0)
+        .bits("1 1")
+        .bits("1 1")
+        .ue(0)
+        .bits("00 00 1")
+        .bits("0 0 0 0 0");
+    let s = read(&data).unwrap();
+    assert_eq!(s.ordering[0].buffering, 2);
+    assert_eq!(
+        s.short_term.iter().map(Vec::len).collect::<Vec<_>>(),
+        [1, 2, 1]
+    );
+    assert_eq!(s.short_term[2][0].delta, -1);
 }
 
 #[test]
@@ -389,8 +444,8 @@ proptest! {
         if let Ok(s)=read(&data) {
             prop_assert!(s.format().is_some());
             prop_assert!(s.short_term.len()<=64);
-            for set in &s.short_term {
-                prop_assert!(set.len()<=4);
+            for (index, set) in s.short_term.iter().enumerate() {
+                prop_assert!(set.len()<=4+index);
                 for r in set { prop_assert_ne!(r.delta,0); }
             }
         }
