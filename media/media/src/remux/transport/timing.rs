@@ -13,7 +13,10 @@ pub(super) struct Timing {
     origin: Moment,
 
     /// Earliest presentation time on the transport clock.
-    first: u64,
+    pub(super) first: u64,
+
+    /// Total presentation duration in transport ticks, including the final picture.
+    pub(super) duration: u64,
 
     /// One setup must apply to the entire program.
     pub(super) setup: usize,
@@ -28,6 +31,7 @@ impl Timing {
         let mut times = Self {
             origin,
             first: 0,
+            duration: 0,
             setup: first.setup as usize,
         };
         let mut shown = Vec::new();
@@ -65,6 +69,7 @@ impl Timing {
         let begin = shown[0].0;
         let end = shown[shown.len() - 1].1;
         times.first = times.at(begin)?;
+        times.duration = times.at(end)? - times.first;
 
         // A single normal-speed edit that only removes the offset for
         // reordering B pictures is safe. No cut, hold or pause is.

@@ -227,8 +227,11 @@ and makes thumbnails of video and images.
   (`splice/in_fragments.rs`). A `Plan` holds the outcome, prints it and carries it out. `Plan<Container>` is one
   whose file has no name yet, so it can't be run, but it can be written to a pipe. What comes from one is stored
   first (`origin.rs`), and is then read as any file is.
-  `Hls` (`delivery.rs`) uses the same copy path with `Index::finish_streaming`. It rounds the absolute segment
-  boundaries once for the `hls` playlist formatter. `HlsPlan` keeps the exact boundaries and media plan. It
+  `Hls` (`delivery.rs`) defaults to fragmented MP4 with `Index::finish_streaming`. `Hls::mpeg_ts` observes the
+  normal transport copy and starts ranges at the tables before IDRs where decode and presentation order
+  both permit a boundary. Clock-only packets before those tables stay with the previous range.
+  Both paths round cumulative boundaries once for the `hls` formatter. `HlsPlan` keeps the exact boundaries
+  and media plan. `media_name()` gives the relative URI for callers writing their own files. Directory output
   stages both files in a private sibling directory and publishes the complete package with an exclusive rename.
   A `Conversion` is the same for sound that is decoded. It goes through the source twice: once to find out how
   long the new file will be and what is wrong with it, and once more to write. `conversion/frames.rs` finds the

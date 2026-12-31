@@ -1,4 +1,6 @@
-//! On-demand delivery through the same copy plan as fragmented MP4.
+//! On-demand delivery through the regular media copy plans.
+
+mod transport;
 
 use std::fs;
 use std::time::Duration;
@@ -62,6 +64,7 @@ fn copies_the_same_packets_as_fragmented_mp4_and_addresses_them_all() {
         assert_eq!(payloads(&media), payloads(&ordinary), "{name}");
         assert_eq!(plan.media().tracks(), copy.tracks());
         assert_eq!(plan.media().range(), copy.range());
+        assert_eq!(plan.media_name(), "media.mp4");
         let playlist = plan.playlist();
         let layout = plan.segments();
         assert_eq!(layout.initialization.start, 0);

@@ -95,8 +95,9 @@
 //!
 //! # Package for streaming
 //!
-//! [`Source::hls`] and [`Selection::hls`] copy to a single fragmented MP4
-//! with an on-demand HLS playlist. A [`HlsPlan`] exposes the text, each
+//! [`Source::hls`] and [`Selection::hls`] produce an on-demand HLS playlist
+//! with a single fragmented MP4 by default. Use [`Hls::mpeg_ts`] for an AVC
+//! video in a transport stream. A [`HlsPlan`] exposes the text, each
 //! segment's exact end time and byte range, and the underlying copy plan.
 //! Serve both files together with byte-range support.
 //!

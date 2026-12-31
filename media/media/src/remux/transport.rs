@@ -2,15 +2,18 @@
 //! The prepared bytes live on disk so the plan can be inspected and replayed.
 
 mod avc;
+mod segments;
 mod timing;
 
 use std::io::{BufWriter, Seek, Write};
+use std::time::Duration;
 
 use media_isobmff::{Code, Entry, Language};
 use media_mpegts::AvcMuxer;
-use media_types::Packing;
+use media_types::{Packing, Segments};
 
 use self::avc::Avc;
+use self::segments::Segmenter;
 use self::timing::Timing;
 use super::Remuxed;
 use super::losses::Losses;
@@ -27,7 +30,11 @@ use crate::{
 };
 
 impl Plan<Container> {
-    pub(crate) fn transport(selection: &Selection<'_>) -> Result<Self, ErrorKind> {
+    /// With an interval, also record the locations and times of HLS boundaries.
+    pub(crate) fn transport(
+        selection: &Selection<'_>,
+        interval: Option<Duration>,
+    ) -> Result<(Self, Segments), ErrorKind> {
         let source = selection.source();
         let indices = selection.indices()?;
         let (Stored::Mp4(stored), &[track]) = (source.stored(), indices.as_slice()) else {
@@ -81,7 +88,15 @@ impl Plan<Container> {
         caveats.push(times.caveat(track));
 
         let mut out = BufWriter::new(tempfile::tempfile_in(Spool::folder())?);
-        let prepared = write_program(&lane, &times, &mut avc, &mut input, &mut out);
+        let mut segments = interval.map(|target| Segmenter::new(target, times.first));
+        let prepared = write_program(
+            &lane,
+            &times,
+            &mut avc,
+            &mut input,
+            &mut out,
+            segments.as_mut(),
+        );
         source.origin().check(input.reading())?;
         prepared?;
         let bytes = out.stream_position()?;
@@ -97,7 +112,9 @@ impl Plan<Container> {
             hidden: Vec::new(),
             caveats,
         };
-        Self::prepared(source, made, Prepared::Copied(spool), Container::MpegTs)
+        let plan = Self::prepared(source, made, Prepared::Copied(spool), Container::MpegTs)?;
+        let layout = segments.map_or_else(Segments::default, |s| s.finish(bytes, times.duration));
+        Ok((plan, layout))
     }
 }
 
@@ -108,6 +125,7 @@ fn write_program(
     avc: &mut Avc<'_>,
     input: &mut Input<'_>,
     out: &mut impl Write,
+    mut segments: Option<&mut Segmenter>,
 ) -> Result<(), ErrorKind> {
     let refused = |why: Refusal| ErrorKind::refused(Some(lane.described.index), why);
     let mut mux = AvcMuxer::new(avc.profile);
@@ -122,7 +140,11 @@ fn write_program(
             return Err(refused(Refusal::LargeFrame { bytes }));
         }
         let picture = avc.picture(input.get(range)?, pts, dts).map_err(refused)?;
-        for packet in mux.packets(picture).map_err(|err| refused(err.into()))? {
+        let packets = mux.packets(picture).map_err(|err| refused(err.into()))?;
+        if let Some(layout) = segments.as_deref_mut() {
+            layout.push(picture, &packets);
+        }
+        for packet in packets {
             out.write_all(&packet)?;
         }
     }

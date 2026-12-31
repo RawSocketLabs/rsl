@@ -451,7 +451,7 @@ impl Plan<Container> {
         let source = selection.source();
         let format = source.format();
         let plan = match (source.stored(), to) {
-            (_, Container::MpegTs) => Self::transport(selection),
+            (_, Container::MpegTs) => Self::transport(selection, None).map(|(plan, _)| plan),
             (_, Container::Mp4 { .. } | Container::QuickTime) => {
                 Self::movie(selection, to, |index| Ok((index.finish()?, ()))).map(|(plan, ())| plan)
             }

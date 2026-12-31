@@ -1,4 +1,4 @@
-//! On-demand delivery of one selection as byte ranges of a fragmented MP4.
+//! On-demand delivery of one selection as byte ranges in a single media file.
 
 use std::fmt;
 use std::fs;
@@ -6,22 +6,25 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use media_isobmff::{Code, Index, Segments};
+use media_isobmff::{Code, Index};
+use media_types::Segments;
 
 use crate::new_file::NewFile;
 use crate::{Action, Container, Error, ErrorKind, Kind, Plan, Selection, Stored};
 
-const MEDIA: &str = "media.mp4";
+const MP4: &str = "media.mp4";
+const TRANSPORT: &str = "media.ts";
 const PLAYLIST: &str = "index.m3u8";
 
 /// Package a selection for HTTP Live Streaming without decoding it.
 ///
 /// Start with [`Source::hls`](crate::Source::hls) or [`Selection::hls`].
-/// Select at most one primary video track and one audio track. Either
+/// By default, select at most one primary video track and one audio track. Either
 /// alone works too. The same codecs and cut rules apply as for a copy to
 /// fragmented MP4. A player must support those codecs and byte ranges.
 /// Keyframes are those identified by the input. The playlist makes no
-/// claim that segments decode independently.
+/// claim that segments decode independently. For a single AVC track you
+/// can also choose [MPEG-TS](Self::mpeg_ts).
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -48,6 +51,9 @@ pub struct Hls<'a> {
 
     /// How long to wait before looking for the next segment boundary.
     interval: Duration,
+
+    /// Use one continuous transport stream with in-band initialization.
+    transport: bool,
 }
 
 impl<'a> Hls<'a> {
@@ -55,6 +61,7 @@ impl<'a> Hls<'a> {
         Self {
             selection,
             interval: Duration::from_secs(6),
+            transport: false,
         }
     }
 
@@ -67,8 +74,31 @@ impl<'a> Hls<'a> {
         self
     }
 
-    /// Plan a new directory containing `index.m3u8` and `media.mp4`.
-    /// Neither planning nor printing it creates anything.
+    /// Store one complete MP4 or `QuickTime` AVC video track in `media.ts`.
+    /// The [transport copy rules](Container::MpegTs) apply. Preparing a plan
+    /// needs temporary space for the entire stream. The output stays identical
+    /// to a direct copy regardless of the requested segment duration.
+    ///
+    /// A range starts at the program tables before an IDR picture. If
+    /// reordered pictures would cross a boundary, wait for the next IDR.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # std::env::set_current_dir("tests/clips")?;
+    /// let movie = media::open("talk.mp4")?;
+    /// let plan = movie.only(media::Kind::Video).hls().mpeg_ts().prepare()?;
+    /// assert_eq!(plan.media_name(), "media.ts");
+    /// assert_eq!(plan.segments().initialization, 0..0);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub const fn mpeg_ts(mut self) -> Self {
+        self.transport = true;
+        self
+    }
+
+    /// Plan a new directory containing `index.m3u8` and its media file.
+    /// Planning leaves the destination untouched.
     ///
     /// # Errors
     /// If [`HlsPlan::check_directory`] or [`prepare`](Self::prepare) fails.
@@ -79,14 +109,15 @@ impl<'a> Hls<'a> {
     }
 
     /// Get the playlist text, segment boundaries and media writer without
-    /// choosing a directory. Write the [media](HlsPlan::media) under the name
-    /// `media.mp4` before making the [playlist](HlsPlan::playlist) available.
+    /// choosing a directory. Write the [media](HlsPlan::media) under the
+    /// [specified name](HlsPlan::media_name) before publishing the playlist.
     ///
     /// # Errors
-    /// If the selection cannot be copied to fragmented MP4 or has tracks
+    /// If the selection cannot be copied to the chosen container or has tracks
     /// beyond one primary video and one audio track. The tracks must share
     /// a representable movie clock and the first video sample must be a
-    /// sync sample. Segment durations must be positive to the nanosecond.
+    /// sync sample. [MPEG-TS](Self::mpeg_ts) requires a single uncut AVC track.
+    /// Segment durations must be positive to the nanosecond.
     pub fn prepare(&self) -> Result<HlsPlan<Container>, Error> {
         let input = self.selection.source().origin().name();
         self.package()
@@ -94,6 +125,38 @@ impl<'a> Hls<'a> {
     }
 
     fn package(&self) -> Result<HlsPlan<Container>, ErrorKind> {
+        let (media, layout) = if self.transport {
+            Plan::transport(&self.selection, Some(self.interval))?
+        } else {
+            self.fragmented()?
+        };
+
+        // Round cumulative boundaries just once. Rounding each interval
+        // separately can leave a long playlist ahead of the media.
+        let mut last = Duration::ZERO;
+        let mut parts = Vec::with_capacity(layout.media.len());
+        for segment in &layout.media {
+            let end = segment.end.to_duration();
+            let duration = end.checked_sub(last).ok_or(ErrorKind::TimeRange)?;
+            parts.push(hls::Segment {
+                bytes: segment.bytes.clone(),
+                duration,
+            });
+            last = end;
+        }
+        let playlist = if self.transport {
+            hls::Vod::mpeg_ts(TRANSPORT, &parts)?.to_string()
+        } else {
+            hls::Vod::new(MP4, layout.initialization.clone(), &parts)?.to_string()
+        };
+        Ok(HlsPlan {
+            media,
+            layout,
+            playlist,
+        })
+    }
+
+    fn fragmented(&self) -> Result<(Plan<Container>, Segments), ErrorKind> {
         let source = self.selection.source();
         let mut video = Vec::new();
         let mut audio = Vec::new();
@@ -125,42 +188,22 @@ impl<'a> Hls<'a> {
         let to = Container::Mp4 {
             fragments: Some(self.interval),
         };
-        let (media, layout) = Plan::movie(&self.selection, to, Index::finish_streaming)?;
-
-        // Round cumulative boundaries just once. Rounding each interval
-        // separately can leave a long playlist ahead of the media.
-        let mut last = Duration::ZERO;
-        let mut parts = Vec::with_capacity(layout.media.len());
-        for segment in &layout.media {
-            let end = segment.end.to_duration();
-            let duration = end.checked_sub(last).ok_or(ErrorKind::TimeRange)?;
-            parts.push(hls::Segment {
-                bytes: segment.bytes.clone(),
-                duration,
-            });
-            last = end;
-        }
-        let vod = hls::Vod::new(MEDIA, layout.initialization.clone(), &parts)?;
-        Ok(HlsPlan {
-            media,
-            layout,
-            playlist: vod.to_string(),
-        })
+        Plan::movie(&self.selection, to, Index::finish_streaming)
     }
 }
 
 /// An on-demand media playlist and the exact file it addresses.
 ///
 /// [`Hls::prepare`] leaves the destination open. [`Hls::plan`] chooses a
-/// directory. In either case the MP4 copy plan includes the selected tracks,
+/// directory. In either case the copy plan includes the selected tracks,
 /// any changes to the requested range and all warnings about the copy.
 #[derive(Clone, Debug)]
 #[must_use = "nothing is written until it is run"]
 pub struct HlsPlan<To = PathBuf> {
-    /// Plan for the initialization section and all media fragments.
+    /// Plan for the complete file referenced by the playlist.
     media: Plan<To>,
 
-    /// Byte offsets and cumulative end times in the movie clock.
+    /// Byte offsets and cumulative end times on the file's clock.
     layout: Segments,
 
     /// Complete UTF-8 text including the trailing newline.
@@ -168,12 +211,21 @@ pub struct HlsPlan<To = PathBuf> {
 }
 
 impl<To> HlsPlan<To> {
-    /// The copy plan for `media.mp4`.
+    /// The relative URI used in the playlist, `media.mp4` or `media.ts`.
+    pub const fn media_name(&self) -> &'static str {
+        match self.media.result().stored() {
+            Stored::MpegTs(_) => TRANSPORT,
+            _ => MP4,
+        }
+    }
+
+    /// The copy plan for the entire [media file](Self::media_name).
     pub const fn media(&self) -> &Plan<To> {
         &self.media
     }
 
     /// The initialization range and each segment's range and exact end time.
+    /// For MPEG-TS the initialization range is empty and times are in 90 kHz ticks.
     pub const fn segments(&self) -> &Segments {
         &self.layout
     }
@@ -196,8 +248,9 @@ impl HlsPlan<Container> {
     }
 
     fn at(self, directory: &Path) -> Result<HlsPlan, Error> {
+        let path = directory.join(self.media_name());
         Ok(HlsPlan {
-            media: self.media.named(directory.join(MEDIA))?,
+            media: self.media.named(path)?,
             layout: self.layout,
             playlist: self.playlist,
         })
@@ -280,7 +333,7 @@ impl HlsPlan {
             .map_err(|error| Error::new(Action::Write, &directory.join(PLAYLIST), error))?;
         // Finish the copy last so its final source check runs just
         // before publishing. Both files are closed before the rename.
-        let media = fs::File::create_new(package.join(MEDIA)).map_err(writing)?;
+        let media = fs::File::create_new(package.join(self.media_name())).map_err(writing)?;
         self.media.copy(media, destination)?;
         Self::publish(&package, directory).map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
@@ -337,7 +390,8 @@ impl<To> fmt::Display for HlsPlan<To> {
         let plural = if count == 1 { "" } else { "s" };
         writeln!(
             f,
-            "{PLAYLIST}  HLS on demand, {count} segment{plural} in {MEDIA}"
+            "{PLAYLIST}  HLS on demand, {count} segment{plural} in {}",
+            self.media_name()
         )?;
         self.media.fmt(f)
     }
@@ -362,7 +416,7 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         let package = parent.path().join("package");
         fs::create_dir(&package).unwrap();
-        fs::write(package.join(MEDIA), b"complete").unwrap();
+        fs::write(package.join(MP4), b"complete").unwrap();
         let directory = parent.path().join("late");
         let link = parent.path().join("symlink");
         fs::create_dir(&directory).unwrap();
@@ -371,7 +425,7 @@ mod tests {
             let error = HlsPlan::publish(&package, target).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
             assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
-            assert_eq!(fs::read(package.join(MEDIA)).unwrap(), b"complete");
+            assert_eq!(fs::read(package.join(MP4)).unwrap(), b"complete");
         }
         assert_eq!(fs::read_link(&link).unwrap(), directory);
     }
