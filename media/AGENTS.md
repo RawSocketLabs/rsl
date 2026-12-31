@@ -189,7 +189,11 @@ and images.
   It finds the mask's own restart, deducts the retained color picture from the decoder budget and reuses
   the decoded luma plane as full-range opacity. A missing or ambiguous mask cannot become an opaque picture.
   H.264 skips earlier pictures that no other depends on. For H.265, `hevc.rs` reads unit headers to find
-  in-band parameter sets and leading pictures suppressed at a broken link or the start of a sequence.
+  in-band parameter sets, explicit output flags and leading pictures suppressed at a broken link
+  or the start of a sequence. Before cutting MP4, the planner reads these headers in decode order
+  across fragments, resetting on a sample description change. Only sync samples with the required
+  sets can start a copy. A Matroska copy with an empty `hev1` configuration needs the first retained
+  slice to resolve its parameter sets in that sample.
   A seek restores earlier parameter sets from the current sample description before decoding the keyframe.
   H.265 marks the wanted packet and drains delayed pictures in presentation order. Each carries the display
   window and pixel shape in force when decoded.

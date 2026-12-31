@@ -85,9 +85,10 @@ wider: starts 0:00.199 earlier and ends 0:00.035 later, for pictures that others
 not copied: statistics tags (2 times)
 ```
 
-If a keyframe starts at the time you say, or is still on, nothing is added at the start. For transparent VP9,
-the picture and its opacity mask must both start with a keyframe. If either needs an earlier frame, the cut
-includes it. Sound is copied in the blocks it is stored in, mostly 20 to 100 milliseconds each.
+A cut can start on the requested picture if the decoder has everything it needs there. With HEVC, a keyframe
+can still depend on earlier packets that changed the picture size or other decoder settings. The cut keeps
+those packets. With transparent VP9, the picture and its opacity mask both need a keyframe.
+Sound is copied in the blocks it is stored in, mostly 20 to 100 milliseconds each.
 
 `--plan` prints the same and writes nothing.
 

@@ -5,11 +5,14 @@ use std::collections::BTreeMap;
 use std::io;
 use std::ops::Range;
 
-use media_h265::{Kind, Sets, Setup, Unit};
+use media_h265::{Kind, Sets, Setup, Unit, Units};
+use media_isobmff::{Code, Entry};
 use media_matroska::Track;
-use media_types::Packing;
+use media_types::{Packet, Packing};
 
+use crate::Codec;
 use crate::input::Input;
+use crate::splice::lane::Lane;
 
 /// The leading pictures of an access point (H.265, 8.1.3). A CRA inside
 /// a sequence keeps its leading pictures. One after EOS starts a new sequence.
@@ -126,6 +129,70 @@ impl Headers {
                 "repeated HEVC headers exceed 32 MiB",
             )
         })?;
+        Ok(())
+    }
+
+    /// An empty hev1 record can still initialize a decoder if the first
+    /// retained slice resolves its PPS, SPS and VPS from earlier units of
+    /// that sample. A truncated length or a later set cannot establish this.
+    pub(crate) fn starts_in_band(
+        input: &mut Input<'_>,
+        config: &[u8],
+        packet: &Packet,
+    ) -> io::Result<bool> {
+        let Ok(setup) = Setup::new(config) else {
+            return Ok(false);
+        };
+        let Some(range) = packet.payload.ranges().next() else {
+            return Ok(false);
+        };
+        if range.end > input.len || range.end.saturating_sub(range.start) > Input::LARGEST_FRAME {
+            return Ok(false);
+        }
+        let mut sets = Sets::new();
+        for unit in Units::sized(input.get(range)?, setup.size_len) {
+            let Ok(unit) = unit else { return Ok(false) };
+            if unit.layer != 0 {
+                continue;
+            }
+            if matches!(unit.kind, Kind::Slice(_)) {
+                return Ok(sets.slice(&unit).is_ok_and(|segment| segment.first));
+            }
+            if sets.add(&unit).is_err() {
+                return Ok(false);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Walk samples in decode order, even across fragments. A change of
+    /// description starts a new configuration. A visitor may stop early.
+    pub(crate) fn samples(
+        input: &mut Input<'_>,
+        lane: &Lane<'_>,
+        entries: &[Entry],
+        mut visit: impl FnMut(usize, Facts) -> bool,
+    ) -> io::Result<()> {
+        let mut current = None;
+        let mut headers = None;
+        for (place, packet) in lane.packets().enumerate() {
+            let entry = entries.get(packet.setup as usize);
+            if current != Some(packet.setup) {
+                current = Some(packet.setup);
+                headers = entry
+                    .filter(|entry| !entry.external && Codec::of_entry(entry) == Codec::H265)
+                    .and_then(|entry| entry.get(Code::HVCC))
+                    .and_then(Self::new);
+            }
+            let mut facts = Facts::default();
+            if let (Some(headers), Some(entry)) = (&mut headers, entry) {
+                let range = packet.payload.ranges().next().unwrap_or_default();
+                facts = headers.inspect(input, range, &entry.packing)?;
+            }
+            if !visit(place, facts) {
+                break;
+            }
+        }
         Ok(())
     }
 

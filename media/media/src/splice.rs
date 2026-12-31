@@ -14,11 +14,13 @@ use std::iter;
 use std::ops::Range;
 use std::time::Duration;
 
-use media_isobmff::{Index, Plan as Written};
+use media_isobmff::{Code, Index, Plan as Written, WriteError};
 use media_types::{Clock, Edit, Packet, Span, Track as Timing};
 
 use crate::exact::Exact;
-use crate::{Caveat, ErrorKind, Hidden, Kind, Mp4, Track};
+use crate::hevc::{Facts, Headers};
+use crate::input::Input;
+use crate::{Caveat, Codec, ErrorKind, Hidden, Kind, Mp4, Track};
 
 use self::lane::Lane;
 use self::packets::Packets;
@@ -121,7 +123,7 @@ impl<'a> Splice<'a> {
         let strands = strands.map(|(track, samples)| Strand {
             timing: &track.timing,
             enabled: track.enabled,
-            packets: Packets::Listed(samples),
+            packets: Packets::Listed { samples, hevc: &[] },
             unheard: 0,
         });
         let starts = tracks.iter().filter_map(|track| track.start);
@@ -134,6 +136,52 @@ impl<'a> Splice<'a> {
             most: usize::try_from(most).unwrap_or(usize::MAX),
             is_made: false,
         }
+    }
+
+    /// Inspect only the tracks used for copying or snapping the cut. The
+    /// caller keeps the results alive while lanes borrow the sample tables.
+    pub(crate) fn inspect_hevc(
+        &mut self,
+        stored: &Mp4,
+        indices: &[u32],
+        input: &mut Input<'_>,
+        sampled: &'a mut Vec<Vec<Facts>>,
+    ) -> Result<(), ErrorKind> {
+        let lead = self
+            .tracks
+            .iter()
+            .position(|track| track.kind == Kind::Video);
+        let mut selected = vec![false; self.strands.len()];
+        for &index in indices {
+            selected[index as usize] = true;
+        }
+        if let Some(index) = lead {
+            selected[index] = true;
+        }
+        let mut left = crate::survey::MOST;
+        sampled.resize_with(self.strands.len(), Vec::new);
+        for (index, facts) in sampled.iter_mut().enumerate() {
+            let entries = &stored.tracks[index].entries;
+            if !selected[index]
+                || !entries
+                    .iter()
+                    .any(|entry| !entry.external && Codec::of_entry(entry) == Codec::H265)
+            {
+                continue;
+            }
+            let lane = self.lane(index);
+            left = left
+                .checked_sub(lane.available)
+                .ok_or_else(|| ErrorKind::refused(None, WriteError::TooMany(Code::TRUN)))?;
+            Headers::samples(input, &lane, entries, |_, found| {
+                facts.push(found);
+                true
+            })?;
+            if let Packets::Listed { hevc, .. } = &mut self.strands[index].packets {
+                *hevc = facts;
+            }
+        }
+        Ok(())
     }
 
     /// A file of `size` bytes whose tracks were given edits that play from zero on.

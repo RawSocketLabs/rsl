@@ -5,7 +5,7 @@ use std::mem;
 use std::path::Path;
 use std::time::Duration;
 
-use media_isobmff::Code;
+use media_isobmff::{Code, Entry};
 use media_picture::{Color, Picture, Rendering};
 use media_types::{Packet, Packing};
 
@@ -605,43 +605,22 @@ impl Shot<'_> {
     fn headers(
         &self,
         lane: &Lane<'_>,
-        setups: &[Option<Cow<'_, [u8]>>],
+        entries: &[Entry],
         wanted: usize,
     ) -> Result<(Vec<usize>, Vec<usize>), ErrorKind> {
         let origin = self.source.origin();
         let mut input = Input::new(origin.open()?, self.source.size(), Scan::CHUNK);
         let mut sets_at = Vec::new();
         let mut suppressed = Vec::new();
-        let mut current = None;
-        let mut headers = None;
-        for (place, packet) in lane.packets().enumerate() {
-            let i = packet.setup as usize;
-            let entry = &lane.described.setups[i];
-            if current != Some(i) {
-                current = Some(i);
-                headers = if entry.codec == Codec::H265 && !entry.external {
-                    setups
-                        .get(i)
-                        .and_then(Option::as_deref)
-                        .and_then(Headers::new)
-                } else {
-                    None
-                };
+        Headers::samples(&mut input, lane, entries, |place, facts| {
+            if facts.sets {
+                sets_at.push(place);
             }
-            if let Some(headers) = &mut headers {
-                let range = packet.payload.ranges().next().unwrap_or_default();
-                let facts = headers.inspect(&mut input, range, &entry.packing)?;
-                if facts.sets {
-                    sets_at.push(place);
-                }
-                if facts.suppressed {
-                    suppressed.push(place);
-                }
+            if facts.suppressed {
+                suppressed.push(place);
             }
-            if place == wanted && suppressed.last() != Some(&place) {
-                break;
-            }
-        }
+            place != wanted || facts.suppressed
+        })?;
         origin.check(input.reading())?;
         Ok((sets_at, suppressed))
     }
@@ -675,7 +654,7 @@ impl Shot<'_> {
             } else {
                 selected.0.place
             };
-            (sets_at, suppressed) = self.headers(&lane, &setups, through)?;
+            (sets_at, suppressed) = self.headers(&lane, &stored.tracks[index].entries, through)?;
             if !suppressed.is_empty() {
                 selected = self.choose(&lane, splice.start, is_damaged, &suppressed)?;
             }

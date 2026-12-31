@@ -3,13 +3,20 @@
 use media_isobmff::{Atom, Samples};
 use media_types::{Packet, Payload};
 
+use crate::hevc::Facts;
 use crate::mp4::Tally;
 
 /// All packets of a track in the order they are decoded.
 #[derive(Clone, Debug)]
 pub(crate) enum Packets<'a> {
     /// Those that the tables and fragments of an MP4 file list.
-    Listed(Vec<&'a Samples>),
+    Listed {
+        /// Tables in decoding order, including all fragments.
+        samples: Vec<&'a Samples>,
+
+        /// One per available sample when cutting an inspected HEVC track.
+        hevc: &'a [Facts],
+    },
 
     /// Those of the track with this index in another kind of file.
     Made(u32, &'a [Made]),
@@ -60,12 +67,22 @@ impl<'a> Packets<'a> {
     pub(super) fn iter(&self) -> impl Iterator<Item = Packet> + use<'a> {
         let (mut listed, mut track, mut made) = (Vec::new(), 0, &[][..]);
         let mut whole = &[][..];
+        let mut headers = &[][..];
         match self {
-            Self::Listed(samples) => listed.clone_from(samples),
+            Self::Listed { samples, hevc } => {
+                listed.clone_from(samples);
+                headers = *hevc;
+            }
             Self::Made(index, packets) => (track, made) = (*index, *packets),
             Self::Whole { packets, .. } => whole = *packets,
         }
         let listed = listed.into_iter().flat_map(Samples::packets);
+        let listed = listed.enumerate().map(move |(place, mut packet)| {
+            if headers.get(place).is_some_and(|facts| facts.needs_earlier) {
+                packet.key = false;
+            }
+            packet
+        });
         let made = made.iter().filter_map(move |made| made.packet(track));
         listed.chain(made).chain(whole.iter().cloned())
     }
@@ -75,14 +92,15 @@ impl<'a> Packets<'a> {
     pub(crate) fn is_visible(&self, place: usize) -> bool {
         match self {
             Self::Made(_, frames) => !frames[place].invisible,
-            Self::Listed(_) | Self::Whole { .. } => true,
+            Self::Listed { hevc, .. } => hevc.get(place).is_none_or(|facts| !facts.suppressed),
+            Self::Whole { .. } => true,
         }
     }
 
     /// The places of those that only stand for others that are missing, from the first on.
     pub(super) const fn missing(&self) -> &'a [usize] {
         match self {
-            Self::Listed(_) | Self::Made(..) => &[],
+            Self::Listed { .. } | Self::Made(..) => &[],
             Self::Whole { missing, .. } => missing,
         }
     }
@@ -90,7 +108,7 @@ impl<'a> Packets<'a> {
     /// When the first is presented and the last one ends.
     pub(super) fn played(&self) -> Option<(i64, i64)> {
         match self {
-            Self::Listed(samples) => Tally::of(samples).played,
+            Self::Listed { samples, .. } => Tally::of(samples).played,
             Self::Made(_, made) => {
                 let ends = made
                     .iter()
@@ -111,7 +129,7 @@ impl<'a> Packets<'a> {
     /// The atoms among the lists that were not read.
     pub(crate) fn other(&self) -> impl Iterator<Item = &'a Atom> + use<'a> {
         let listed = match self {
-            Self::Listed(samples) => samples.clone(),
+            Self::Listed { samples, .. } => samples.clone(),
             Self::Made(..) | Self::Whole { .. } => Vec::new(),
         };
         listed.into_iter().flat_map(|samples| &samples.other)

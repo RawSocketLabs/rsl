@@ -514,7 +514,13 @@ impl Plan<Container> {
         let source = selection.source();
         let indices = selection.indices()?;
         let (file, bytes) = Self::moov(source, stored)?;
-        let splice = Splice::of_mp4(stored, source.tracks(), source.size());
+        let mut sampled = Vec::new();
+        let mut splice = Splice::of_mp4(stored, source.tracks(), source.size());
+        if selection.range.is_some() || to.fragments().is_some() {
+            let mut input = Input::new(file.again()?, source.size(), Scan::CHUNK);
+            splice.inspect_hevc(stored, &indices, &mut input, &mut sampled)?;
+            source.origin().check(input.reading())?;
+        }
         let cut = splice.asked(selection.range)?;
         let header = Header::Copied {
             stored,

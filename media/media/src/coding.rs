@@ -185,8 +185,11 @@ impl Coding {
 
     fn of_h265(entry: &Entry) -> Option<Self> {
         let coding = Self::copied("V_MPEGH/ISO/HEVC", entry, Code(*b"hvcC"), 23)?;
-        let arrays = coding.setup.as_ref()?[22];
-        (arrays > 0).then_some(coding)
+        let record = coding.setup.as_ref()?;
+        // For hev1 the first retained sample may supply all three sets.
+        // The copy planner checks that sample once the cut is known.
+        let in_band = entry.codec == Code(*b"hev1") && record[0] == 1;
+        (record[22] > 0 || in_band).then_some(coding)
     }
 
     fn of_av1(entry: &Entry) -> Option<Self> {

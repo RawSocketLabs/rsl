@@ -20,6 +20,7 @@ use super::losses::Losses;
 use super::{PROGRAM, Remuxed};
 use crate::coding::Coding;
 use crate::exact::Exact;
+use crate::hevc::Headers;
 use crate::input::Input;
 use crate::language;
 use crate::look::Look;
@@ -110,7 +111,12 @@ impl FromMp4<'_> {
         range: Option<(Duration, Option<Duration>)>,
         file: &mut Input<'_>,
     ) -> Result<Remuxed, ErrorKind> {
-        let splice = Splice::of_mp4(self.stored, self.source.tracks(), self.source.size());
+        let mut sampled = Vec::new();
+        let mut splice = Splice::of_mp4(self.stored, self.source.tracks(), self.source.size());
+        let tracks = &self.stored.tracks;
+        if range.is_some() || tracks.iter().any(|track| !track.timing.edits.is_empty()) {
+            splice.inspect_hevc(self.stored, indices, file, &mut sampled)?;
+        }
         let mut count = 0_usize;
         let mut left_out = Vec::new();
         let mut strips = Vec::new();
@@ -149,14 +155,8 @@ impl FromMp4<'_> {
             from: asked.map_or(Ok(zero), |cut| Self::tick(cut.from))?,
             to: asked.and_then(|cut| cut.to).map(Self::tick).transpose()?,
         };
-        let mut shapes: Vec<_> = self.stored.tracks.iter().map(|_| Shape::empty()).collect();
         let kept: Vec<_> = strips.iter().map(|&(index, _)| index).collect();
-        for (index, strip) in &strips {
-            if let Some(strip) = strip {
-                shapes[*index as usize] = strip.shape()?;
-            }
-        }
-        let survey = Survey::of(shapes, TICK);
+        let survey = self.survey(&strips)?;
         let cut = survey.take(span, &kept)?;
 
         let mut caveats = Vec::new();
@@ -196,7 +196,8 @@ impl FromMp4<'_> {
         losses.movie(self.stored, is_gapless);
         let entries = taken
             .iter()
-            .map(|(index, strip, _)| {
+            .map(|(index, strip, take)| {
+                strip.check_start(file, &survey, take)?;
                 let entry = strip.describe(self.stored, &mut losses)?;
                 Entry::new(&entry).map_err(|reason| ErrorKind::refused(Some(*index), reason))
             })
@@ -214,6 +215,17 @@ impl FromMp4<'_> {
             hidden: Vec::new(),
             caveats,
         })
+    }
+
+    /// Place each source track on the same timeline as a Matroska cut.
+    fn survey(&self, strips: &[(u32, Option<Strip<'_>>)]) -> Result<Survey, ErrorKind> {
+        let mut shapes: Vec<_> = self.stored.tracks.iter().map(|_| Shape::empty()).collect();
+        for (index, strip) in strips {
+            if let Some(strip) = strip {
+                shapes[*index as usize] = strip.shape()?;
+            }
+        }
+        Ok(Survey::of(shapes, TICK))
     }
 
     /// Puts the frames into the new file, which starts at `origin`.
@@ -326,6 +338,35 @@ impl<'a> Strip<'a> {
             strip.set_extra(file)?;
         }
         Ok(Some(strip))
+    }
+
+    /// A sample description without arrays needs evidence in the sample
+    /// that will actually start the new track.
+    fn check_start(
+        &self,
+        file: &mut Input<'_>,
+        survey: &Survey,
+        take: &Take,
+    ) -> Result<(), ErrorKind> {
+        let track = self.lane.described.index;
+        if self.coding.atom == Some(Code::HVCC)
+            && let Some(setup) = self.coding.setup.as_deref()
+            && setup.get(22) == Some(&0)
+        {
+            let mut packets = self.packets().enumerate();
+            let first = packets.find_map(|(at, packet)| {
+                take.times(at, survey.shown(track, at)?)?;
+                Some(packet)
+            });
+            let first = first.ok_or(ErrorKind::NoFrames)?;
+            if !Headers::starts_in_band(file, setup, &first)? {
+                return Err(ErrorKind::refused(
+                    Some(track),
+                    Refusal::Setup(Coding::name(self.entry)),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The first few bytes of a frame.

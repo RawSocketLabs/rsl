@@ -257,47 +257,147 @@ fn a_copy_preserves_the_setup_in_force_at_a_later_sync_sample() {
             }
             let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &cluster);
             let source = Film::of(&matroska_with("matroska", &[track], &cluster));
-            for container in [Container::Matroska, Container::Mp4 { fragments: None }] {
-                let mut bytes = Vec::new();
-                source
-                    .source
-                    .range(millis(100)..)
-                    .plan_as(container)
-                    .unwrap()
-                    .write(&mut bytes)
-                    .unwrap();
-                assert!(
-                    bytes.windows(square.len()).any(|bytes| bytes == square),
-                    "{width}: {container:?} missing replacement SPS"
-                );
-                let film = Film::of(&Clip(bytes));
-                let image = take(film.thumbnail()).unwrap();
-                assert_eq!(
-                    (image.width(), image.height()),
-                    (16, 8),
-                    "width {width}, {container:?}"
-                );
+            let movie = open(strip(&config, &samples).with_keys(&[0, 1]));
+            for source in [movie, source] {
+                for container in [
+                    Container::Matroska,
+                    Container::Mp4 { fragments: None },
+                    Container::Mp4 {
+                        fragments: Some(millis(100)),
+                    },
+                ] {
+                    let mut bytes = Vec::new();
+                    source
+                        .source
+                        .range(millis(100)..)
+                        .plan_as(container)
+                        .unwrap()
+                        .write(&mut bytes)
+                        .unwrap();
+                    assert!(
+                        bytes.windows(square.len()).any(|bytes| bytes == square),
+                        "{width}: {container:?} missing replacement SPS"
+                    );
+                    let film = Film::of(&Clip(bytes));
+                    let image = take(film.thumbnail()).unwrap();
+                    assert_eq!(
+                        (image.width(), image.height()),
+                        (16, 8),
+                        "width {width}, {container:?}"
+                    );
+                }
             }
         }
     }
 }
 
+/// A hidden IDR supplies the PPS and starts decoding. Giving it a
+/// presentation time before the cut cannot discard that dependency.
+#[test]
+fn an_invisible_sync_sample_stays_in_the_decode_span() {
+    let mut pps = PPS.to_vec();
+    pps[2] = 0xd1;
+    let mut hidden = IDR.to_vec();
+    hidden[2..5].copy_from_slice(&[0xad, 0x84, 0xf0]);
+    let mut shown = IDR.to_vec();
+    shown[2..5].copy_from_slice(&[0xaf, 0x84, 0xf0]);
+    let first = packet(4, &[VPS, SPS, &pps, &hidden]);
+    let config = setup(4, &[]);
+    let movie = open(strip(&config, &[first.clone(), packet(4, &[&shown])]).with_keys(&[0]));
+    let matroska = as_matroska(&movie);
+    for (source, from) in [(movie, 100), (matroska, 0)] {
+        for output in [
+            Container::Mp4 { fragments: None },
+            Container::Mp4 {
+                fragments: Some(millis(100)),
+            },
+            Container::Matroska,
+        ] {
+            let mut bytes = Vec::new();
+            source
+                .source
+                .range(millis(from)..)
+                .plan_as(output)
+                .unwrap()
+                .write(&mut bytes)
+                .unwrap();
+            assert!(
+                bytes.windows(first.len()).any(|data| data == first),
+                "from {from} to {output:?}"
+            );
+            let result = Film::of(&Clip(bytes));
+            let image = take(result.thumbnail().at(millis(50))).unwrap();
+            assert_eq!((image.width(), image.height()), (16, 4));
+        }
+    }
+}
+
+#[test]
+fn an_empty_hev1_record_requires_the_chain_used_by_the_first_retained_slice() {
+    for width in 1..=4 {
+        let config = setup(width, &[]);
+        let valid = packet(width, &[VPS, SPS, PPS, IDR]);
+        for first in [
+            packet(width, &[IDR, VPS, SPS, PPS]),
+            packet(width, &[VPS, SPS, IDR]),
+            packet(width, &[VPS, PPS, IDR]),
+            packet(width, &[SPS, PPS, IDR]),
+            packet(width, &[VPS, SPS, &PPS[..4], IDR]),
+            valid[..valid.len() - 1].to_vec(),
+        ] {
+            let movie = open(strip(&config, &[first, valid.clone()]).with_keys(&[0, 1]));
+            assert!(matches!(
+                movie.source.plan_as(Container::Matroska),
+                Err(media::Error {
+                    kind: media::ErrorKind::Refused {
+                        reason: Refusal::Setup(_),
+                        ..
+                    },
+                    ..
+                })
+            ));
+            let mut cut = Vec::new();
+            movie
+                .source
+                .range(millis(100)..)
+                .plan_as(Container::Matroska)
+                .unwrap()
+                .write(&mut cut)
+                .unwrap();
+            let film = Film::of(&Clip(cut));
+            let image = take(film.thumbnail()).unwrap();
+            assert_eq!((image.width(), image.height()), (16, 4));
+        }
+    }
+}
+
 fn before_new_sequence(film: &Film, prior: &[u8]) {
-    let mut bytes = Vec::new();
-    film.source
-        .range(..millis(1000))
-        .plan_as(Container::Matroska)
-        .unwrap()
-        .write(&mut bytes)
-        .unwrap();
-    let shortened = Film::of(&Clip(bytes));
-    let held = take(shortened.thumbnail().at(millis(950))).unwrap();
-    assert_eq!(at(&held), millis(800));
-    assert_eq!(held.bytes(), prior);
-    assert!(matches!(
-        take(shortened.thumbnail().at(millis(1050))),
-        Err(media::ErrorKind::PastEnd { .. })
-    ));
+    let mut containers = vec![Container::Matroska];
+    if matches!(film.source.stored(), Stored::Mp4(_)) {
+        containers.extend([
+            Container::Mp4 { fragments: None },
+            Container::Mp4 {
+                fragments: Some(millis(100)),
+            },
+        ]);
+    }
+    for container in containers {
+        let mut bytes = Vec::new();
+        film.source
+            .range(..millis(1000))
+            .plan_as(container)
+            .unwrap()
+            .write(&mut bytes)
+            .unwrap();
+        let shortened = Film::of(&Clip(bytes));
+        let held = take(shortened.thumbnail().at(millis(950))).unwrap();
+        assert_eq!(at(&held), millis(800));
+        assert_eq!(held.bytes(), prior);
+        assert!(matches!(
+            take(shortened.thumbnail().at(millis(1050))),
+            Err(media::ErrorKind::PastEnd { .. })
+        ));
+    }
 }
 
 #[test]
@@ -549,9 +649,7 @@ fn a_broken_link_in_the_middle_suppresses_its_leading_picture() {
         assert_eq!(at(&held), millis(800));
         assert_eq!(held.bytes(), prior);
         check(&film, 1000, 10);
-        if matches!(film.source.stored(), Stored::Matroska(_)) {
-            before_new_sequence(&film, &prior);
-        }
+        before_new_sequence(&film, &prior);
     }
 }
 
