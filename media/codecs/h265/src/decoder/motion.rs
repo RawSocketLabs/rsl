@@ -164,20 +164,23 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
             };
             (left, direct)
         };
-        let mut candidates = [a, b.filter(|&v| Some(v) != a)].into_iter().flatten();
-        let first = candidates.next();
-        if !second && let Some(v) = first {
-            return Ok(v);
+        if let (Some(a), Some(b)) = (a, b)
+            && a != b
+        {
+            return Ok(if second { b } else { a });
         }
-        if second && let Some(v) = candidates.next() {
-            return Ok(v);
-        }
-        if second && first.is_none() {
-            return Ok([0; 2]);
-        }
-        Ok(self
-            .temporal(part, prediction, list, target)?
-            .unwrap_or([0; 2]))
+
+        // Section 8.5.3.2.6 derives the temporal candidate before
+        // selection, even when the signalled index picks a spatial or
+        // zero predictor. Its signed picture distances must be valid.
+        let spatial = a.or(b);
+        let temporal = self.temporal(part, prediction, list, target)?;
+        let selected = if second {
+            spatial.and(temporal)
+        } else {
+            spatial.or(temporal)
+        };
+        Ok(selected.unwrap_or([0; 2]))
     }
 
     /// Spatial candidates, then the collocated pair. Comparison uses
@@ -221,9 +224,6 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
                 }
             }
         }
-        if wanted < n {
-            return Ok(entries[wanted]);
-        }
         let bi = prediction.active[1] > 0;
         let mut pair = [None; 2];
         for (list, entry) in pair.iter_mut().enumerate().take(1 + usize::from(bi)) {
@@ -234,34 +234,33 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
             }
         }
         if pair != [None; 2] {
-            if n == wanted {
-                return Ok(pair);
-            }
             entries[n] = pair;
             n += 1;
         }
-        if bi {
+        let limit = usize::from(prediction.max_merge);
+        if bi && n < limit {
             // Table 8-7 pairs each new candidate with all earlier ones,
             // in both directions. Generated pairs never seed more pairs.
             let original = n;
-            for i in 1..original {
+            'combined: for i in 1..original {
                 for j in 0..i {
                     for (a, b) in [(j, i), (i, j)] {
                         if let (Some(left), Some(right)) = (entries[a][0], entries[b][1])
-                            && (difference(
-                                self.lists.pictures[usize::from(left.slot)].id.poc,
-                                self.lists.pictures[usize::from(right.slot)].id.poc,
-                            )? != 0
+                            && (self.lists.distance(left.slot, right.slot)? != 0
                                 || left.mv != right.mv)
                         {
-                            if n == wanted {
-                                return Ok([Some(left), Some(right)]);
-                            }
+                            entries[n] = [Some(left), Some(right)];
                             n += 1;
+                            if n == limit {
+                                break 'combined;
+                            }
                         }
                     }
                 }
             }
+        }
+        if wanted < n {
+            return Ok(entries[wanted]);
         }
         let [l0, l1] = prediction.active;
         let count = if bi { l0.min(l1) } else { l0 };

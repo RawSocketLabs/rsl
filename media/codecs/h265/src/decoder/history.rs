@@ -31,10 +31,14 @@ pub(super) struct History {
     /// Must be smaller than every RADL count, regardless of decoding order.
     last_rasl: Option<i32>,
 
-    /// Low bits of the previous eligible picture and its full reference set.
-    low: [u16; 16],
+    /// Previous eligible picture and its RPS, including generated pictures.
+    /// A generated count need not fit the domain of coded picture counts.
+    previous: [i64; 16],
 
-    /// The prefix of `low` that is populated.
+    /// Bits signalled in slice headers of this sequence.
+    mask: i64,
+
+    /// The prefix of `previous` that is populated.
     count: usize,
 
     /// A second picture in the previous POC set has the same low bits.
@@ -147,37 +151,36 @@ impl History {
         poc: i32,
         width: u8,
         eligible: bool,
-        references: impl Iterator<Item = i32>,
+        references: impl Iterator<Item = i64>,
     ) {
-        let low = |value: i32| {
-            u16::try_from(value.cast_unsigned() & ((1 << width) - 1)).expect("at most 16 bits")
-        };
+        let poc = i64::from(poc);
         if eligible {
             self.count = 0;
             self.collisions = 0;
-            for count in core::iter::once(poc).chain(references) {
-                let value = low(count);
+            self.mask = (1 << width) - 1;
+            for value in core::iter::once(poc).chain(references) {
                 self.note_collision(value);
-                self.low[self.count] = value;
+                self.previous[self.count] = value;
                 self.count += 1;
             }
         } else {
-            self.note_collision(low(poc));
+            self.note_collision(poc);
         }
     }
 
-    fn note_collision(&mut self, value: u16) {
-        if let Some(at) = self.low[..self.count].iter().position(|&v| v == value) {
+    fn note_collision(&mut self, value: i64) {
+        let different_cycle = |&v: &i64| v != value && (v ^ value) & self.mask == 0;
+        if let Some(at) = self.previous[..self.count].iter().position(different_cycle) {
             self.collisions |= 1 << at;
         }
     }
 
     pub(super) fn ambiguous(&self, value: u16) -> bool {
         self.collisions != 0
-            && self.low[..self.count]
+            && self.previous[..self.count]
                 .iter()
                 .enumerate()
-                .any(|(i, &v)| v == value && self.collisions & (1 << i) != 0)
+                .any(|(i, &v)| v & self.mask == i64::from(value) && self.collisions & (1 << i) != 0)
     }
 }
 
@@ -207,6 +210,14 @@ mod tests {
             assert!(history.insert(count, 64).is_err());
         }
         assert_eq!(history.bytes(), 128);
+    }
+
+    #[test]
+    fn repeating_a_generated_count_does_not_make_two_values() {
+        let mut history = History::default();
+        history.remember(0, 4, true, [-1, -2].into_iter());
+        history.remember(-1, 4, false, core::iter::empty());
+        assert!(!history.ambiguous(15));
     }
 
     #[test]

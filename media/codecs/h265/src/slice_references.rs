@@ -96,6 +96,15 @@ impl References {
 }
 
 impl LongReference {
+    /// Syntax value in `PocLtCurr` or `PocLtFoll` (8-5). With no cycle
+    /// signalled, this is just the low part, even after a wrap.
+    pub(crate) fn order(self, poc: i32, width: u8) -> i64 {
+        let low = i64::from(self.poc_lsb);
+        self.cycles.map_or(low, |cycles| {
+            low + ((i64::from(poc >> width) - i64::from(cycles)) << width)
+        })
+    }
+
     /// Within a list both entries constrain the comparison. Across lists
     /// only the following entry (`LtFoll`) is checked against the current
     /// one (`LtCurr`). Its explicit cycle cannot be compared to an implicit

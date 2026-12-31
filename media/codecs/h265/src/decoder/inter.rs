@@ -177,6 +177,14 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
             } else {
                 self.explicit(area, part, prediction)?
             };
+
+            // IdenticalMvs compares the reference pictures when both
+            // displacements coincide (8-103), in that direction.
+            if let [Some(left), Some(right)] = motion
+                && left.mv == right.mv
+            {
+                self.lists.distance(left.slot, right.slot)?;
+            }
             self.predict(part, prediction, motion);
             self.map.set_motion(part.x, part.y, part.w, part.h, motion);
         }

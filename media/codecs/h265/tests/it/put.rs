@@ -69,6 +69,17 @@ impl Put {
 
     /// Sequence up to, but excluding, `pcm_enabled_flag`.
     pub(crate) fn before_pcm(id: u32, width: u32, height: u32, depth: u32) -> Self {
+        Self::before_pcm_with_poc(id, width, height, depth, 8)
+    }
+
+    /// As above, with a chosen picture order count width.
+    pub(crate) fn before_pcm_with_poc(
+        id: u32,
+        width: u32,
+        height: u32,
+        depth: u32,
+        poc_bits: u32,
+    ) -> Self {
         Self::default()
             .bits("0000 000 1")
             .profile()
@@ -79,7 +90,7 @@ impl Put {
             .bits("0")
             .ue(depth - 8)
             .ue(depth - 8)
-            .ue(4)
+            .ue(poc_bits - 4)
             .bits("0")
             .ue(3)
             .ue(1)

@@ -1,5 +1,7 @@
 //! Small complete pictures with hand-encoded CABAC intervals.
 
+mod references;
+
 use media_h265::{Decoder, Error, Sets, Shown, Unit, Units};
 use media_picture::Picture;
 use proptest::prelude::*;

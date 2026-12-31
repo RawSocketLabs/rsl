@@ -164,6 +164,16 @@ pub(super) struct Lists<'a> {
     pub(super) low_delay: bool,
 }
 
+impl Lists<'_> {
+    /// Signed POC difference in L0, L1 order for a pair of vectors.
+    pub(super) fn distance(&self, left: u8, right: u8) -> Result<i32, Error> {
+        difference(
+            self.pictures[usize::from(left)].id.poc,
+            self.pictures[usize::from(right)].id.poc,
+        )
+    }
+}
+
 impl Order {
     pub(super) fn lists<'a>(
         &self,
@@ -336,12 +346,27 @@ impl Buffer {
             }
         }
         let eligible = unit.temporal == 0 && !sublayer_non_reference && !(6..=9).contains(&number);
-        let references = self
-            .pictures
-            .iter()
-            .filter(|p| p.reference)
-            .map(|p| p.id.poc);
-        self.history.remember(poc, s.poc_bits, eligible, references);
+        if reset {
+            // At a BLA or initial CRA, 8.3.3.1 generates unavailable
+            // references for every following entry. No output picture
+            // can use their samples, but their counts still enter the RPS.
+            // Both lists are empty for an IDR.
+            let refs = &slice.references;
+            let short = refs
+                .short_term
+                .iter()
+                .map(|r| i64::from(poc) + i64::from(r.delta));
+            let long = refs.long_term.iter().map(|r| r.order(poc, s.poc_bits));
+            self.history
+                .remember(poc, s.poc_bits, true, short.chain(long));
+        } else {
+            let references = self
+                .pictures
+                .iter()
+                .filter(|p| p.reference)
+                .map(|p| i64::from(p.id.poc));
+            self.history.remember(poc, s.poc_bits, eligible, references);
+        }
         Ok(Order {
             poc,
             limits,
@@ -387,9 +412,19 @@ impl Buffer {
                 return Err(Error::Value("ambiguous long-term reference"));
             }
             let low = i32::from(entry.poc_lsb);
-            let full = entry.cycles.map(|cycles| {
-                i64::from(poc & !mask) + i64::from(low) - (i64::from(cycles) << s.poc_bits)
-            });
+            let full = entry.cycles.map(|_| entry.order(poc, s.poc_bits));
+
+            // 8.3.2 compares the syntax values before matching pictures.
+            // This last case needs the current MSBs, which the slice
+            // reader does not know. The following picture may be absent.
+            if !entry.used
+                && full == Some(i64::from(low))
+                && refs.long_term.iter().any(|other| {
+                    other.used && other.cycles.is_none() && other.poc_lsb == entry.poc_lsb
+                })
+            {
+                return Err(Error::Value("duplicate reference picture"));
+            }
             let mut matches = self.pictures.iter().enumerate().filter(|(_, p)| {
                 p.reference && full.map_or(p.id.poc & mask == low, |v| i64::from(p.id.poc) == v)
             });
