@@ -721,8 +721,9 @@ fn the_full_following_poc_can_differ_from_an_implicit_current_reference() {
     let seq = sequence().ue(0).bits("1").ue(0).bits("0 0 0 0");
     let sets = parameters(seq, Put::picture(0, 0));
 
-    // At POC 514, a current reference at 1 and a retained picture at
-    // 257 have identical low bits. Only the latter specifies a cycle.
+    // At POC 514, an implicit LtCurr of 1 and an explicit LtFoll
+    // value of 257 share low bits. The latter may be absent from the
+    // buffer. The header alone cannot establish a duplicate.
     for reversed in [false, true] {
         let prefix = Put::default()
             .bits("1")
