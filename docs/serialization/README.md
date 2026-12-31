@@ -77,6 +77,11 @@ CI checks both parents. If `Source` is also published, CI checks its own history
 - An annotated alias defaults to its alias name. To rename the Rust alias while keeping
   its identity, use `#[contract(name = "BatchEvent", version = 2)]` on `BatchReceived`.
   Distinct contracts with colliding names need distinct explicit names.
+- Multiple aliases may publish the same concrete Rust type. For example, `BatchEvent`
+  and `ArchivedBatch` can both alias `Event<Batch>`. Callers explicitly select
+  `BatchEventContract` or `ArchivedBatchContract` because the value's Rust type
+  cannot distinguish the aliases. Each descriptor identifies a separate version
+  history. A shared field change triggers checks against both histories.
 - Assign stable numeric `#[field(id = 1)]` and `#[variant(id = 3)]` attributes in Rust.
   IDs are independent of Rust names, discriminants, JSON keys, XML names and binary tags.
   A renamed variant can retain ID 3 and still break JSON readers by changing its tag.
@@ -152,10 +157,8 @@ Default to adjacent tagging. `Ready` writes `{"type":"Ready"}`, `Count(7)` write
 
 ## Open design work
 
-1. **Next: nested identity.** If two aliases publish the same instantiation, how does
-   tooling select a contract? A Rust alias creates no distinct type. Explore separate
-   descriptors and references for shared or recursive definitions such as
-   `Batch { children: Vec<Batch> }`. Decide where generic field IDs are declared.
+1. **Shared definitions.** Decide where generic field IDs are declared and how schema
+   references represent recursion such as `Batch { children: Vec<Batch> }`.
 2. **Macro cooperation.** Compare separate wire types with stacking attributes on
    one type. Both [bnb](../../codecs/bitsandbytes/bnb-macros/src/bitstream/bin/structs/named.rs)
    and [XML](../../codecs/xml/macros/src/lib.rs) generate builders and support
