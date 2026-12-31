@@ -369,3 +369,90 @@ fn a_bad_header_waits_for_a_pointer_instead_of_guessing() {
         [Err(SectionError::Pointer)]
     );
 }
+
+#[test]
+fn a_program_number_including_zero_can_appear_only_once() {
+    for number in [0, 1, 0xffff_u16] {
+        let mut body = PAT[..8].to_vec();
+        for pid in [0xf000, 0xf001_u16] {
+            body.extend_from_slice(&number.to_be_bytes());
+            body.extend_from_slice(&pid.to_be_bytes());
+        }
+        assert_eq!(
+            Section::read(&finish(body)),
+            Err(SectionError::RepeatedProgram(number))
+        );
+    }
+}
+
+#[test]
+fn only_an_untimed_map_can_omit_the_clock() {
+    let mut body = PMT[..28].to_vec();
+    body[8..10].fill(0xff);
+    assert_eq!(
+        Section::read(&finish(body.clone())),
+        Err(SectionError::MissingClock)
+    );
+    body[12] = 0x06;
+    assert_eq!(
+        Section::read(&finish(body.clone())),
+        Err(SectionError::MissingClock)
+    );
+    body.truncate(12);
+    assert!(Section::read(&finish(body)).is_ok());
+}
+
+#[test]
+fn private_sections_can_share_a_map_pid_even_across_packet_boundaries() {
+    let short = vec![0x80, 0x30, 1, 0xaa];
+    let long = finish(vec![0xfe, 0, 0, 0, 9, 0xc1, 0, 0, 99]);
+    let mut largest = vec![0x44; 4096];
+    largest[..3].copy_from_slice(&[0x40, 0x7f, 0xfd]);
+    for private in [short, long, largest] {
+        let data = [&[0][..], private.as_slice(), PMT].concat();
+        for limit in [2, 3, 17, 184] {
+            let mut sections = Sections::new(0x1000).unwrap();
+            let mut all = Vec::new();
+            let mut at = 0;
+            let mut cc = 0;
+            while at < data.len() {
+                let start = at == 0 || at == private.len() + 1;
+                let size = if at == 0 && limit == 184 && data.len() <= 184 {
+                    data.len()
+                } else if at <= private.len() {
+                    (private.len() + 1 - at).min(limit)
+                } else {
+                    data.len() - at
+                };
+                let mut payload = data[at..at + size].to_vec();
+                if start && at != 0 {
+                    payload.insert(0, 0);
+                }
+                let bytes = packet(0x1000, cc, start, &payload);
+                let sequence = if at == 0 {
+                    Sequence::First
+                } else {
+                    Sequence::Next
+                };
+                all.extend(sections.push(&Packet::read(&bytes).unwrap(), sequence));
+                cc = (cc + 1) & 15;
+                at += size;
+            }
+            assert_eq!(
+                all,
+                [
+                    Ok(Section::Private(private.clone().into_boxed_slice())),
+                    Section::read(PMT)
+                ]
+            );
+            assert_eq!(sections.finish(), Ok(()));
+        }
+    }
+    let mut broken = finish(vec![0x44, 0, 0, 0, 1, 0xc1, 0, 0]);
+    broken[4] ^= 1;
+    assert_eq!(Section::read(&broken), Err(SectionError::Checksum));
+    assert_eq!(
+        Section::read(&[0x80, 0x3f, 0xfe]),
+        Err(SectionError::Length)
+    );
+}

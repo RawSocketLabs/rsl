@@ -6,7 +6,7 @@ use core::fmt;
 
 use crate::Packet;
 
-/// One complete section of the program association or program map table.
+/// A complete PAT, PMT or private section.
 /// Both current and announced versions are returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -15,22 +15,32 @@ pub enum Section {
 
     /// The complete definition of one program.
     Map(ProgramMap),
+
+    /// A private section sharing a PID with program maps. Includes the
+    /// table ID and length, and the CRC when using the long syntax.
+    Private(Box<[u8]>),
 }
 
 impl Section {
     /// Largest section including the three-byte prefix and four-byte CRC.
-    pub const MAX_SIZE: usize = 1024;
+    pub const MAX_SIZE: usize = 4096;
+
+    /// Smaller limit on the PAT and PMT, also including prefix and CRC.
+    pub const MAX_PROGRAM_SIZE: usize = 1024;
 
     /// Read exactly one section, starting with its table ID. Exclude the
     /// pointer, other sections and stuffing. Use [`crate::Sections`] to
     /// extract the sections from a sequence of transport packets.
     ///
     /// # Errors
-    /// A table other than PAT or PMT, invalid framing, invalid PID,
+    /// An unsupported table ID, invalid framing, invalid PID,
     /// incomplete descriptor, inconsistent numbering or incorrect CRC.
     pub fn read(bytes: &[u8]) -> Result<Self, SectionError> {
-        if bytes.len() < 12 || Self::size(bytes)? != bytes.len() {
+        if Self::size(bytes)? != bytes.len() {
             return Err(SectionError::Length);
+        }
+        if bytes[1] & 0x80 == 0 {
+            return Ok(Self::Private(bytes.into()));
         }
         if bytes[5] & 0xc0 != 0xc0 {
             return Err(SectionError::Syntax);
@@ -38,10 +48,13 @@ impl Section {
         if Self::checksum(bytes) != 0 {
             return Err(SectionError::Checksum);
         }
-        if bytes[0] == 0 {
-            Association::read(bytes).map(Self::Association)
-        } else {
-            ProgramMap::read(bytes).map(Self::Map)
+        if bytes[6] > bytes[7] {
+            return Err(SectionError::Number);
+        }
+        match bytes[0] {
+            0 => Association::read(bytes).map(Self::Association),
+            2 => ProgramMap::read(bytes).map(Self::Map),
+            _ => Ok(Self::Private(bytes.into())),
         }
     }
 
@@ -50,14 +63,20 @@ impl Section {
         let &[id, high, low, ..] = bytes else {
             return Err(SectionError::Length);
         };
-        if !matches!(id, 0 | 2) {
-            return Err(SectionError::Table(id));
-        }
-        if high & 0xf0 != 0xb0 {
-            return Err(SectionError::Syntax);
-        }
         let size = 3 + usize::from(u16::from_be_bytes([high & 0x0f, low]));
-        if !(12..=Self::MAX_SIZE).contains(&size) {
+        let range = match id {
+            0 | 2 if high & 0xf0 == 0xb0 => 12..=Self::MAX_PROGRAM_SIZE,
+
+            // A private section can share a program map PID. The short
+            // syntax has neither extended header nor CRC.
+            0x40..=0xfe if high & 0x30 == 0x30 => {
+                let minimum = if high & 0x80 == 0 { 3 } else { 12 };
+                minimum..=Self::MAX_SIZE
+            }
+            0 | 2 | 0x40..=0xfe => return Err(SectionError::Syntax),
+            _ => return Err(SectionError::Table(id)),
+        };
+        if !range.contains(&size) {
             return Err(SectionError::Length);
         }
         Ok(size)
@@ -69,6 +88,7 @@ impl Section {
         match self {
             Self::Association(table) => table.bytes(),
             Self::Map(table) => table.bytes(),
+            Self::Private(bytes) => bytes,
         }
     }
 
@@ -135,21 +155,28 @@ pub struct Association {
 
 impl Association {
     fn read(bytes: &[u8]) -> Result<Self, SectionError> {
-        if bytes[6] > bytes[7] {
-            return Err(SectionError::Number);
-        }
         let (entries, rest) = bytes[8..bytes.len() - 4].as_chunks::<4>();
         if !rest.is_empty() {
             return Err(SectionError::Length);
         }
-        for entry in entries {
+        // At most 253 entries. Keep the number list local to this
+        // section, including the network entry, and sort it only once.
+        let mut numbers = [0; (Section::MAX_PROGRAM_SIZE - 12) / 4];
+        for (entry, number) in entries.iter().zip(&mut numbers) {
             if entry[2] & 0xe0 != 0xe0 {
                 return Err(SectionError::Syntax);
             }
-            let pid = Program::read(*entry).pid;
+            let program = Program::read(*entry);
+            *number = program.number;
+            let pid = program.pid;
             if !(16..Packet::NULL).contains(&pid) {
                 return Err(SectionError::Pid(pid));
             }
+        }
+        let numbers = &mut numbers[..entries.len()];
+        numbers.sort_unstable();
+        if let Some(pair) = numbers.windows(2).find(|pair| pair[0] == pair[1]) {
+            return Err(SectionError::RepeatedProgram(pair[0]));
         }
         Ok(Self {
             bytes: bytes.into(),
@@ -272,6 +299,12 @@ pub struct Stream<'a> {
 }
 
 impl<'a> Stream<'a> {
+    /// Timed audio and video assignments in table 2-34. The PMT can
+    /// explicitly omit a clock for private streams.
+    fn requires_clock(&self) -> bool {
+        matches!(self.stream_type, 0x01..=0x04 | 0x0f..=0x11 | 0x1b..=0x26 | 0x28..=0x2b | 0x2d..=0x2e | 0x31..=0x36)
+    }
+
     fn take(input: &mut &'a [u8]) -> Result<Self, SectionError> {
         let (&[stream_type, high, low], rest) =
             input.split_first_chunk().ok_or(SectionError::Length)?;
@@ -323,7 +356,11 @@ impl ProgramMap {
         Descriptors::take(&mut body)?.check()?;
         let streams_start = bytes.len() - 4 - body.len();
         while !body.is_empty() {
-            Stream::take(&mut body)?.descriptors.check()?;
+            let stream = Stream::take(&mut body)?;
+            if clock == Packet::NULL && stream.requires_clock() {
+                return Err(SectionError::MissingClock);
+            }
+            stream.descriptors.check()?;
         }
         Ok(Self {
             bytes: bytes.into(),
@@ -415,6 +452,12 @@ pub enum SectionError {
     /// Descriptor header or data would cross the end of its loop.
     Descriptor,
 
+    /// Two entries in one PAT version use the same program number.
+    RepeatedProgram(u16),
+
+    /// A timed program declared no PCR PID.
+    MissingClock,
+
     /// The transmitted CRC does not match.
     Checksum,
 }
@@ -432,6 +475,8 @@ impl fmt::Display for SectionError {
             Self::Number => f.write_str("invalid program or section number"),
             Self::Pid(pid) => write!(f, "invalid table reference to PID {pid:#06x}"),
             Self::Descriptor => f.write_str("descriptor crosses its loop boundary"),
+            Self::RepeatedProgram(number) => write!(f, "repeated program number {number}"),
+            Self::MissingClock => f.write_str("timed program has no clock PID"),
             Self::Checksum => f.write_str("program table CRC mismatch"),
         }
     }

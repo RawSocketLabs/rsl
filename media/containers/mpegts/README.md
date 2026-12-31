@@ -50,7 +50,9 @@ an incomplete section.
 
 `Section::read` accepts a complete PAT or PMT section of up to 1,024 bytes.
 It checks the CRC and the lengths of unknown descriptors, preserving all
-bytes. Each `Sections` holds at most one unfinished section. It skips
+bytes. A private section sharing a map PID can be up to 4,096 bytes.
+The reader checks its CRC when present and returns the whole section as
+`Section::Private`. Each `Sections` holds at most one unfinished section. It skips
 duplicates, discards partial data on loss and resumes at a known pointer.
 The [crate examples](src/lib.rs) show the packet and section calls.
 

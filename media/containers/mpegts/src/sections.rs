@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use crate::{Packet, Section, SectionError, Sequence};
 
-/// Split the payloads of one PID into PAT or PMT sections. Start anywhere
+/// Split one PID into PAT sections, or into PMT and private sections. Start anywhere
 /// in the stream. After a loss or an invalid length, wait for a pointer.
 /// Incomplete data takes at most [`Section::MAX_SIZE`] bytes.
 //~ models itu-t-h222-0#2.4.4.3
