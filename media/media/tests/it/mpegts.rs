@@ -451,3 +451,67 @@ fn the_first_directory_preserves_unrelated_continuity_history() {
         })]
     ));
 }
+
+#[test]
+fn a_usable_map_precedes_its_withdrawal_even_in_the_same_packet() {
+    let mut joined = video();
+    let empty = table(4097, vec![2, 0, 0, 0, 1, 0xc3, 0, 0, 0xff, 0xff, 0xf0, 0]);
+    joined[26..42].copy_from_slice(&empty[5..21]);
+    let mut bytes = [directory(&[1]), joined].concat();
+    for coverage in [Coverage::Whole, Coverage::UpTo { at: 376 }] {
+        let source = media::spool(&bytes[..]).unwrap();
+        assert_eq!(source.coverage(), &coverage);
+        assert_eq!(transport(&source).map(1).unwrap().version(), 0);
+        assert_eq!(source.tracks().len(), 1);
+        assert_eq!(source.notes(), []);
+        bytes.extend_from_slice(&null());
+    }
+}
+
+#[test]
+fn a_repeated_map_can_restore_a_program_on_a_shared_pid() {
+    let shared = |version: u8, counter: u8| {
+        let mut pat = table(
+            0,
+            vec![
+                0,
+                0,
+                0,
+                0,
+                42,
+                0xc1 | (version << 1),
+                0,
+                0,
+                0,
+                1,
+                0xf0,
+                1,
+                0,
+                2,
+                0xf0,
+                1,
+            ],
+        );
+        pat[3] |= counter;
+        pat
+    };
+    let mut left = table(0, vec![0, 0, 0, 0, 42, 0xc3, 0, 0, 0, 2, 0xf0, 1]);
+    left[3] |= 1;
+    let mut second = map(2, &[(1, 0x0f, &[])]);
+    second[2] = 1;
+    second[3] |= 1;
+    let bytes = [
+        shared(0, 0),
+        video(),
+        left,
+        shared(2, 2),
+        video(),
+        second,
+        null(),
+    ]
+    .concat();
+    let source = media::spool(&bytes[..]).unwrap();
+    assert_eq!(source.coverage(), &Coverage::UpTo { at: 1128 });
+    assert_eq!(source.tracks().len(), 2);
+    assert_eq!(source.notes(), []);
+}

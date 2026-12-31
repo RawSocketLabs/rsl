@@ -114,11 +114,7 @@ struct Opening {
 }
 
 impl Opening {
-    fn ready(&self) -> bool {
-        !self.nonempty.is_empty() && self.programs.all_mapped()
-    }
-
-    /// Process every table version in this packet before looking for the next.
+    /// A later section can replace a usable map even within the same packet.
     fn push(
         &mut self,
         reader: &mut Reader,
@@ -126,7 +122,7 @@ impl Opening {
         packet: &Packet<'_>,
         sequence: Sequence,
         notes: &mut Notes,
-    ) {
+    ) -> Option<MpegTs> {
         let pid = packet.pid();
         let fault = match sequence {
             Sequence::Gap { expected, found } => Some(MpegTsFault::Gap {
@@ -149,11 +145,12 @@ impl Opening {
             .associations()
             .first()
             .map(Association::transport_stream_id);
-        reader.update_programs(
-            &mut self.programs,
-            packet,
-            sequence,
-            |programs, change| match change {
+        let mut first = None;
+        reader.update_programs(&mut self.programs, packet, sequence, |programs, change| {
+            if first.is_some() {
+                return;
+            }
+            match change {
                 Ok(Change::Association) => {
                     let current = programs
                         .associations()
@@ -180,8 +177,17 @@ impl Opening {
                     let kind = MpegTsFault::Section { pid, reason };
                     notes.damaged(Fault::MpegTs { at, kind });
                 }
-            },
-        );
+            }
+            if !self.nonempty.is_empty() && programs.all_mapped() {
+                first = Some(MpegTs::snapshot(
+                    programs,
+                    &self.scrambled,
+                    at + Packet::SIZE as u64,
+                    notes,
+                ));
+            }
+        });
+        first
     }
 }
 
@@ -258,7 +264,7 @@ impl MpegTs {
         let mut opening = Opening::default();
         let mut end = 0;
         let coverage = loop {
-            if end < input.len && (end == Self::LIMIT || opening.ready()) {
+            if end < input.len && end == Self::LIMIT {
                 break Coverage::UpTo { at: end };
             }
             match reader.read(input.at, &input.bytes) {
@@ -270,8 +276,15 @@ impl MpegTs {
                     packet,
                     sequence,
                 }) => {
-                    opening.push(&mut reader, at, &packet, sequence, notes);
                     end = at + Packet::SIZE as u64;
+                    if let Some(stored) = opening.push(&mut reader, at, &packet, sequence, notes) {
+                        let coverage = if end == input.len {
+                            Coverage::Whole
+                        } else {
+                            Coverage::UpTo { at: end }
+                        };
+                        return Ok((stored, coverage));
+                    }
                 }
                 Ok(Step::Skipped { at, reason, .. }) => {
                     notes.damaged(Fault::MpegTs {
