@@ -267,6 +267,7 @@ media/scripts/h264check.py video.h264          # media-h264 must read the number
 media/scripts/h264pictures.py --random 10000   # and decode streams that the script makes up to the samples that ffmpeg does
 media/scripts/av1check.py target/release/examples/headers "$TMPDIR/av1" --random 3000    # media-av1 must read what ffmpeg does
 media/scripts/av1pictures.py target/release/examples/decode "$TMPDIR/av1p" --random 3000    # and decode what dav1d does
+media/scripts/av1argon.py target/release/examples/decode "$TMPDIR/argon.zip"   # optional AOMedia verification streams
 media/scripts/wavcheck.py "$TMPDIR/wav"        # ffmpeg must read what media-wav wrote, and media-wav find what ffmpeg does
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source

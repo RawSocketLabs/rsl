@@ -79,3 +79,23 @@ python3 -B media/scripts/av1pictures.py --filtered --clip media/codecs/av1/tests
 python3 -B media/scripts/av1pictures.py target/release/examples/decode NEW_FOLDER media/codecs/av1/tests/clips/plain.obu
 python3 -B media/scripts/av1pictures.py target/release/examples/decode OTHER_FOLDER --filtered --random 1000
 ```
+
+## Argon verification streams
+
+Keep [AOMedia's Argon AV1 archive](https://aomedia.org/av1-video-decoder-verification-tool/) outside the checkout.
+Use the original zip (tested with v2.1.1). The checker reads compressed streams and expected checksums directly
+from it. It never runs the programs in the archive. From the workspace root, with the zip at `$TMPDIR/argon.zip`:
+
+```sh
+cargo build --release -p media-av1 --example decode
+media/scripts/av1argon.py target/release/examples/decode "$TMPDIR/argon.zip" --jobs 4
+media/scripts/av1argon.py target/release/examples/decode "$TMPDIR/argon.zip" --match 'profile2_core/test15351.obu'
+```
+
+The default set includes all three core profiles, low-overhead streams and profile switches. Add `--suite special`
+for large frames, `--suite stress` for the stress cases or `--suite all` for all three sets. Malformed streams and
+large-scale tile lists are outside these sets. Each worker can use up to 4 GiB for decoding (`--memory` in bytes).
+
+The reference checksums in `md5_ref` cover the raw planes of every shown layer at operating point zero, with film
+grain applied. The example writes those samples to a pipe, so the raw frames never need a file. Any decoder error,
+damaged picture or checksum mismatch fails the check. The normal decoder still selects the best spatial layer.

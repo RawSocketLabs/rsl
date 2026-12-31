@@ -9,6 +9,8 @@
 //! Use `--annex-b` for length-delimited streams and `--all-layers` to include every spatial layer
 //! in operating point zero. Without either, the input is low-overhead and the output is the best layer.
 //! `--memory BYTES` raises or lowers the 1 GiB limit for decoded pictures and working space.
+//! Give `-` as the output to send just the raw samples to standard output. This works even for
+//! streams whose decoded pictures would take more space than is available on disk.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -45,41 +47,55 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
     };
     let stream = fs::read(from)?;
-    let to = Path::new(&to);
-    let folder = to.parent().filter(|path| !path.as_os_str().is_empty());
-    let output = NamedTempFile::new_in(folder.unwrap_or(Path::new(".")))?;
-    let mut file = BufWriter::new(output);
     let mut decoder = Decoder::new(most);
     if all_layers {
         decoder = decoder.all_layers();
     }
-    let mut refused = BTreeMap::new();
-    let mut count = 0;
     let units: &mut dyn Iterator<Item = _> = if annex_b {
         &mut Units::annex_b(&stream)
     } else {
         &mut Units::new(&stream)
     };
+    if to == "-" {
+        decode(&mut decoder, units, &mut BufWriter::new(stdout().lock()))?;
+        return Ok(());
+    }
+    let to = Path::new(&to);
+    let folder = to.parent().filter(|path| !path.as_os_str().is_empty());
+    let output = NamedTempFile::new_in(folder.unwrap_or(Path::new(".")))?;
+    let mut file = BufWriter::new(output);
+    let count = decode(&mut decoder, units, &mut file)?;
+    file.into_inner()?.persist_noclobber(to)?;
+    writeln!(stdout(), "{count} pictures")?;
+    Ok(())
+}
+
+fn decode<'a>(
+    decoder: &mut Decoder,
+    units: impl Iterator<Item = Result<media_av1::Unit<'a>, media_av1::Error>>,
+    file: &mut impl Write,
+) -> Result<usize, Box<dyn Error>> {
+    let mut refused = BTreeMap::new();
+    let mut count = 0;
     for unit in units {
         if let Err(error) = decoder.push(&unit?, None) {
             *refused.entry(error.to_string()).or_insert(0) += 1;
         }
         while let Some(shown) = decoder.next_picture() {
-            write(&mut file, &shown, count)?;
+            write(file, &shown, count)?;
             count += 1;
         }
     }
     decoder.finish();
     while let Some(shown) = decoder.next_picture() {
-        write(&mut file, &shown, count)?;
+        write(file, &shown, count)?;
         count += 1;
     }
     for (error, units) in refused {
         writeln!(stderr(), "{units} units refused: {error}")?;
     }
-    file.into_inner()?.persist_noclobber(to)?;
-    writeln!(stdout(), "{count} pictures")?;
-    Ok(())
+    file.flush()?;
+    Ok(count)
 }
 
 fn write(file: &mut impl Write, shown: &Shown, index: usize) -> io::Result<()> {
