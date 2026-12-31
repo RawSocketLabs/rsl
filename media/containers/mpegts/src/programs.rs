@@ -171,6 +171,14 @@ impl Programs {
             .filter(|p| !p.is_network())
     }
 
+    /// Whether every listed program has a current map. A network entry
+    /// does not need a map. False for a directory with no programs.
+    #[must_use]
+    pub fn all_mapped(&self) -> bool {
+        !self.maps.is_empty()
+            && self.maps.len() + usize::from(self.network_pid().is_some()) == self.assignments.len()
+    }
+
     /// Network information PID, if one was assigned.
     #[must_use]
     pub fn network_pid(&self) -> Option<u16> {

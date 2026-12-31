@@ -32,6 +32,24 @@ wrong frame count. The reader exposes the original bytes even for damaged and
 scrambled packets. It neither decrypts them nor searches for sync in an
 unaligned input. Remove external prefixes and parity before calling it.
 
+## Read a file in windows
+
+For a file of known length, construct `Reader::new(len)` and call
+`read(offset, bytes)` with any window. On `Step::Need(range)`, supply
+a window containing that range. A large buffer handles many calls.
+A pipe can retain the overlap between requests and read only the new bytes.
+
+`Step::Packet` includes the sync byte's offset and a continuity check.
+`Step::Skipped` names a malformed packet. Discard any unfinished data on
+that PID, or on all PIDs when the sync byte was damaged. The next readable
+packet on each affected PID starts a new sequence, even if its discontinuity
+flag is set. A second missing sync byte in a row or a truncated final packet
+stops the reader with the offset of the fault.
+
+The reader requests at most 189 bytes. It uses the extra byte to check the
+next sync position after an error. It never scans inside the payload for
+something resembling a header.
+
 ## Find a program's streams
 
 To see the programs and their clock and stream PIDs at the end of a file,
@@ -57,7 +75,8 @@ Feed `Programs::push` each packet and its continuity result. Read `entries()`
 again on `Change::Association`, and `map(number)` on `Change::Map`. Several
 changes can arrive together. Lookups see the state after the entire packet.
 `finish()` reports incomplete data and leaves the current maps available.
-Use a fresh `Programs` when switching files.
+Use a fresh `Programs` when switching files. `all_mapped()` tells you when
+a nonempty directory has current maps for every program.
 
 ## Inspect individual table sections
 

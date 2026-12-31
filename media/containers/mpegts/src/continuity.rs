@@ -113,6 +113,8 @@ impl Continuity {
     /// Compare and remember a packet. The packet after a gap is checked
     /// against the received counter, so a single loss yields one gap.
     /// A retransmission takes precedence over a repeated discontinuity flag.
+    /// Without prior state, the first undamaged packet returns [`Sequence::First`]
+    /// even when it signals a discontinuity. Its flags remain on the packet.
     #[must_use]
     pub fn check(&mut self, packet: &Packet<'_>) -> Sequence {
         let pid = packet.pid();
@@ -131,18 +133,14 @@ impl Continuity {
                     repeated: false,
                     jumped: false,
                 });
-                if packet
-                    .adaptation()
-                    .is_some_and(super::Adaptation::discontinuity)
-                {
-                    Sequence::Discontinuity {
-                        counter_jump: false,
-                    }
-                } else {
-                    Sequence::First
-                }
+                Sequence::First
             }
         }
+    }
+
+    /// Forget the packet on a PID that could not be parsed.
+    pub(crate) fn forget(&mut self, pid: u16) {
+        self.previous.remove(&pid);
     }
 
     /// Forget the counters and duplicate history of all PIDs.

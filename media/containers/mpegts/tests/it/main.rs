@@ -2,6 +2,7 @@
 
 mod pes;
 mod programs;
+mod reader;
 mod sections;
 
 use media_mpegts::{ClockReference, Continuity, Error, Packet, Sequence};

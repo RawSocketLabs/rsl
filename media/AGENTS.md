@@ -20,6 +20,8 @@ and makes thumbnails of video and images.
   and maps. An incomplete replacement leaves the last complete table available. `Pes` streams borrowed
   payload fragments from a chosen audio or video PID. It stores at most a split header and keeps the
   original PTS and DTS separate. These are PES boundaries, which need not coincide with frame boundaries.
+  `Reader` requests aligned packets in order. After one bad sync byte it checks the next position before
+  resuming, and reports that all partial data may have been lost.
 - `containers/matroska/` (`media-matroska`) — reads Matroska and WebM, and copies blocks into new
   files. `Reader` takes bytes at known offsets and gives `Event`s; it asks for headers and never for
   frames. `Index` takes the blocks of a new file, all before the first byte of it, and gives a `Plan`: which

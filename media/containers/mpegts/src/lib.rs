@@ -55,6 +55,7 @@ mod adaptation;
 mod continuity;
 mod pes;
 mod programs;
+mod reader;
 mod section;
 mod sections;
 
@@ -65,6 +66,7 @@ use bnb::{bitfield, u2, u4, u13};
 pub use continuity::{Continuity, Sequence};
 pub use pes::{Pes, PesEnd, PesError, PesEvent, PesHeader};
 pub use programs::{Change, Programs};
+pub use reader::{ReadError, Reader, Step};
 pub use section::{
     Association, Descriptor, Descriptors, Program, ProgramMap, Section, SectionError, Stream,
 };
