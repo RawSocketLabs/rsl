@@ -286,3 +286,55 @@ fn what_can_go_wrong_with_what_goes_into_a_pipe() {
         (Action::Copy, folder.path("talk.mp4"))
     );
 }
+
+#[test]
+fn the_original_includes_every_byte_regardless_of_inspection() {
+    let folder = Folder::with_clip("talk.mp4");
+    let path = folder.path("talk.mp4");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.extend_from_slice(&[0, 1, 2]);
+    fs::write(&path, &bytes).unwrap();
+    let opened = folder.open("talk.mp4");
+    let spooled = media::spool(Pipe::new(&bytes)).unwrap();
+    for source in [&opened, &spooled, &spooled] {
+        let mut out = Vec::new();
+        source.write_original(&mut out).unwrap();
+        assert_eq!(out, bytes);
+        let error = source.write_original(Closing(100)).unwrap_err();
+        assert!(is_io(&error, Action::Write, IoErrorKind::BrokenPipe));
+    }
+    fs::write(&path, b"changed").unwrap();
+    let mut sink = Vec::new();
+    let error = opened.write_original(&mut sink).unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::Changed));
+    assert_eq!(sink, [] as [u8; 0]);
+    spooled.write_original(&mut sink).unwrap();
+    assert_eq!(sink, bytes);
+}
+
+#[test]
+fn check_the_original_after_the_last_write_too() {
+    /// Change the source when the caller flushes this sink.
+    struct Replace(std::path::PathBuf);
+
+    impl Write for Replace {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            fs::write(&self.0, b"changed")
+        }
+    }
+
+    let folder = Folder::with_clip("talk.mp4");
+    let source = folder.open("talk.mp4");
+    let planned = source.plan(folder.path("other.mkv")).unwrap();
+    fs::write(folder.path("other.mkv"), b"unrelated").unwrap();
+    let error = planned.result().write_original(io::sink()).unwrap_err();
+    assert!(is_io(&error, Action::Copy, IoErrorKind::NotFound));
+    let error = source
+        .write_original(Replace(folder.path("talk.mp4")))
+        .unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::Changed));
+}

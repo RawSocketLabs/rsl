@@ -815,18 +815,59 @@ impl<To> Plan<To> {
 
     /// Writes the whole file to `out`, which errors call `to`.
     pub(crate) fn copy(&self, out: impl Write, to: &Path) -> Result<(), Error> {
+        self.output
+            .copy(&self.from, self.prepared.as_ref(), out, to)
+    }
+}
+
+impl Source {
+    /// Stream the original bytes to a writer, including metadata, padding
+    /// and any unrecognized or damaged parts. This works for both named
+    /// files and [spooled input](crate::spool). For example, use a digest
+    /// writer to identify the input to an edit.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/clips/talk.mp4"));
+    /// let source = media::spool(&bytes[..])?;
+    /// let mut original = Vec::new();
+    /// source.write_original(&mut original)?;
+    /// assert_eq!(original, bytes[..]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// If the source has changed, is a planned [result](Plan::result)
+    /// without original bytes, or reading, writing or flushing fails.
+    /// A final check can still fail after all bytes have reached the writer.
+    pub fn write_original(&self, out: impl Write) -> Result<(), Error> {
+        Output::contiguous(self.size()).copy(self.origin(), None, out, Origin::Planned(None).name())
+    }
+}
+
+impl Output {
+    /// Read only from the original file or prepared spool associated with
+    /// this output. Check the original again after the writer has flushed.
+    fn copy(
+        &self,
+        from: &Origin,
+        prepared: Option<&Prepared>,
+        out: impl Write,
+        to: &Path,
+    ) -> Result<(), Error> {
         let writing = |error: io::Error| Error::new(Action::Write, to, error);
-        let reading = |kind: ErrorKind| Error::new(Action::Copy, self.from.name(), kind);
-        let source = self.from.open().map_err(reading)?;
+        let reading = |kind: ErrorKind| Error::new(Action::Copy, from.name(), kind);
+        let source = from.open().map_err(reading)?;
         let mut out = BufWriter::with_capacity(BUFFER, out);
-        let (data, original) = match &self.prepared {
+        let (data, original) = match prepared {
             Some(samples) => (samples.read(), Some(source)),
             None => (source, None),
         };
         let mut pieces = BufReader::new(data);
         let mut buffer = vec![0; BUFFER];
         let mut at = 0;
-        for (new, piece) in self.output.parts() {
+        for (new, piece) in self.parts() {
             out.write_all(new).map_err(writing)?;
             if piece.is_empty() {
                 continue;
@@ -851,8 +892,7 @@ impl<To> Plan<To> {
             }
         }
         out.flush().map_err(writing)?;
-        self.from
-            .check(original.as_ref().unwrap_or_else(|| pieces.get_ref()))
+        from.check(original.as_ref().unwrap_or_else(|| pieces.get_ref()))
             .map_err(reading)
     }
 }
