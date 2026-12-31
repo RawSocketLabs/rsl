@@ -1,5 +1,5 @@
 //! Decodes AV1, the video codec of the Alliance for Open Media. So far that is what a stream says about any of its frames, and
-//! the pictures of keyframes without filters.
+//! the pictures of keyframes and independent intra-only frames without filters.
 //!
 //! [`Decoder`] makes pictures. Most encoders use at least one of the filters that it can't do yet, or have frames that depend
 //! on others. It refuses those with [`Error::Unsupported`], so that no picture is quietly wrong.

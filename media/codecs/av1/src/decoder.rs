@@ -17,8 +17,8 @@ const OUTPUTS: usize = 8;
 
 /// Decodes pictures from the units of a stream.
 ///
-/// So far, these are keyframes, and only without the filters that most encoders use. Anything else is refused with
-/// [`Error::Unsupported`].
+/// Decodes keyframes and independent intra-only frames. Frames that need other frames, filters, upscaling or film grain,
+/// and blocks copied within a frame, still give [`Error::Unsupported`].
 ///
 /// ```no_run
 /// use media_av1::{Decoder, Units};

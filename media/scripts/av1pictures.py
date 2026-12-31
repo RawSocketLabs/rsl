@@ -129,9 +129,7 @@ def expected(stream, filters):
     settings.filters = filters
     settings.logger = Pair()
     context = c_void_p()
-    assert dav1d.dav1d_open(byref(context), byref(settings)) == 0
     data = Data()
-    ctypes.memmove(dav1d.dav1d_data_create(byref(data), len(stream)), stream, len(stream))
     pictures, errors = [], 0
 
     def take():
@@ -147,20 +145,32 @@ def expected(stream, filters):
                 if errors > 1000:
                     return
                 continue
-            pictures.append(planes(picture))
-            dav1d.dav1d_picture_unref(byref(picture))
+            try:
+                pictures.append(planes(picture))
+            finally:
+                dav1d.dav1d_picture_unref(byref(picture))
 
-    while data.size:
-        result = dav1d.dav1d_send_data(context, byref(data))
-        if result not in (0, AGAIN):
-            errors += 1
-            if data.size:
-                dav1d.dav1d_data_unref(byref(data))
-            break
+    result = dav1d.dav1d_open(byref(context), byref(settings))
+    if result:
+        raise RuntimeError(f"dav1d_open returned {result}")
+    try:
+        if stream:
+            target = dav1d.dav1d_data_create(byref(data), len(stream))
+            if not target:
+                raise MemoryError("dav1d_data_create")
+            ctypes.memmove(target, stream, len(stream))
+        while data.size:
+            result = dav1d.dav1d_send_data(context, byref(data))
+            if result not in (0, AGAIN):
+                errors += 1
+                break
+            take()
         take()
-    take()
-    dav1d.dav1d_close(byref(context))
-    return pictures, errors
+        return pictures, errors
+    finally:
+        if data.ref:
+            dav1d.dav1d_data_unref(byref(data))
+        dav1d.dav1d_close(byref(context))
 
 
 class Made(av1check.Made):

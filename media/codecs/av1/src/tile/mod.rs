@@ -310,6 +310,7 @@ impl<'a, S: Pixel> Tile<'a, S> {
                 }
                 self.start_superblock(width, (row, column));
                 self.read_partition(size, row, column)?;
+                self.symbols.check()?;
             }
         }
         Ok(())

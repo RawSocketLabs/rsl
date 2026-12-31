@@ -1,7 +1,7 @@
 [package]
 name = "media-av1"
 version = "0.1.0"
-description = "Decodes AV1, the video codec: so far the headers of all frames, and the pictures of keyframes without filters"
+description = "Reads AV1 headers and decodes keyframes and independent intra-only frames without filters"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

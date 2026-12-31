@@ -130,24 +130,32 @@ fn tiles_that_are_lost_or_broken_are_gray() {
 /// What was decoded before a tile breaks stays, but nothing of the superblock in which it does.
 #[test]
 fn a_tile_is_gray_from_where_it_breaks() {
-    let mut decoder = started(4, 0);
     let whole = Shot {
         tiles: "1 0",
         ..Shot::KEY
     };
-    let unit = whole.put().unit_with(FRAME, &[0x3D]);
-    assert_eq!(push(&mut decoder, &unit, 1), Err(Error::Short));
-    let shown = decoder.next_picture().unwrap();
-    let Picture::Eight(picture) = &shown.picture else {
-        panic!("samples of 16 bits");
-    };
-    for (plane, side) in [(0, 64), (1, 32), (2, 32)] {
-        for row in picture.plane(plane).rows() {
-            assert!(row[side..].iter().all(|sample| *sample == 128));
+    for (columns, shot, bytes, complete) in [
+        (4, whole, &DARK[..], 1),
+        (4, whole, &[0x3D][..], 0),
+        (1, Shot::KEY, &[0x3D][..], 0),
+    ] {
+        let mut decoder = started(columns, 0);
+        let unit = shot.put().unit_with(FRAME, bytes);
+        assert_eq!(push(&mut decoder, &unit, 1), Err(Error::Short));
+        let shown = decoder.next_picture().unwrap();
+        let Picture::Eight(picture) = &shown.picture else {
+            panic!("samples of 16 bits");
+        };
+        for (plane, side) in [(0, 64), (1, 32), (2, 32)] {
+            for row in picture.plane(plane).rows() {
+                assert!(row[complete * side..].iter().all(|sample| *sample == 128));
+            }
         }
+        if complete == 1 {
+            assert_eq!(picture.plane(0).row(0)[0], 126);
+        }
+        assert!(shown.is_damaged);
     }
-    assert_eq!(picture.plane(0).row(0)[0], 107);
-    assert!(shown.is_damaged);
 }
 
 #[test]

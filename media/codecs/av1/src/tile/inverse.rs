@@ -1,7 +1,7 @@
 //! Turns the values of a transform back into samples, or rather into what the prediction was off by (section 7.13).
 
 use core::array;
-use core::ops::{BitXor, Shl, Shr};
+use core::ops::{BitAnd, BitXor, Shl, Shr};
 
 use crate::tile::canvas::{Area, Pixel};
 use crate::tile::size::TransformSize;
@@ -36,8 +36,9 @@ const HALF_ROOT: i32 = 2896;
 
 /// Rounds a number that has `bits` more fractional bits than wanted (`Round2`).
 fn rounded(value: i32, bits: u32) -> i32 {
+    // An ADST4 sum may have no room for adding half before shifting.
     let half = 1_i32.shl(bits).shr(1_u32);
-    value.wrapping_add(half).shr(bits)
+    value.shr(bits) + i32::from(value.bitand(half) != 0)
 }
 
 /// `value` times a factor.
@@ -589,5 +590,20 @@ impl Inverse<'_> {
             2 | 3 | 5 | 7 => 1,
             _ => 2,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Lines;
+
+    #[test]
+    fn a_sine_sum_can_fill_all_32_bits_before_rounding() {
+        // A row of a 12-bit DCT_ADST at qindex 1. Its first sum is 2_147_483_637.
+        let mut lines = Lines::<1>::new(20);
+        lines.at[1][0] = 22_420 * 13;
+        lines.at[2][0] = 23_723 * 13;
+        lines.undo_4_sines();
+        assert_eq!(lines.at[0][0], 524_288);
     }
 }
