@@ -200,6 +200,26 @@ Default to adjacent tagging. `Ready` writes `{"type":"Ready"}`, `Count(7)` write
 `{"type":"Count","data":7}`, and `Moved { x: 3, y: 5 }` writes
 `{"type":"Moved","data":{"x":3,"y":5}}`. Other layouts and naming controls remain open.
 
+## Macro cooperation evidence
+
+On 2026-12-31, an isolated `cargo check --offline` with Rust 1.100.0 against
+`60ede716` used `bnb` without default features and XML with defaults. Each attribute
+compiled alone. Both orders together produced E0592 for `to_bytes`, `decode_prefix`
+and `decode_exact`, even with both builders disabled.
+
+```rust,ignore
+#[bnb::bin(big, no_builder)]
+#[xml::xml(no_builder)]
+pub struct Event {
+    pub id: u32,
+}
+```
+
+The [binary decoder](../../codecs/bitsandbytes/bnb-macros/src/bitstream/generate/entry_points.rs)
+and [XML macro](../../codecs/xml/macros/src/lib.rs) both emit inherent methods.
+Any shared-type design needs a way to suppress or separate these methods while
+preserving standalone callers. The probe covered only a plain named struct.
+
 ## Open design work
 
 1. **Recursive schemas.** Decide how compatibility checks track recursive pairs
@@ -207,8 +227,9 @@ Default to adjacent tagging. `Ready` writes `{"type":"Ready"}`, `Count(7)` write
 2. **Macro cooperation.** Compare separate wire types with stacking attributes on
    one type. Both [bnb](../../codecs/bitsandbytes/bnb-macros/src/bitstream/bin/structs/named.rs)
    and [XML](../../codecs/xml/macros/src/lib.rs) generate builders and support
-   `no_builder`. Check expansion order, stripped attributes, method conflicts and custom
-   codecs whose mappings cannot be inferred. Combined expansion remains unverified.
+   `no_builder`. Decide who generates builders and how each macro exports mapping
+   metadata before stripping attributes. Handle custom codecs whose mappings
+   cannot be inferred.
 3. **Packaging and tooling.** Compare independent crates with a feature-gated facade.
    Decide how to retain supported snapshots and permanent reservations, distinguish
    semantic changes from Rust refactors, and handle concurrent ID allocation.
