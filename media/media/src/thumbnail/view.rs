@@ -10,7 +10,7 @@ use crate::orientation::Orientation;
 use crate::{Codec, Matroska, Mp4, Refusal};
 
 /// How the container says that pictures are to be shown.
-pub(super) struct View {
+pub(crate) struct View {
     video: Video,
 
     shape: Shape,
@@ -42,7 +42,7 @@ pub(super) struct Bounds {
 
 impl View {
     /// That of the track at `index` with this one of its setups.
-    pub(super) fn of_mp4(stored: &Mp4, index: usize, setup: usize) -> Result<Self, Refusal> {
+    pub(crate) fn of_mp4(stored: &Mp4, index: usize, setup: usize) -> Result<Self, Refusal> {
         let track = &stored.tracks[index];
         let entry = track.entries.get(setup);
         let entry = entry.ok_or_else(|| Refusal::Setup("video".into()))?;
@@ -77,7 +77,7 @@ impl View {
         })
     }
 
-    pub(super) fn of_matroska(
+    pub(crate) fn of_matroska(
         stored: &Matroska,
         index: usize,
         setup: Option<&[u8]>,
@@ -218,6 +218,36 @@ impl View {
         let mut rendering = most.rendering((width, height), shape, hidden, self.orientation()?);
         rendering.source_siting = self.siting(format.siting);
         Ok(rendering)
+    }
+
+    /// What a new bitstream has to signal when carrying the samples unchanged.
+    pub(crate) fn for_encoding(
+        &self,
+        format: &Format,
+        pixels: Option<(u64, u64)>,
+    ) -> Result<Format, Refusal> {
+        let size = (format.width, format.height);
+        let square = match self.shape {
+            Shape::Unsaid => pixels.is_none_or(|(x, y)| x == y),
+            Shape::Pixel(x, y) => x == y,
+            Shape::Whole(w, h) => {
+                u64::from(w) * u64::from(format.height) == u64::from(h) * u64::from(format.width)
+            }
+        };
+        if !square
+            || self.video.alpha_mode != 0
+            || self.orientation()? != Orientation::default()
+            || self.cropped(size) != Some(size)
+        {
+            return Err(Refusal::VideoDisplay);
+        }
+        let mut output = *format;
+        output.color = self.color().or(format.color);
+        let siting = self.siting(format.siting);
+        if siting != Siting::Unspecified {
+            output.siting = siting;
+        }
+        Ok(output)
     }
 
     fn orientation(&self) -> Result<Orientation, Refusal> {

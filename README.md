@@ -40,7 +40,8 @@ no cross-repo version pinning to keep in sync.
   terms, saying what is damaged and what was not read. Remuxes them and takes out tracks without
   coding anything anew, cuts them to a range of time, and turns MP4 and Matroska files into each other.
   Converts FLAC and WAV files, Opus in Ogg files, and tracks of FLAC, Opus and PCM, to WAV and FLAC.
-  Makes PNG and JPEG thumbnails of AV1, H.264, HEVC, VP9 and Motion JPEG video, and of images.
+  Encodes AV1, H.264, HEVC and VP9 video as H.264 in MP4 or Matroska. Makes PNG and JPEG thumbnails
+  of these videos, Motion JPEG and still images.
   The crates after the next are what it is built on.
 - **`media-cli`** (`media/cli`) — the program `rmedia`: `rmedia inspect` prints what `media` says of a
   file, as a table or as JSON, `cut`, `extract` and `remux` make new ones, and `convert` turns FLAC,

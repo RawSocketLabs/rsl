@@ -315,7 +315,11 @@ impl Caveat {
 impl<To> Plan<To> {
     /// One line on what is taken of which file.
     fn write_origin(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("copies ")?;
+        f.write_str(if self.encoded.is_some() {
+            "encodes "
+        } else {
+            "copies "
+        })?;
         if self.tracks().len() < self.of_tracks {
             f.write_str(if self.tracks().len() == 1 {
                 "track "
@@ -427,6 +431,10 @@ impl fmt::Display for Caveat {
             Self::MissingPicture { track } => write!(
                 f,
                 "missing picture: the one at that time is missing in track {track}, and this is another"
+            ),
+            Self::VideoDepth { track, bits: (y, c) } => write!(
+                f,
+                "track {track} was rounded from {y}-bit luma and {c}-bit chroma to 8 bits"
             ),
             Self::Uncropped { track } => write!(
                 f,

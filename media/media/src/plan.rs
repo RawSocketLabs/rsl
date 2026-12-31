@@ -13,7 +13,7 @@ use media_types::Span;
 use crate::exact::Exact;
 use crate::input::Input;
 use crate::new_file::NewFile;
-use crate::origin::{Origin, Reading};
+use crate::origin::{Origin, Reading, Spool};
 use crate::output::Output;
 use crate::remux::{FromMp4, Remux, Remuxed};
 use crate::scan::Scan;
@@ -35,6 +35,9 @@ pub struct Plan<To = PathBuf> {
     to: To,
 
     pub(crate) from: Origin,
+
+    /// Encoded samples, if the output pieces refer to them instead of the input.
+    pub(crate) encoded: Option<Spool>,
 
     output: Output,
     result: Source,
@@ -210,6 +213,15 @@ pub enum Caveat {
     DamagedPicture {
         /// The track. `None` if the source is an image.
         track: Option<u32>,
+    },
+
+    /// H.264 conversion rounded samples to the output precision.
+    VideoDepth {
+        /// The track.
+        track: u32,
+
+        /// Source luma and chroma bit depths.
+        bits: (u8, u8),
     },
 
     /// The source says that some edges of its pictures are not to be shown, but the picture has another size than it says.
@@ -425,6 +437,7 @@ impl Plan<Container> {
         Ok(Plan {
             to,
             from: self.from,
+            encoded: self.encoded,
             output: self.output,
             result,
             tracks: self.tracks,
@@ -600,6 +613,17 @@ impl Plan<Container> {
         Self::of_remuxed(source, made?, file, to)
     }
 
+    pub(crate) fn encoded(
+        source: &Source,
+        made: Remuxed,
+        samples: Spool,
+        to: Container,
+    ) -> Result<Self, ErrorKind> {
+        let mut plan = Self::of_remuxed(source, made, samples.read(), to)?;
+        plan.encoded = Some(samples);
+        Ok(plan)
+    }
+
     fn of_remuxed(
         source: &Source,
         made: Remuxed,
@@ -618,6 +642,7 @@ impl Plan<Container> {
         Ok(Self {
             to,
             from: source.origin().clone(),
+            encoded: None,
             output,
             result,
             tracks,
@@ -700,7 +725,11 @@ impl<To> Plan<To> {
         let reading = |kind: ErrorKind| Error::new(Action::Copy, self.from.name(), kind);
         let source = self.from.open().map_err(reading)?;
         let mut out = BufWriter::with_capacity(BUFFER, out);
-        let mut pieces = BufReader::new(source);
+        let (data, original) = match &self.encoded {
+            Some(samples) => (samples.read(), Some(source)),
+            None => (source, None),
+        };
+        let mut pieces = BufReader::new(data);
         let mut buffer = vec![0; BUFFER];
         let mut at = 0;
         for (new, piece) in self.output.parts() {
@@ -728,7 +757,9 @@ impl<To> Plan<To> {
             }
         }
         out.flush().map_err(writing)?;
-        self.from.check(pieces.get_ref()).map_err(reading)
+        self.from
+            .check(original.as_ref().unwrap_or_else(|| pieces.get_ref()))
+            .map_err(reading)
     }
 }
 

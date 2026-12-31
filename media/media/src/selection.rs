@@ -230,6 +230,12 @@ impl Source {
         self.all().convert_as(container)
     }
 
+    /// Encode one video track into a new, video-only file.
+    /// Use [`Self::keep`] to choose among several video tracks.
+    pub fn h264(&self) -> crate::H264<'_> {
+        self.all().h264()
+    }
+
     const fn all(&self) -> Selection<'_> {
         Selection {
             source: self,
@@ -308,6 +314,11 @@ impl<'a> Selection<'a> {
     /// As for [`convert`](Self::convert), except for what is about the name.
     pub fn convert_as(&self, container: Container) -> Result<Conversion<Container>, Error> {
         Conversion::new(self, container)
+    }
+
+    /// Encode the selected video as H.264. The output contains only this video.
+    pub fn h264(&self) -> crate::H264<'a> {
+        crate::H264::new(self.clone())
     }
 
     pub(crate) const fn source(&self) -> &'a Source {

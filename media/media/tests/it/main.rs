@@ -11,6 +11,7 @@ mod damage;
 mod describe;
 mod flac;
 mod flac_file;
+mod h264;
 mod images;
 mod in_fragments;
 mod movie;

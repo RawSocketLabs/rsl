@@ -8,6 +8,8 @@ mod shot;
 mod still;
 mod view;
 
+pub(crate) use view::View;
+
 use std::fmt;
 use std::io::Write;
 use std::path::PathBuf;

@@ -86,6 +86,26 @@
 //! about damage, and about sound that starts late. A part of a WAV or FLAC file is made in the same way, with
 //! [`Source::range`].
 //!
+//! A video track can become a video-only MP4 or Matroska file. This encodes the displayed pictures
+//! in order, including a picture already on screen at the start of a cut. For example, to take the
+//! first second of a video and make every tenth picture independently decodable,
+//!
+//! ```
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # std::env::set_current_dir("tests/clips")?;
+//! # let folder = tempfile::tempdir()?;
+//! # let new = folder.path().join("first.mp4");
+//! use std::time::Duration;
+//! media::open("talk.webm")?.range(..Duration::from_secs(1))
+//!     .h264().key_interval(10).plan(&new)?.run()?;
+//! # assert_eq!(media::open(new)?.tracks().len(), 1);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! [`H264::plan_as`] describes the supported pictures and containers. Planning writes the encoded
+//! samples to temporary storage. [`Plan::write`] can then send the complete file to a pipe.
+//!
 //! # Thumbnails
 //!
 //! A PNG or JPEG file of one of the pictures of a video, in the size and colors that a web page or a file manager needs:
@@ -123,7 +143,7 @@
 //! - MP4, Matroska and `WebM` files can become one another, except that a Matroska file can't become a `WebM`
 //!   one yet. A `QuickTime` file can become a Matroska one. Nothing else can become a `QuickTime` file. Only a new
 //!   MP4 file can have fragments.
-//! - Only FLAC, Opus and whole numbers without compression can be converted, and only to WAV or FLAC: no AAC yet, and
+//! - For sound, only FLAC, Opus and whole numbers without compression can be converted, and only to WAV or FLAC. No AAC yet, and
 //!   no floating point. Names, languages and other metadata are left behind.
 //! - Of an Ogg file, whose name mostly ends in `.opus` or `.ogg`, only Opus can be converted, and nothing else can be
 //!   made yet. How long it lasts is known for Opus, and for Vorbis and FLAC that weren't cut out of something longer, unless one ends
@@ -161,6 +181,7 @@ mod conversion;
 mod error;
 mod exact;
 mod flac;
+mod h264;
 mod hevc;
 mod input;
 mod language;
@@ -191,6 +212,7 @@ pub use container::Container;
 pub use conversion::Conversion;
 pub use error::{Action, Error, ErrorKind, Refusal};
 pub use flac::Flac;
+pub use h264::H264;
 pub use matroska::Matroska;
 pub use media_av1;
 pub use media_flac;

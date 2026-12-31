@@ -147,7 +147,12 @@ impl Spool {
                 Err(error) => return Err(reading(error)),
             }
         }
-        Ok((Self(Arc::new(Mutex::new(file))), len))
+        Ok((Self::from_file(file), len))
+    }
+
+    /// Adopt a completed temporary file. Each reader starts at byte zero.
+    pub(crate) fn from_file(file: File) -> Self {
+        Self(Arc::new(Mutex::new(file)))
     }
 
     pub(crate) fn read(&self) -> Reading {

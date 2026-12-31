@@ -131,7 +131,7 @@ pub enum ErrorKind {
     #[error("it has no {0} track")]
     NoTrackOf(Kind),
 
-    /// Only sound can be converted, and there is none in what was asked for.
+    /// No sound was selected for audio conversion.
     #[error("there is no sound in what was asked for")]
     NoSound,
 
@@ -265,6 +265,10 @@ pub enum ErrorKind {
     #[error(".wav and .flac files can't be made by copying yet, only by converting")]
     NeedsConversion,
 
+    /// An H.264 video needs an MP4 or Matroska destination.
+    #[error("H.264 video needs an .mp4 or .mkv file")]
+    VideoContainer,
+
     /// It can't be converted into that kind of file yet.
     #[error("only .wav and .flac files can be made by converting yet")]
     OtherConversion,
@@ -286,6 +290,28 @@ pub enum Refusal {
     /// parentheses.
     #[error("{0} can't be moved to another kind of file yet")]
     Codec(String),
+
+    /// The H.264 encoder cannot represent these pictures.
+    #[error(transparent)]
+    H264Encode(#[from] media_h264::EncodeError),
+
+    /// Switching descriptions would require a fresh decoder and possibly a new output setup.
+    #[error("video conversion needs one sample description throughout the track")]
+    VideoSetups,
+
+    /// The source needs tone mapping for 8-bit output.
+    #[error("H.264 conversion needs standard dynamic range video")]
+    VideoHdr,
+
+    /// The input needs a display transform before it can be encoded.
+    #[error(
+        "video conversion needs upright, progressive pictures with square pixels and no extra cropping or transparency"
+    )]
+    VideoDisplay,
+
+    /// One or more expected pictures are missing or damaged.
+    #[error("the video has missing or damaged pictures")]
+    DamagedVideo,
 
     /// This codec can't be decoded yet. The name that the source has for it is in parentheses.
     #[error("{0} can't be decoded yet")]
