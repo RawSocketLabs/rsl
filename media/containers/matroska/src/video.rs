@@ -16,6 +16,10 @@ pub struct Video {
     /// Height of the coded picture in pixels.
     pub height: u32,
 
+    /// `AlphaMode`: 0 by default, 1 if the [codec addition](crate::Element::codec_addition)
+    /// contains transparency. Other values are retained as stored.
+    pub alpha_mode: u64,
+
     /// What is not to be shown of it.
     pub crop: Crop,
 
@@ -234,6 +238,7 @@ impl Video {
         Self {
             width,
             height,
+            alpha_mode: 0,
             crop: Crop {
                 top: 0,
                 bottom: 0,
@@ -262,6 +267,7 @@ impl Video {
 
     pub(crate) fn read(video: &Field<'_>, notes: &mut Notes) -> Result<Self, Error> {
         let (mut width, mut height, mut color, mut projection) = (None, None, None, None);
+        let mut alpha_mode = None;
         let (mut top, mut bottom, mut left, mut right) = (None, None, None, None);
         let (mut shown_width, mut shown_height, mut unit) = (None, None, None);
         let mut size = Vec::new();
@@ -271,6 +277,7 @@ impl Video {
                 // This means the default.
                 Id::DISPLAY_WIDTH | Id::DISPLAY_HEIGHT | Id::DISPLAY_UNIT
                     if child.bytes.is_empty() => {}
+                Id::ALPHA_MODE => notes.fill(&child, &mut alpha_mode, Field::uint),
                 Id::PIXEL_WIDTH => notes.fill(&child, &mut width, Field::nonzero_u32),
                 Id::PIXEL_HEIGHT => notes.fill(&child, &mut height, Field::nonzero_u32),
                 Id::PIXEL_CROP_TOP => notes.fill_or_default(&child, &mut top, Field::fitting),
@@ -308,6 +315,7 @@ impl Video {
             left: left.unwrap_or(0),
             right: right.unwrap_or(0),
         };
+        read.alpha_mode = alpha_mode.unwrap_or(0);
         read.color = color;
         read.projection = projection;
         let unit = unit.map_or(Unit::Pixels, Unit::from);

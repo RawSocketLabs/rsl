@@ -254,11 +254,12 @@ fn a_track_that_could_not_be_read_back_is_refused() {
     fn projection(track: &mut NewTrack) -> &mut Projection {
         video(track).projection.as_mut().unwrap()
     }
-    let cases: [(Id, Change); 20] = [
+    let cases: [(Id, Change); 21] = [
         (Id::TRACK_UID, |track| track.uid = 0),
         (Id::TRACK_TYPE, |track| track.kind = Kind::Other(0)),
         (Id::DEFAULT_DURATION, |track| track.frame = Some(0)),
         (Id::PIXEL_WIDTH, |track| video(track).width = 0),
+        (Id::ALPHA_MODE, |track| video(track).alpha_mode = 1),
         (Id::SAMPLING_FREQUENCY, |track| {
             track.audio.as_mut().unwrap().rate = 0.0;
         }),

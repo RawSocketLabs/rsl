@@ -163,8 +163,12 @@ impl Entry {
     /// [`WriteError::Unstorable`] if a [`Reader`](crate::Reader) would not read all of it back as it was given:
     /// a `uid` or picture size of zero, say, or [`Kind::Other`] with the number of a kind that has a name. Also
     /// if the codec or language has anything but printable ASCII in it, or if the pictures are not flat, which
-    /// takes more than this crate writes.
+    /// takes more than this crate writes. A new track cannot declare alpha because
+    /// its packets cannot supply block additions. Copied entries and blocks retain both.
     pub fn new(track: &NewTrack) -> Result<Self, WriteError> {
+        if track.video.is_some_and(|video| video.alpha_mode != 0) {
+            return Err(WriteError::Unstorable(Id::ALPHA_MODE));
+        }
         let projection = track.video.and_then(|video| video.projection);
         if projection.is_some_and(|projection| projection.shape != Shape::Flat) {
             return Err(WriteError::Unstorable(Id::PROJECTION_PRIVATE));

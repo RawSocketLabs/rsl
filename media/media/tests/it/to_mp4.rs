@@ -1149,7 +1149,8 @@ fn everything_that_is_lost_is_named() {
         element(&[0x42, 0x01], b"?"),
     ];
     // Turned by an eighth of a circle.
-    let look = element(&[0x76, 0x70], &element(&[0x76, 0x75], &float(45.0)));
+    let turn = element(&[0x76, 0x70], &element(&[0x76, 0x75], &float(45.0)));
+    let look = [turn, element(&[0x53, 0xC0], &[1])].concat();
     let of_track = [
         element(&[0x55, 0xAA], &[1]),
         element(&[0x22, 0xB5, 0x9C], b"english"),
@@ -1182,6 +1183,7 @@ fn everything_that_is_lost_is_named() {
     let mut names: Vec<_> = names.collect();
     names.sort();
     let expected = [
+        "AlphaMode",
         "Chapters",
         "DateUTC",
         "FlagForced",

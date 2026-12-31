@@ -90,6 +90,7 @@ ids! {
     TRACK_JOIN_BLOCKS = 0xE9, "TrackJoinBlocks";
     TRACK_JOIN_UID = 0xED, "TrackJoinUID";
     VIDEO = 0xE0, "Video";
+    ALPHA_MODE = 0x53C0, "AlphaMode";
     PIXEL_WIDTH = 0xB0, "PixelWidth";
     PIXEL_HEIGHT = 0xBA, "PixelHeight";
     PIXEL_CROP_BOTTOM = 0x54AA, "PixelCropBottom";
@@ -145,6 +146,9 @@ ids! {
     BLOCK_GROUP = 0xA0, "BlockGroup";
     BLOCK = 0xA1, "Block";
     BLOCK_ADDITIONS = 0x75A1, "BlockAdditions";
+    BLOCK_MORE = 0xA6, "BlockMore";
+    BLOCK_ADD_ID = 0xEE, "BlockAddID";
+    BLOCK_ADDITIONAL = 0xA5, "BlockAdditional";
     BLOCK_DURATION = 0x9B, "BlockDuration";
     REFERENCE_PRIORITY = 0xFA, "ReferencePriority";
     REFERENCE_BLOCK = 0xFB, "ReferenceBlock";

@@ -149,6 +149,80 @@ fn laced_frames_get_times_only_from_a_declared_duration() {
 }
 
 #[test]
+fn a_codec_addition_borrows_its_payload_at_the_original_offset() {
+    let payload = el(Id::BLOCK_ADDITIONAL, "alpha");
+    let one = uint(Id::BLOCK_ADD_ID, 1);
+    let skipped = el(Id::VOID, "ignored");
+    for more in [
+        payload.clone(),
+        bytes![one, payload],
+        bytes![payload, skipped, one],
+        bytes![el(Id::BLOCK_ADD_ID, ""), payload],
+    ] {
+        let body = bytes![skipped, el(Id::BLOCK_MORE, more)];
+        let data = el(Id::BLOCK_ADDITIONS, &body);
+        let block = el(Id::BLOCK, block(5, 2, 0, "x"));
+        let file = blocks(el(Id::BLOCK_GROUP, bytes![block, data]));
+        let events = Read::all(&file);
+        let stored = &events.blocks()[0].other[0];
+        let bytes = stored.codec_addition(&body).unwrap().unwrap();
+        assert_eq!(bytes, b"alpha");
+        assert_eq!(
+            bytes.as_ptr(),
+            body[body.windows(5).position(|s| s == b"alpha").unwrap()..].as_ptr()
+        );
+        let short = stored.codec_addition(&body[1..]).unwrap_err();
+        assert_eq!(short.at, stored.at);
+    }
+}
+
+#[test]
+fn only_one_unambiguous_codec_addition_can_be_taken() {
+    let read = |inside: &[u8]| {
+        let stored = media_matroska::Element {
+            id: Id::BLOCK_ADDITIONS,
+            at: 100,
+            body: 104..104 + inside.len() as u64,
+        };
+        stored.codec_addition(inside).map(|value| value.is_some())
+    };
+    let data = el(Id::BLOCK_ADDITIONAL, "alpha");
+    let more = el(Id::BLOCK_MORE, &data);
+    let one = el(Id::BLOCK_ADD_ID, [1]);
+    let of = |bytes| read(&el(Id::BLOCK_MORE, bytes));
+    assert_eq!(read(&bytes![more, more]), Ok(false));
+    assert_eq!(of(bytes![uint(Id::BLOCK_ADD_ID, 2), data]), Ok(false));
+    assert_eq!(of(bytes![el(Id::NAME, "other"), data]), Ok(false));
+    assert_eq!(
+        read(&[]).unwrap_err().kind,
+        ErrorKind::Missing(Id::BLOCK_MORE)
+    );
+    assert_eq!(
+        of(bytes![one]).unwrap_err().kind,
+        ErrorKind::Missing(Id::BLOCK_ADDITIONAL)
+    );
+    assert_eq!(
+        of(bytes![data, data]).unwrap_err().kind,
+        ErrorKind::Duplicate(Id::BLOCK_ADDITIONAL)
+    );
+    for first in [one.clone(), el(Id::BLOCK_ADD_ID, "")] {
+        let bad = of(bytes![first, one, data]).unwrap_err();
+        assert_eq!(bad.kind, ErrorKind::Duplicate(Id::BLOCK_ADD_ID));
+        assert_eq!(bad.at, 106 + first.len() as u64);
+    }
+    let bad = of(bytes![uint(Id::BLOCK_ADD_ID, 0), data]).unwrap_err();
+    assert_eq!(
+        (bad.at, bad.kind),
+        (106, ErrorKind::BadValue(Id::BLOCK_ADD_ID))
+    );
+    let over = of(sized(Id::BLOCK_ADDITIONAL, 15, "cut")).unwrap_err();
+    assert_eq!(
+        (over.at, over.kind),
+        (106, ErrorKind::Overrun(Id::BLOCK_ADDITIONAL))
+    );
+}
+
+#[test]
 fn a_block_group_gives_duration_padding_and_dependencies() {
     let group = |inside: Bytes| {
         let block = el(Id::BLOCK, block(5, 2, 0, "x"));

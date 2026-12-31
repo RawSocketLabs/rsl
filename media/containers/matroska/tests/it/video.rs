@@ -50,6 +50,18 @@ fn a_size_is_enough() {
     assert_eq!(read(""), (Video::new(640, 480), vec![], vec![]));
 }
 
+#[test]
+fn alpha_modes_are_kept_as_stored() {
+    assert_eq!(read(el(Id::ALPHA_MODE, "")).0.alpha_mode, 0);
+    for value in [0, 1, 2, u64::MAX] {
+        let (video, other, faults) = read(uint(Id::ALPHA_MODE, value));
+        assert_eq!((video.alpha_mode, other, faults), (value, vec![], vec![]));
+    }
+    let first = el(Id::ALPHA_MODE, "");
+    let (_, _, faults) = read(bytes![first, uint(Id::ALPHA_MODE, 1)]);
+    assert_eq!(faults, [ErrorKind::Duplicate(Id::ALPHA_MODE)]);
+}
+
 /// RFC 9559 sections 5.1.4.1.28.16 to 45: what is not given has a default.
 #[test]
 fn empty_parents_mean_the_defaults() {

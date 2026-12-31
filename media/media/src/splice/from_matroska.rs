@@ -303,6 +303,9 @@ impl Found<'_> {
         for element in track.other.iter().filter(named) {
             self.notes.element(element);
         }
+        if track.video.is_some_and(|video| video.alpha_mode != 0) {
+            self.lost(Id::ALPHA_MODE, track.element.at);
+        }
         if track.forced {
             self.lost(Id::FLAG_FORCED, track.element.at);
         }

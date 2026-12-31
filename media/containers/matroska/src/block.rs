@@ -6,8 +6,8 @@ use core::ops::{BitAnd, Range, Shl, Shr};
 
 use media_types::{Discard, Packet, Payload};
 
-use crate::Element;
-use crate::ebml::{Unread, Vint};
+use crate::ebml::{Field, Unread, Vint};
+use crate::{Element, Error, ErrorKind, Id};
 
 /// One stored block. Most hold one frame; a laced block holds several.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +90,64 @@ impl Block {
     pub(crate) fn pts_after(&self, frames: usize) -> Option<i64> {
         let ahead = self.frame?.checked_mul(frames as u64)?;
         self.pts?.checked_add_unsigned(ahead)
+    }
+}
+
+impl Element {
+    /// Borrows a single codec-defined addition from this `BlockAdditions` element
+    /// in [`Block::other`]. Pass the bytes of [`body`](Self::body), without the
+    /// ID and size. A VP9 track with [`alpha_mode`](crate::Video::alpha_mode) 1
+    /// carries its encoded alpha plane here.
+    ///
+    /// Returns `None` for multiple additions, a mapped ID other than 1 or a
+    /// child this reader does not understand. The original element stays available
+    /// for copying, without the block reader fetching the extra payload.
+    ///
+    /// # Errors
+    ///
+    /// If this is not `BlockAdditions`, the byte count is wrong, or the single
+    /// addition is malformed (RFC 9559 section 5.1.3.5.2). Offsets are in the file.
+    pub fn codec_addition<'a>(&self, body: &'a [u8]) -> Result<Option<&'a [u8]>, Error> {
+        if self.id != Id::BLOCK_ADDITIONS {
+            return Err(self.error(ErrorKind::Misplaced(self.id)));
+        }
+        if self.body.end.checked_sub(self.body.start) != Some(body.len() as u64) {
+            return Err(self.error(ErrorKind::BadValue(self.id)));
+        }
+        let additions = Field {
+            element: self.clone(),
+            bytes: body,
+        };
+        let mut more = None;
+        for child in additions.children() {
+            let child = child?;
+            match child.id() {
+                Id::VOID | Id::CRC_32 => {}
+                Id::BLOCK_MORE if more.is_none() => more = Some(child),
+                _ => return Ok(None),
+            }
+        }
+        let more = more.ok_or_else(|| self.error(ErrorKind::Missing(Id::BLOCK_MORE)))?;
+        let (mut id, mut data) = (None, None);
+        for child in more.children() {
+            let child = child?;
+            match child.id() {
+                Id::VOID | Id::CRC_32 => {}
+                Id::BLOCK_ADD_ID => {
+                    let value = if child.bytes.is_empty() {
+                        1
+                    } else {
+                        child.nonzero()?
+                    };
+                    child.set(&mut id, value)?;
+                }
+                Id::BLOCK_ADDITIONAL => child.set(&mut data, child.bytes)?,
+                _ => return Ok(None),
+            }
+        }
+        let missing = || more.element.error(ErrorKind::Missing(Id::BLOCK_ADDITIONAL));
+        let data = data.ok_or_else(missing)?;
+        Ok((id.unwrap_or(1) == 1).then_some(data))
     }
 }
 
