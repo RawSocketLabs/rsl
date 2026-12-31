@@ -83,6 +83,61 @@ fn sequence() -> Put {
 }
 
 #[test]
+fn a_first_slice_reports_output_from_a_bounded_prefix_and_just_the_pps() {
+    let mut sets = Sets::new();
+    for id in [0, 1, 31, 63] {
+        for extra in 0..=7 {
+            let pps = Put::default()
+                .ue(id)
+                .ue(0)
+                .bits("0 1")
+                .u(3, extra)
+                .bits("0 0")
+                .ue(0)
+                .ue(0)
+                .se(0)
+                .bits("0 0 0")
+                .se(0)
+                .se(0)
+                .bits("0 0 0 0 0 0 0 0 0 0")
+                .ue(0)
+                .bits("0 0")
+                .finish(34);
+            sets.add(&Unit::new(&pps).unwrap()).unwrap();
+            for (number, kind) in [(1, 0), (7, 1), (21, 2)] {
+                for output in [false, true] {
+                    let start = if number == 21 { "1 0" } else { "1" };
+                    let data = Put::default()
+                        .bits(start)
+                        .ue(id)
+                        .u(extra, 0)
+                        .ue(kind)
+                        .bits(if output { "1" } else { "0" })
+                        .u(24, 0)
+                        .finish(number);
+                    let prefix = Unit::new(&data[..6]).unwrap();
+                    assert_eq!(sets.first_slice_output(&prefix), Ok(Some(output)));
+                }
+            }
+        }
+    }
+    let read = |bytes| sets.first_slice_output(&Unit::new(bytes).unwrap());
+    assert_eq!(read(&[2, 1, 0]), Ok(None));
+    assert_eq!(read(&[2, 1]), Err(Error::Short));
+    assert_eq!(read(&[2, 1, 0xc0]), Err(Error::Short));
+    assert_eq!(read(&[2, 1, 0xb0]), Err(Error::MissingPicture(2)));
+    assert_eq!(read(&[2, 9, 0xff]), Err(Error::Layer(1)));
+    assert_eq!(read(&[68, 1]), Err(Error::Value("nal_unit_type")));
+
+    let pps = Put::picture(0, 0).finish(34);
+    sets.add(&Unit::new(&pps).unwrap()).unwrap();
+    assert_eq!(
+        sets.first_slice_output(&Unit::new(&[2, 1, 0xe0]).unwrap()),
+        Ok(Some(true))
+    );
+}
+
+#[test]
 fn an_idr_segment_has_no_picture_order_or_references() {
     let sets = simple();
     let mut bytes = segment(idr(), 19);

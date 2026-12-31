@@ -25,6 +25,19 @@ fn complete() -> Sets {
 }
 
 #[test]
+fn parameter_set_ids_are_readable_before_activation() {
+    for (data, expected) in headers().into_iter().zip([0, 5, 0]) {
+        let unit = Unit::new(&data).unwrap();
+        assert_eq!(unit.parameter_set_id(), Some(expected));
+        let mut other = data;
+        other[1] = 9;
+        assert_eq!(Unit::new(&other).unwrap().parameter_set_id(), None);
+    }
+    assert_eq!(Unit::new(&[68, 1]).unwrap().parameter_set_id(), None);
+    assert_eq!(Unit::new(&[2, 1, 128]).unwrap().parameter_set_id(), None);
+}
+
+#[test]
 fn parameter_sets_can_arrive_in_reverse_order() {
     let mut sets = Sets::new();
     let [picture, sequence, video] = headers();

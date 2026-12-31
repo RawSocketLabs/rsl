@@ -91,6 +91,45 @@ impl Sets {
         self.update(unit).map(|_| ())
     }
 
+    /// Whether the first slice requests picture output (7.3.6.1). A
+    /// continuation returns `None`. The first six stored bytes of the unit,
+    /// including its NAL header, suffice. Only the PPS needs to be loaded.
+    ///
+    /// This reads a prefix without validating the rest of the picture.
+    /// Random access can independently suppress the output of a RASL.
+    ///
+    /// # Errors
+    /// For a different kind or layer, a missing PPS, or invalid or
+    /// incomplete fields up to and including `pic_output_flag`.
+    pub fn first_slice_output(&self, unit: &Unit<'_>) -> Result<Option<bool>, Error> {
+        let Kind::Slice(number) = unit.kind else {
+            return Err(Error::Value("nal_unit_type"));
+        };
+        if unit.layer != 0 {
+            return Err(Error::Layer(unit.layer));
+        }
+
+        // At most 2 initial bits, 13 for a PPS id up to 63, 7 reserved
+        // bits, 3 for slice_type and one output bit. Before that last
+        // bit there can be at most 6 + 7 + 2 consecutive zeros, so no
+        // emulation prevention byte can interrupt a valid first slice.
+        let mut bits = Bits::prefix(unit.bytes.get(2..).ok_or(Error::Short)?);
+        if !bits.flag()? {
+            return Ok(None);
+        }
+        if number >= 16 {
+            bits.skip(1)?;
+        }
+        let id = bits.small(63, "slice_pic_parameter_set_id")?;
+        let pps = self.pictures.get(&id).ok_or(Error::MissingPicture(id))?;
+        bits.skip(u32::from(pps.extra_header_bits))?;
+        let kind = bits.small(2, "slice_type")?;
+        if number >= 16 && kind != 2 {
+            return Err(Error::Value("slice_type"));
+        }
+        Ok(Some(!pps.output_flag_present || bits.flag()?))
+    }
+
     /// Return the changed VPS or SPS ID. Identical repetitions do not
     /// invalidate a picture already decoded with that set.
     pub(crate) fn update(&mut self, unit: &Unit<'_>) -> Result<Option<u8>, Error> {
@@ -190,10 +229,7 @@ impl Sets {
     }
 
     fn invalidate(&mut self, unit: &Unit<'_>) {
-        if unit.layer != 0 {
-            return;
-        }
-        let Some(id) = damaged_id(unit) else {
+        let Some(id) = unit.parameter_set_id() else {
             return;
         };
         match unit.kind {
@@ -239,52 +275,67 @@ fn check_limits(video: &VideoSet, sequence: &SequenceSet) -> Result<(), Error> {
     Ok(())
 }
 
-/// Only used after a parameter set fails. Even the longest base-layer
-/// SPS prefix needs at most 1 + 12 + 2 + 7 × 12 bytes before its ID,
-/// then at most nine bits for the ID. This includes the forbidden
-/// sublayer count of eight, whose syntax still locates the ID. Stop at a broken escape rather
-/// than accepting an ID across it or unescaping an oversized unit.
-fn damaged_id(unit: &Unit<'_>) -> Option<u8> {
-    let bytes = unit.bytes.get(2..)?;
-    let mut prefix = [0; 102];
-    let mut len = 0;
-    let mut zeros = 0;
-    let mut partial = bytes.last() == Some(&0);
-    for (i, &byte) in bytes.iter().enumerate() {
-        if len == prefix.len() - 1 {
-            partial = true;
-            break;
+impl Unit<'_> {
+    /// The ID of a base-layer VPS, SPS or PPS, if readable. This checks
+    /// only the prefix through the ID. It can identify a damaged replacement
+    /// without allocating or reading the rest of a large parameter set.
+    /// Returns `None` for other kinds and layers.
+    #[must_use]
+    pub fn parameter_set_id(&self) -> Option<u8> {
+        if self.layer != 0
+            || !matches!(
+                self.kind,
+                Kind::VideoSet | Kind::SequenceSet | Kind::PictureSet
+            )
+        {
+            return None;
         }
-        if zeros == 2 && byte <= 3 {
-            if byte != 3 || bytes.get(i + 1).is_none_or(|&next| next > 3) {
+
+        // Even the longest base-layer SPS prefix needs at most
+        // 1 + 12 + 2 + 7 × 12 bytes before its ID, then at most nine bits
+        // for the ID. Stop at a broken escape rather than accepting an ID
+        // across it or unescaping an oversized unit.
+        let bytes = self.bytes.get(2..)?;
+        let mut prefix = [0; 102];
+        let mut len = 0;
+        let mut zeros = 0;
+        let mut partial = bytes.last() == Some(&0);
+        for (i, &byte) in bytes.iter().enumerate() {
+            if len == prefix.len() - 1 {
                 partial = true;
                 break;
             }
-            zeros = 0;
-            continue;
+            if zeros == 2 && byte <= 3 {
+                if byte != 3 || bytes.get(i + 1).is_none_or(|&next| next > 3) {
+                    partial = true;
+                    break;
+                }
+                zeros = 0;
+                continue;
+            }
+            prefix[len] = byte;
+            len += 1;
+            zeros = if byte == 0 { zeros + 1 } else { 0 };
         }
-        prefix[len] = byte;
-        len += 1;
-        zeros = if byte == 0 { zeros + 1 } else { 0 };
-    }
 
-    // Respect a real stop bit when the prefix is the whole payload.
-    // A partial prefix can use every bit before the damaged suffix.
-    if partial {
-        prefix[len] = 0x80;
-        len += 1;
-    }
-    let bits = &mut Bits::new(&prefix[..len]).ok()?;
-    match unit.kind {
-        Kind::VideoSet => bits.byte(4).ok(),
-        Kind::SequenceSet => {
-            bits.skip(4).ok()?;
-            let sublayers = bits.byte(3).ok()? + 1;
-            bits.skip(1).ok()?;
-            ProfileTierLevel::in_set(bits, sublayers).ok()?;
-            bits.small(15, "sps_seq_parameter_set_id").ok()
+        // Respect a real stop bit when the prefix is the whole payload.
+        // A partial prefix can use every bit before the damaged suffix.
+        if partial {
+            prefix[len] = 0x80;
+            len += 1;
         }
-        Kind::PictureSet => bits.small(63, "pps_pic_parameter_set_id").ok(),
-        _ => None,
+        let bits = &mut Bits::new(&prefix[..len]).ok()?;
+        match self.kind {
+            Kind::VideoSet => bits.byte(4).ok(),
+            Kind::SequenceSet => {
+                bits.skip(4).ok()?;
+                let sublayers = bits.byte(3).ok()? + 1;
+                bits.skip(1).ok()?;
+                ProfileTierLevel::in_set(bits, sublayers).ok()?;
+                bits.small(15, "sps_seq_parameter_set_id").ok()
+            }
+            Kind::PictureSet => bits.small(63, "pps_pic_parameter_set_id").ok(),
+            _ => None,
+        }
     }
 }

@@ -2,7 +2,7 @@
 
 use crate::Error;
 
-/// A position before the final stop bit. No syntax element can consume that bit.
+/// A position in a prefix or a complete payload. A complete payload excludes its final stop bit.
 pub(crate) struct Bits<'a> {
     /// Unescaped bytes of a parameter set or slice segment.
     bytes: &'a [u8],
@@ -10,11 +10,21 @@ pub(crate) struct Bits<'a> {
     /// Number of bits already read.
     at: usize,
 
-    /// Position of `rbsp_stop_one_bit`.
+    /// Position of `rbsp_stop_one_bit`, or the end of a prefix.
     end: usize,
 }
 
 impl<'a> Bits<'a> {
+    /// All bits in the first four bytes, without requiring a stop bit.
+    pub(crate) fn prefix(bytes: &'a [u8]) -> Self {
+        let bytes = &bytes[..bytes.len().min(4)];
+        Self {
+            bytes,
+            at: 0,
+            end: bytes.len() * 8,
+        }
+    }
+
     /// Parameter sets end at the byte that contains the stop bit. Only slices
     /// can have CABAC zero words after it.
     pub(crate) fn new(bytes: &'a [u8]) -> Result<Self, Error> {
