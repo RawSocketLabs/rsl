@@ -164,6 +164,17 @@ type and forwarding attribute syntax remain provisional.
 
 ## Representation decisions
 
+### JSON string borrowing
+
+A published JSON reader must accept equivalent escaped and unescaped strings.
+For example, both `"A&B"` and `"A\u0026B"` must decode to `A&B`. A reader that
+can only borrow a contiguous slice of the original input fails this requirement.
+
+Use `Cow<'a, str>` to borrow when possible and own transformed text, or `String`
+to own it unconditionally. A published `&str` field requires a declared decoder
+that can unescape into caller-provided scratch storage. Treat loss of escaped
+input support as a compatibility failure even if the logical type stays the same.
+
 ### JSON field presence
 
 Prefer short field overrides. Compare their resolved behavior in CI.
