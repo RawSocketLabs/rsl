@@ -14,6 +14,7 @@ All generated files are temporary. No network access or external clips needed.
 
 from argparse import ArgumentParser
 from fractions import Fraction
+from math import ceil, floor
 from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
@@ -72,7 +73,7 @@ def generated(folder):
             yield path
 
 
-def decoded(path):
+def decoded(path, interval=None):
     """Presentation times and pixels, rounded only when converting deeper inputs."""
     with av.open(str(path)) as movie:
         video = movie.streams.video[0]
@@ -82,10 +83,19 @@ def decoded(path):
         for frame in movie.decode(video):
             if frame.is_corrupt or frame.pts is None:
                 raise ValueError(f"{path.name}: unusable picture {len(pixels)}")
-            picture_color = (frame.color_range or 1, frame.colorspace, frame.color_trc, frame.color_primaries)
+            if interval is not None and frame.key_frame != (len(pixels) % interval == 0):
+                raise ValueError(f"{path.name}: wrong decoded keyframe flag at {len(pixels)}")
+            picture_color = (
+                frame.color_range or 1, frame.colorspace, frame.color_trc, frame.color_primaries,
+                frame.chroma_location,
+            )
             if color is not None and picture_color != color:
                 raise ValueError(f"{path.name}: unexpected color change")
             color = picture_color
+            if path.stem.endswith("-10") and frame.format.name != "yuv420p10le":
+                raise ValueError(f"{path.name}: expected 10 bits, got {frame.format.name}")
+            if (interval is not None or path.stem.endswith("-8")) and frame.format.name not in ("yuv420p", "yuvj420p"):
+                raise ValueError(f"{path.name}: expected 8 bits, got {frame.format.name}")
             image = frame.to_ndarray()
             if frame.format.name == "yuv420p10le":
                 if frame.color_range == 2:
@@ -119,36 +129,91 @@ def select(pixels, times, start, end):
     return frames, boundaries
 
 
-def check_file(path, expected, times, interval, size, color, source_grid):
-    with av.open(str(path)) as movie:
+def timeline(source, times):
+    """Derive the output clock from the input alone, before running rmedia."""
+    with av.open(str(source)) as movie:
+        video = movie.streams.video[0]
+        tick = Fraction(video.time_base)
+        if source.suffix == ".mp4":
+            return tick, times
+        # These Matroska fixtures have a known regular cadence. Recover
+        # their exact boundaries from the declared rate after checking the
+        # stored millisecond positions, including the last picture.
+        rate = Fraction(video.average_rate)
+        exact = [times[0] + i / rate for i in range(len(times))]
+        if any(abs(a - b) > tick / 2 for a, b in zip(times[:-1], exact[:-1], strict=True)):
+            raise ValueError(f"{source.name}: irregular frame times")
+        if abs(times[-1] - exact[-1]) > tick:
+            raise ValueError(f"{source.name}: unexpected end time")
+        return Fraction(1, rate.numerator * (1000 if rate.denominator == 1 else 1)), exact
+
+
+def fragment_starts(path):
+    """Offsets of top-level moof boxes, without mistaking payload bytes for headers."""
+    end = path.stat().st_size
+    with path.open("rb") as file:
+        while file.tell() < end:
+            pos = file.tell()
+            size = int.from_bytes(file.read(4), "big")
+            tag = file.read(4)
+            if size == 1:
+                size = int.from_bytes(file.read(8), "big")
+            elif not size:
+                size = end - pos
+            if len(tag) != 4 or size < file.tell() - pos or pos + size > end:
+                raise ValueError(f"{path.name}: broken top-level box at {pos}")
+            if tag == b"moof":
+                yield pos
+            file.seek(pos + size)
+
+
+def check_packets(path, mode, times, interval, size, tick):
+    count = len(times) - 1
+    # FFmpeg's parser can repair an incorrect stss using the slice headers.
+    # Inspect container markings first, then decode normally in decoded().
+    with av.open(str(path), options={"fflags": "+noparse+nofillin"}) as movie:
+        kind = "matroska" if mode == "mkv" else "mp4"
+        if kind not in movie.format.name.split(","):
+            raise ValueError(f"{path.name}: expected {kind}, got {movie.format.name}")
         if len(movie.streams) != 1 or movie.streams[0].codec_context.name != "h264":
             raise ValueError(f"{path.name}: expected one H.264 stream")
         video = movie.streams.video[0]
         if (video.codec_context.width, video.codec_context.height) != size:
             raise ValueError(f"{path.name}: wrong dimensions")
+        if video.time_base != tick:
+            raise ValueError(f"{path.name}: expected time base {tick}, got {video.time_base}")
         packets = [p for p in movie.demux(video) if p.size]
-        if len(packets) != len(expected):
-            raise ValueError(f"{path.name}: {len(packets)} samples, expected {len(expected)}")
+        if len(packets) != count:
+            raise ValueError(f"{path.name}: {len(packets)} samples, expected {count}")
         for i, p in enumerate(packets):
             key = i % interval == 0
             if p.is_keyframe != key or p.dts not in (p.pts, None) or not p.duration:
                 raise ValueError(f"{path.name}: wrong sync, DTS or duration at {i}")
-            actual = p.pts * p.time_base
-            end = (p.pts + p.duration) * p.time_base
-            # WebM has millisecond positions before any frame-rate recovery.
-            tolerance = max(source_grid, p.time_base) / 2
-            if max(abs(actual - times[i]), abs(end - times[i + 1])) > tolerance:
-                raise ValueError(f"{path.name}: picture {i} at {actual}..{end}, expected {times[i:i+2]}")
-    _, _, got, _, actual_color = decoded(path)
-    if color != actual_color:
-        raise ValueError(f"{path.name}: expected colors {color}, got {actual_color}")
+            if p.pts != times[i] or p.pts + p.duration != times[i + 1]:
+                raise ValueError(f"{path.name}: picture {i} starts at {p.pts} for {p.duration}, expected {times[i:i+2]}")
+        if mode != "mkv":
+            moofs = list(fragment_starts(path))
+            needed = ceil(count / interval) if mode == "fragments" else 0
+            if len(moofs) != needed:
+                raise ValueError(f"{path.name}: expected {needed} fragments, got {len(moofs)}")
+            for i, pos in enumerate(moofs):
+                start = i * interval
+                if not pos < packets[start].pos or (start and packets[start - 1].pos >= pos):
+                    raise ValueError(f"{path.name}: misplaced fragment {i}")
+        return video.codec_context.extradata
+
+
+def check_pictures(path, expected, interval, color):
+    _, _, got, _, actual = decoded(path, interval)
+    if color[:4] != actual[:4] or (color[4] and color[4] != actual[4]):
+        raise ValueError(f"{path.name}: expected colors {color}, got {actual}")
     for i, (picture, reference) in enumerate(zip(got, expected, strict=True)):
         h264encode.compare(f"{path.name} picture {i}", picture, reference)
 
 
 def check(build, folder, source):
     w, h, pixels, times, color = decoded(source)
-    source_grid = Fraction(1, 1000) if source.suffix in (".webm", ".mkv") else 0
+    source_tick, times = timeline(source, times)
     pictures = samples = 0
     for cut, qp, interval in [(False, 26, 7), (True, 20, 3)]:
         options = ["--video-only", "h264", "--quantizer", str(qp), "--key-interval", str(interval)]
@@ -165,11 +230,11 @@ def check(build, folder, source):
             result = run(command, capture_output=True, text=True)
             if result.returncode or result.stderr:
                 raise ValueError(f"{command}: {result.stderr}")
-            with av.open(str(dst)) as movie:
-                video = movie.streams.video[0]
-                durations = [p.duration * p.time_base for p in movie.demux(video) if p.size]
-                setup = folder / "parameters.avcc"
-                setup.write_bytes(video.codec_context.extradata)
+            tick = Fraction(1, 1000) if mode == "mkv" else source_tick
+            positions = [floor(t / tick + Fraction(1, 2)) for t in boundaries]
+            setup = folder / "parameters.avcc"
+            setup.write_bytes(check_packets(dst, mode, positions, interval, (w, h), tick))
+            durations = [(b - a) * tick for a, b in zip(positions[:-1], positions[1:], strict=True)]
             peak = 1 / min(durations[:-1]) if len(durations) > 1 else Fraction(1)
             # Timing and colors change the size of the sequence parameter set.
             # Reproduce its exact byte budget, including at quantizer thresholds.
@@ -182,7 +247,7 @@ def check(build, folder, source):
                 raise ValueError(f"{dst.name}: direct encode failed: {annex.stderr[:300]!r}")
             fixed = peak if len(set(durations)) == 1 and len(durations) > 1 else Fraction(0)
             expected = h264encode.reference(annex.stdout, w, h, fixed, len(frames), interval)
-            check_file(dst, expected, boundaries, interval, (w, h), color, source_grid)
+            check_pictures(dst, expected, interval, color)
             pictures += len(frames)
             samples += sum(map(len, frames))
     return pictures, samples

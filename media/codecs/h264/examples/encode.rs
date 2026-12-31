@@ -18,7 +18,16 @@ use media_picture::{Edges, Format, Frame, Layout, Picture, Siting};
 /// Match the parameter sets when checking video conversion against raw input.
 /// Their encoded sizes count against the encoder's per-picture byte budget.
 fn like(path: &str, rate: (u32, u32), qp: u8) -> Result<(Format, Encoder), Box<dyn Error>> {
-    let bytes = std::fs::read(path)?;
+    // An avcC record from this encoder has one SPS and one PPS, each
+    // preceded by a 16-bit length. Do not read a whole movie by mistake.
+    const MAX: u64 = 11 + 2 * u16::MAX as u64;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX {
+        return Err("the setup is too long for one SPS and one PPS".into());
+    }
     let mut sets = Sets::new();
     for unit in Setup::new(&bytes)?.sets {
         sets.add(&unit)?;
