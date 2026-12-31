@@ -208,6 +208,21 @@ a single HLS media playlist as ambiguous. The player has to support the original
 inputs have the same codec restrictions as a copy to fragmented MP4. This makes one on-demand playlist
 without alternate bitrates or a guarantee that every segment decodes independently.
 
+### Check playback locally
+
+```sh
+cargo build -p media-cli
+uv run media/scripts/hlscheck.py target/debug/rmedia --gstreamer
+```
+
+This serves the test clips on a temporary loopback port. PyAV compares the playlist with its MP4,
+including each packet's bytes and timestamps, decoded pictures and sound. The check also starts a
+fresh video decoder at each segment in these clips. Demuxers may infer different amounts of timing
+information, so packet durations reported on only one side are counted separately.
+
+`--gstreamer` adds a second playback check with `gst-launch-1.0` and `playbin3`. It requires output
+on every selected audio and video sink for the non-HEVC clips. Omit that option to use PyAV alone.
+
 ## Read from a pipe, or write into one
 
 `-` stands for either:
