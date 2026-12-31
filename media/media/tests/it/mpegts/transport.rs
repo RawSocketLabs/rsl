@@ -104,14 +104,16 @@ fn tables_and_fragments_preserve_the_same_b_pictures_at_30000_over_1001() {
 #[test]
 fn every_native_encoder_idr_starts_with_new_parameter_sets() {
     let source = media::open(Clip::path("talk.mp4")).unwrap();
-    let plan = source
-        .h264()
-        .key_interval(7)
-        .plan_as(Container::Mp4 { fragments: None })
-        .unwrap();
-    let mut bytes = Vec::new();
-    plan.write(&mut bytes).unwrap();
-    check(&bytes, 60, 18_000);
+    for gap in [1, 7] {
+        let plan = source
+            .h264()
+            .key_interval(gap)
+            .plan_as(Container::Mp4 { fragments: None })
+            .unwrap();
+        let mut bytes = Vec::new();
+        plan.write(&mut bytes).unwrap();
+        check(&bytes, 60, 18_000);
+    }
 }
 
 #[test]
@@ -285,7 +287,12 @@ fn delimiters_and_random_access_come_from_the_actual_pictures() {
 
 #[test]
 fn reject_in_band_changes_embedded_start_codes_and_multiple_pictures() {
-    for prefix in [&[0, 0, 0, 2, 0x67, 1][..], &[0, 0, 0, 4, 6, 0, 0, 1]] {
+    for prefix in [
+        &[0, 0, 0, 2, 0x67, 1][..],
+        &[0, 0, 0, 4, 6, 0, 0, 1],
+        &[0, 0, 0, 2, 6, 0],
+        &[0, 0, 0, 5, 6, 0, 0, 3, 4],
+    ] {
         let mut track = video();
         track.samples[0].body.splice(..0, prefix.iter().copied());
         assert_eq!(refused(track), Refusal::TransportPicture);
@@ -302,4 +309,50 @@ fn reject_in_band_changes_embedded_start_codes_and_multiple_pictures() {
     let mut track = video();
     track.samples[0].body.pop();
     assert!(matches!(refused(track), Refusal::H264(_)));
+}
+
+#[test]
+fn samples_must_start_distinct_pictures() {
+    let mut pair = video();
+    pair.samples[1].body = pair.samples[0].body.clone();
+    assert_eq!(refused(pair), Refusal::TransportPicture);
+    let mut repeated = video();
+    repeated.samples.push(repeated.samples[1].clone());
+    assert_eq!(refused(repeated), Refusal::TransportPicture);
+}
+
+#[test]
+fn square_pixels_do_not_cancel_a_track_header_size_override() {
+    for (width, height) in [(200_u32, 175_u32), (80, 45)] {
+        let clip = Clip::load("talk.mp4").rewrite(&[b"moov", b"trak", b"tkhd"], |body| {
+            let at = body.len() - 8;
+            body[at..at + 4].copy_from_slice(&(width << 16).to_be_bytes());
+            body[at + 4..].copy_from_slice(&(height << 16).to_be_bytes());
+        });
+        let movie = media::spool(&clip.0[..]).unwrap();
+        let error = movie.keep([0]).plan_as(TS).unwrap_err();
+        assert!(matches!(
+            error.kind,
+            ErrorKind::Refused {
+                reason: Refusal::TransportDisplay,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn classic_mac_language_codes_are_reported_when_lost() {
+    for code in [0_u16, 1] {
+        let clip = Clip::load("talk.mp4")
+            .patch(b"ftypisom", b"ftypqt  ")
+            .rewrite(&[b"moov", b"trak", b"mdia", b"mdhd"], |body| {
+                let at = body.len() - 4;
+                body[at..at + 2].copy_from_slice(&code.to_be_bytes());
+            });
+        let movie = media::spool(&clip.0[..]).unwrap();
+        let plan = movie.keep([0]).plan_as(TS).unwrap();
+        assert!(plan.caveats().iter().any(|note| matches!(note,
+            Caveat::NotCopied { name, .. } if name == "language")));
+    }
 }

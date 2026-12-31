@@ -115,7 +115,16 @@ impl View {
             .atoms
             .iter()
             .any(|atom| atom.code == Code(*b"clap") && !look.used.contains(&atom.at));
-        let needs_container = look.is_scaled
+
+        // A square pasp does not cancel the size requested in tkhd.
+        // Dimensions are exact 16.16 values. Zero on both axes leaves them unspecified.
+        let has_size = track.width != 0.0 || track.height != 0.0;
+        let different = |shown: f64, stored: u32| shown.total_cmp(&f64::from(stored)).is_ne();
+        let resized = has_size
+            && (different(track.width, look.video.width)
+                || different(track.height, look.video.height));
+        let needs_container = resized
+            || look.is_scaled
             || entry.atoms.iter().any(|atom| {
                 matches!(&atom.code.0, b"pasp" | b"colr") && !look.used.contains(&atom.at)
             });

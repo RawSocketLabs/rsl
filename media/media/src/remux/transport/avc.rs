@@ -16,6 +16,9 @@ pub(super) struct Avc<'a> {
     /// Parsed parameter sets for checking picture boundaries.
     sets: Sets,
 
+    /// Last slice of the preceding sample, for checking the next boundary.
+    last: Option<Slice>,
+
     /// Profile, constraints and level shared by all sequences.
     pub(super) profile: [u8; 3],
 
@@ -73,6 +76,7 @@ impl<'a> Avc<'a> {
         Ok(Self {
             setup,
             sets,
+            last: None,
             profile,
             bytes: Vec::new(),
         })
@@ -117,7 +121,12 @@ impl<'a> Avc<'a> {
                         if slice.starts_picture(before) || slice.first <= before.first {
                             return Err(Refusal::SeveralImages);
                         }
-                    } else if slice.first != 0 {
+                    } else if slice.first != 0
+                        || self.last.as_ref().is_some_and(|last| {
+                            !slice.starts_picture(last)
+                                || (slice.idr.is_some() && slice.idr == last.idr)
+                        })
+                    {
                         return Err(Refusal::TransportPicture);
                     }
                     previous = Some(slice);
@@ -126,7 +135,8 @@ impl<'a> Avc<'a> {
                 _ => return Err(Refusal::TransportPicture),
             }
         }
-        let random_access = previous.ok_or(Refusal::EmptyFrame)?.idr.is_some();
+        let last = previous.ok_or(Refusal::EmptyFrame)?;
+        let random_access = last.idr.is_some();
 
         // Repeat the parameter sets before any SEI that might refer to
         // them. Never infer random access from the MP4 sync table alone.
@@ -143,6 +153,7 @@ impl<'a> Avc<'a> {
                 Self::append(&mut self.bytes, bytes)?;
             }
         }
+        self.last = Some(last);
         Ok(AvcAccessUnit {
             bytes: &self.bytes,
             pts,
@@ -162,9 +173,16 @@ impl<'a> Avc<'a> {
     }
 
     /// Bound expanded pictures too. A start code inside a sized NAL
-    /// unit would silently split it after the change of framing.
+    /// unit would split it. A final zero becomes padding in Annex B.
+    //~ models itu-t-h264#7.4.1
     fn append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Refusal> {
-        if bytes.len() < 2 || bytes.windows(3).any(|b| matches!(b, [0, 0, 0..=2])) {
+        let bad_escape = |(i, group): (usize, &[u8])| match group {
+            [0, 0, 0..=2] => true,
+            [0, 0, 3] => bytes.get(i + 3).is_some_and(|&next| next > 3),
+            _ => false,
+        };
+        if bytes.len() < 2 || bytes.ends_with(&[0]) || bytes.windows(3).enumerate().any(bad_escape)
+        {
             return Err(Refusal::TransportPicture);
         }
         let size = 4 + bytes.len();

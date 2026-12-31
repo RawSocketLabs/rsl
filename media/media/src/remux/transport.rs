@@ -6,7 +6,7 @@ mod timing;
 
 use std::io::{BufWriter, Seek, Write};
 
-use media_isobmff::{Code, Entry};
+use media_isobmff::{Code, Entry, Language};
 use media_mpegts::AvcMuxer;
 use media_types::Packing;
 
@@ -151,7 +151,7 @@ fn losses(
     if !track.enabled {
         losses.notes.not_read("disabled flag".into(), track.atom.at);
     }
-    if lane.described.language.is_some() {
+    if !matches!(track.language, Language::Unspecified) && track.language.as_str() != Some("und") {
         losses.notes.not_read("language".into(), track.atom.at);
     }
     let omitted = losses.notes.finish().into_iter().filter_map(Note::lost);
