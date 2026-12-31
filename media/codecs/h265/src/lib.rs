@@ -1,0 +1,52 @@
+//! H.265 (HEVC) video in elementary streams, MP4 and Matroska.
+//!
+//! In a byte stream, a start code marks each NAL unit. In a packet from a
+//! container, a length precedes each one. Both give the original [`Unit::bytes`],
+//! including the two-byte header and any emulation prevention bytes.
+//!
+//! ```
+//! use media_h265::{Kind, Units};
+//!
+//! let stream = [0, 0, 0, 1, 0x46, 1, 0x10, 0, 0, 1, 0x48, 1];
+//! let mut units = Units::after_start_codes(&stream)?;
+//! let first = units.next().unwrap()?;
+//! assert_eq!(first.kind, Kind::Delimiter);
+//! assert_eq!(first.payload()?.as_ref(), [0x10]);
+//! assert_eq!(units.next().unwrap()?.kind, Kind::EndOfSequence);
+//! assert!(units.next().is_none());
+//! # Ok::<_, media_h265::Error>(())
+//! ```
+//!
+//! For a track, read its [`Setup`] once and use the same length width for
+//! every packet with that setup.
+//!
+//! ```no_run
+//! use media_h265::{Error, Kind, Setup, Units};
+//!
+//! fn has_idr(config: &[u8], packet: &[u8]) -> Result<bool, Error> {
+//!     let setup = Setup::new(config)?;
+//!     for unit in Units::sized(packet, setup.size_len) {
+//!         if matches!(unit?.kind, Kind::Slice(19 | 20)) {
+//!             return Ok(true);
+//!         }
+//!     }
+//!     Ok(false)
+//! }
+//! ```
+//!
+//! Section numbers refer to ITU-T H.265, edition 11.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+mod error;
+mod setup;
+mod unit;
+mod units;
+
+pub use error::Error;
+pub use setup::{Array, Setup};
+pub use unit::{Kind, Unit};
+pub use units::{SizeLen, Units};

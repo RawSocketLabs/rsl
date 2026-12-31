@@ -89,6 +89,10 @@ and images.
   find the right pictures. What is missing is gray, and the picture says that it is damaged, like all that depend on it.
   Where the header itself is lost, all pictures before it are doubtful to those after it.
   FFmpeg differs from the standard in some places, which `h264pictures.py` names and steers clear of.
+- `codecs/h265/` (`media-h265`) — reads H.265 (HEVC) units from Annex B byte streams or packets with explicit
+  lengths. `Unit` borrows the original bytes and checks the header. `Unit::payload` removes escape bytes on
+  request. `Setup` checks the arrays in MP4's `hvcC` and Matroska's `CodecPrivate`, keeping their order and
+  completeness flags. This stage reads framing only.
 - `codecs/av1/` (`media-av1`) — takes AV1 apart into units (`unit.rs`), and reads the headers of sequences (`sequence.rs`)
   and frames (`frame/`). `Units::new` reads low-overhead streams and `Units::annex_b` reads length-delimited ones.
   `Setup` reads the AV1 configuration in MP4 or Matroska. `Units::colors` reads through the first header's
@@ -245,6 +249,9 @@ made of them. What CELT makes up for empty frames only has to come close.
 `codecs/h264/tests/it` puts units down number by number (`put.rs`), in the order of section 7.3 of the standard.
 `clips.rs` compares the pictures of small streams with checksums of what FFmpeg decodes, and `hostile.rs` damages them.
 
+`codecs/h265/tests/it` checks all two-byte NAL headers, truncations of configuration records, recovery at
+known boundaries and round trips of escaped payloads. The `units` example lists what is in an Annex B stream.
+
 `codecs/av1/tests/it` also puts units down number by number, in the order of section 5 of the standard. `clips.rs` compares
 what is read from random headers with a checksum of what the reader in `av1check.py` says, and `pictures.rs` compares
 pictures with one of what dav1d decodes. The scripts find what differs. `decoder.rs` looks at which pictures come out, and when.
@@ -280,7 +287,7 @@ The AV1 and VP9 tests use packets with hidden and repeated pictures, false sync 
 thumbnails of WebM clips with those of the same packets in ordinary and fragmented MP4.
 `images.rs` makes JPEG and PNG files with Exif, color profiles and transparency of its own, whose corners tell which side is up.
 
-Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-jpeg -p media-h264 -p media-av1 -p media-vp9 -p media -p media-cli`. To add a clip, or to check the dumps, the
+Run: `cargo test -p media-types -p media-matroska -p media-isobmff -p media-wav -p media-ogg -p media-flac -p media-opus -p media-picture -p media-png -p media-jpeg -p media-h264 -p media-h265 -p media-av1 -p media-vp9 -p media -p media-cli`. To add a clip, or to check the dumps, the
 reader and the writer on real files, with ffmpeg (NVENC), mkvmerge and mkvpropedit installed:
 
 ```sh
@@ -291,6 +298,7 @@ media/scripts/pngcheck.py "$TMPDIR/png"        # ffmpeg must see the pixels that
 media/scripts/pngdecodecheck.py "$TMPDIR/pngd"    # what media-png decodes must be what libpng and ffmpeg do
 media/scripts/jpegcheck.py "$TMPDIR/jpeg"      # files of media-jpeg must be as good as those of libjpeg, and as small
 media/scripts/jpegdecodecheck.py "$TMPDIR/jpegd"   # what media-jpeg decodes must be what ffmpeg and libjpeg do, or one off
+cargo run -p media-h265 --example units -- video.hevc
 media/scripts/h264check.py video.h264          # media-h264 must read the numbers that ffmpeg does
 media/scripts/h264pictures.py --random 10000   # and decode streams that the script makes up to the samples that ffmpeg does
 media/scripts/av1check.py target/release/examples/headers "$TMPDIR/av1" --random 3000    # media-av1 must read what ffmpeg does

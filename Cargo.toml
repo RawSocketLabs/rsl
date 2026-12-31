@@ -34,6 +34,7 @@ members = [
     "media/codecs/av1",
     "media/codecs/flac",
     "media/codecs/h264",
+    "media/codecs/h265",
     "media/codecs/jpeg",
     "media/codecs/opus",
     "media/codecs/png",

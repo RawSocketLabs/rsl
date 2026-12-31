@@ -1,0 +1,15 @@
+[package]
+name = "media-h265"
+version = "0.1.0"
+description = "Reads H.265 (HEVC) units in streams, packets and decoder configurations"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

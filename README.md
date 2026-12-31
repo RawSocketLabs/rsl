@@ -66,6 +66,8 @@ no cross-repo version pinning to keep in sync.
   blue of them, transparent ones too, and recognizes the color profiles (ICC) of well-known colors.
 - **`media-h264`** (`media/codecs/h264`) — takes H.264 streams and packets apart, reads the parameter sets and what
   each slice says before its samples, and decodes pictures, also those of interlaced streams, doing no I/O itself.
+- **`media-h265`** (`media/codecs/h265`) — reads H.265 (HEVC) units from byte streams, MP4 and Matroska packets
+  and track configurations. The `units` example lists their byte offsets, sizes and layers.
 - **`media-av1`** (`media/codecs/av1`) — reads AV1 sequence and frame headers and decodes pictures in display order,
   including inter prediction and film grain, doing no I/O itself. With caller-supplied anchor pictures,
   `Decoder::camera` also decodes individual entries from a tile list.
