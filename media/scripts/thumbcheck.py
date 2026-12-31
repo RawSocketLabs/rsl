@@ -268,10 +268,8 @@ def clock(header):
     return struct.unpack_from(">I", header, 20 if header[0] else 12)[0]
 
 
-def edits(clip):
-    """Of each track, how long nothing is on, where its edit starts, and how long that is, if it says so.
-
-    FFmpeg moves the start of an edit to the next frame and the whole track with it, so its times are of no use here."""
+def edit_lists(clip):
+    """Read each track's delay and played intervals directly. FFmpeg can round the start to the next frame."""
     if clip.suffix in (".mkv", ".webm"):
         return None
     [moov] = atoms(clip.read_bytes(), b"moov")
@@ -279,18 +277,26 @@ def edits(clip):
     found = []
     for track in atoms(moov, b"trak"):
         media = clock(next(atoms(track, b"mdia", b"mdhd")))
-        empty, start, length = Fraction(0), Fraction(0), None
+        empty, played = Fraction(0), []
         for body in atoms(track, b"edts", b"elst"):
             entry = struct.Struct(">Qqi" if body[0] else ">Iii")
             for nth in range(struct.unpack_from(">I", body, 4)[0]):
                 duration, at, _ = entry.unpack_from(body, 8 + nth * entry.size)
                 if at < 0:
+                    assert not played, "empty edit after playback"
                     empty += Fraction(duration, movie)
                 else:
-                    assert length is None, "several edits"
-                    start, length = Fraction(at, media), Fraction(duration, movie)
-        found.append((empty, start, length or None))
+                    played.append((Fraction(at, media), Fraction(duration, movie)))
+        found.append((empty, played))
     return found
+
+
+def single_edit(track):
+    """Delay, start and optional duration of a track with at most one played interval."""
+    empty, played = track
+    assert len(played) <= 1, "several edits"
+    start, length = played[0] if played else (Fraction(0), None)
+    return empty, start, length or None
 
 
 def vp9_siting(clip, video):
@@ -309,7 +315,8 @@ def vp9_siting(clip, video):
 def frames(clip, *, alpha=False):
     """The shape of the pixels, and all frames that are shown: when, whether each is a keyframe, which one of all that are
     decoded, and how to read its planes. Then about when the last one ends."""
-    edited = edits(clip)
+    lists = edit_lists(clip)
+    edited = None if lists is None else [single_edit(track) for track in lists]
     options = {} if edited is None else {"ignore_editlist": "1"}
     times = {}
     with av.open(str(clip), options=options) as opened:

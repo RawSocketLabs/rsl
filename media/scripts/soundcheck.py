@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 import av
 import numpy as np
 
-from thumbcheck import edits
+from thumbcheck import edit_lists, single_edit
 
 CLIPS = Path(__file__).resolve().parents[1] / "media/tests/clips"
 
@@ -130,8 +130,12 @@ def test(exe, folder, source, cut):
     after = packets(movie)
     assert len(after) == len(before)
     assert after[0] == packets(silent)[0]
-    timeline = edits(movie)
-    assert timeline[0] == edits(silent)[0]
+    timeline = edit_lists(movie)
+    assert timeline[0] == edit_lists(silent)[0]
+    if cut == (32, 791):
+        assert len(timeline[0][1]) == 2
+        assert "0:00.032 between edits" in log.stdout, log.stdout
+        assert after[0][1][3]  # Second edit starts with a keyframe.
     checked = differences = 0
     for i in range(1, len(before)):
         if not cut:
@@ -148,7 +152,7 @@ def test(exe, folder, source, cut):
         assert warning == bool(short or open_end), (i, warning, short, open_end)
         if source.name == "voices.mkv" and i == 2 and cut and cut[1] == 826:
             assert len(after[i]) == (9 if cut[0] == 107 else 10)
-        count, different = check(source, movie, i, cut, timeline[i], warning)
+        count, different = check(source, movie, i, cut, single_edit(timeline[i]), warning)
         checked += count
         differences += different
     return checked, differences
@@ -162,7 +166,7 @@ def main():
     for name in ("talk.mp4", "talk.frag.mp4", "talk.mkv", "talk.webm", "voices.mkv"):
         cuts = [None, (10, 791), (22, 791), (40, 791), (107, 791), (250, 750), (0, 620)]
         if name == "voices.mkv":
-            cuts.extend([(107, 826), (187, 826)])
+            cuts.extend([(32, 791), (107, 826), (187, 826)])
         if name == "talk.frag.mp4":
             cuts.extend([(22, None), (40, None)])
         for cut in cuts:

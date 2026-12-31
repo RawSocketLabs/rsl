@@ -178,7 +178,9 @@ impl<'a> H264<'a> {
     /// If the video starts late, the file waits for its first picture.
     /// If the cut leaves too little of the first picture for an H.264
     /// level, unfragmented MP4 can play just that part with a separate
-    /// edit and start the next picture with another keyframe.
+    /// edit and start the next picture with another keyframe. See
+    /// [`Plan::hidden`] for the skipped interval. A player that ignores
+    /// edits on a pipe can lose the first picture or play it for too long.
     /// Nonzero Matroska video codec delay, negative video timestamps and
     /// gaps between explicitly timed blocks are unsupported.
     ///
@@ -672,7 +674,7 @@ impl Encoded<'_> {
         }
         let (_, index) = self.coding.ok_or(ErrorKind::NoFrames)?;
         let mut tracks = vec![self.track.index];
-        let mut hidden = Vec::new();
+        let mut hidden = self.timeline.hidden(self.track.index).into_iter().collect();
         let output = index.finish(self.audio.as_mut(), &mut tracks, &mut hidden)?;
         let samples = Spool::from_file(
             self.file

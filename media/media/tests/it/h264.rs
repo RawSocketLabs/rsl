@@ -1058,6 +1058,12 @@ fn a_one_tick_first_picture_plays_once_before_the_next_keyframe() {
             .copy_audio()
             .plan_as(MP4)
             .unwrap();
+        let [video] = plan.hidden() else { panic!() };
+        assert_eq!((video.track, video.bytes), (0, 0));
+        assert_eq!(
+            (video.before, video.between, video.after),
+            (ms(0), ms(39), ms(0))
+        );
         let mut data = Vec::new();
         plan.write(&mut data).unwrap();
         source = media::spool(&data[..]).unwrap();
@@ -1091,6 +1097,7 @@ fn a_one_tick_first_picture_plays_once_before_the_next_keyframe() {
         from = Duration::ZERO;
     }
     let later = source.range(ms(1)..).h264().plan_as(MP4).unwrap();
+    assert_eq!(later.hidden(), []);
     let Stored::Mp4(movie) = later.result().stored() else {
         panic!()
     };

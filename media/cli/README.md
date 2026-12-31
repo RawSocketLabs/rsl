@@ -445,8 +445,10 @@ clock and Matroska rounds picture boundaries to milliseconds.
 
 For example, starting 32 ms into a 29.97 fps video leaves just over 1 ms of the first picture.
 That interval would exceed the H.264 frame rate limit. With an unfragmented MP4, `rmedia` uses
-an edit to show just that part and starts a new group at the second picture. For Matroska and
-fragmented MP4, start at the picture boundary instead.
+an edit to show just that part and starts a new group at the second picture. The plan reports
+32 ms hidden between edits. Use a seekable file for playback. Some players ignore edits when
+reading a pipe. For example, GStreamer 1.28.10 dropped the first picture from this cut when
+reading standard input. For Matroska and fragmented MP4, start at the picture boundary.
 
 - `--key-interval 15` starts a group at least every 15 pictures. The default is 60. Use 1 to seek to any picture
   without decoding others. With `--fragments 0` in MP4, each group starts a new fragment.

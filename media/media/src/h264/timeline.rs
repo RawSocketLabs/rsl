@@ -8,7 +8,7 @@ use media_types::{Clock, Edit, Span};
 use crate::exact::Exact;
 use crate::splice::lane::{Lane, Plain};
 use crate::splice::{Cut, Splice};
-use crate::{Container, ErrorKind, Refusal};
+use crate::{Container, ErrorKind, Hidden, Refusal};
 
 /// Timing on the output track, in presentation order. The decoder tags pictures
 /// by input packet number so B pictures can be matched when they are released.
@@ -353,6 +353,17 @@ impl Timeline {
     /// deliver the first picture twice as preroll, with decreasing DTS.
     pub(super) const fn restart(&self, picture: usize) -> bool {
         self.extra != 0 && picture == 1
+    }
+
+    /// Only part of the first interval is skipped. All pictures are visible.
+    pub(super) fn hidden(&self, track: u32) -> Option<Hidden> {
+        (self.extra != 0).then(|| Hidden {
+            track,
+            before: Duration::ZERO,
+            between: Span::new(self.extra.into(), self.clock).to_duration(),
+            after: Duration::ZERO,
+            bytes: 0,
+        })
     }
 
     /// The MP4 media clock includes any unused part of the first picture.
