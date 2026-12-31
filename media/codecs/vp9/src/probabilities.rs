@@ -8,7 +8,10 @@ use crate::defaults::INVERSE;
 use crate::{Coding, Error, Frame, FrameKind, ReferenceMode, TransformMode};
 
 /// Three adaptive nodes for each combination of coefficient band and neighbor context.
-type Bands = [[[u8; 3]; 6]; 6];
+pub(super) type Bands<T = u8> = [[[T; 3]; 6]; 6];
+
+/// Transform size, plane type and prediction type for the coefficient probabilities or counts.
+pub(super) type Coefficients<T> = [[[Bands<T>; 2]; 2]; 4];
 
 /// The contents of one of four frame contexts. Each byte gives the probability
 /// of taking the zero branch of a binary decision, in units of 1/256.
@@ -18,7 +21,7 @@ pub(crate) struct Probabilities {
     pub(crate) tx: [[[u8; 3]; 2]; 4],
 
     /// Coefficient trees by size, plane type, prediction type, band and context.
-    pub(crate) coefficient: [[[Bands; 2]; 2]; 4],
+    pub(crate) coefficient: Coefficients<u8>,
 
     /// Whether a block has no residuals.
     pub(crate) skip: [u8; 3],

@@ -3,4 +3,5 @@
 mod coding;
 mod frames;
 mod headers;
+mod pictures;
 mod put;

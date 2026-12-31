@@ -67,7 +67,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
         packet += 1;
-        Ok(())
+        Ok(true)
     })?;
     output.flush()?;
     Ok(())

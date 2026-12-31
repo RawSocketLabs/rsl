@@ -3,10 +3,10 @@
 use std::error::Error;
 use std::io::{ErrorKind, Read};
 
-/// Calls `use_packet` for each packet of an IVF file, one packet in memory at a time.
+/// Calls `use_packet` until it returns false or the file ends. Holds one packet at a time.
 pub(super) fn read(
     mut input: impl Read,
-    mut use_packet: impl FnMut(&[u8]) -> Result<(), Box<dyn Error>>,
+    mut use_packet: impl FnMut(&[u8]) -> Result<bool, Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let mut header = [0; 32];
     input.read_exact(&mut header)?;
@@ -28,6 +28,8 @@ pub(super) fn read(
         }
         packet.resize(size, 0);
         input.read_exact(&mut packet)?;
-        use_packet(&packet)?;
+        if !use_packet(&packet)? {
+            return Ok(());
+        }
     }
 }

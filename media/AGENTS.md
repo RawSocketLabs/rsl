@@ -113,7 +113,11 @@ and images.
   in coding order, including hidden ones, and remembers the description in each of eight slots. Reading a frame
   that shows an earlier one leaves the decoding history intact. `Tiles` gives each tile and its position.
   `Frame::coding` reads the compressed header, including its updates to probabilities. `boolean.rs` implements
-  the arithmetic decoder. `vp9tables.py` regenerates `defaults.rs` from the pinned edition of the standard.
+  the arithmetic decoder. `vp9tables.py` regenerates `defaults.rs` and `tables.rs` from the pinned standard.
+  `Decoder` decodes keyframes and intra-only frames, including hidden ones, and shows pictures again from a slot.
+  `block.rs` divides a tile into blocks. `intra.rs` predicts their samples and `coefficients.rs` and `inverse.rs`
+  compute the differences. `filter.rs` smooths edges after all tiles are complete. A failed frame leaves the
+  saved pictures and probabilities unchanged.
 - `codecs/png/` (`media-png`) — an encoder of PNG images from a gray or RGB `Picture`. It converts nothing: another
   layout or depth is an error. How opaque it is comes as a gray picture of its own. Each row gets the filter that leaves
   the smallest numbers (`filter.rs`), and `compression` does the rest. sRGB is written as an `sRGB` chunk, other known
@@ -238,7 +242,8 @@ what is read from random headers with a checksum of what the reader in `av1check
 pictures with one of what dav1d decodes. The scripts find what differs. `decoder.rs` looks at which pictures come out, and when.
 
 `codecs/vp9/tests/it` builds indexed packets, headers and tiles field by field. It checks that a failed frame
-can be retried, and that a hidden frame can change size before a previous picture is shown again.
+can be retried, and that a hidden frame can change size before a previous picture is shown again. `pictures.rs`
+checks visible samples against libvpx and checks how pictures are shared and charged to the memory limit.
 
 `codecs/png/tests/it` decodes images with the `png` crate and compares one of them byte by byte. For the decoder, `put.rs`
 writes images of all kinds and knows what each pixel has to be. Their rows are not compressed, so where a file is cut
@@ -282,6 +287,8 @@ media/scripts/av1pictures.py target/release/examples/decode "$TMPDIR/av1p" --ran
 media/scripts/av1argon.py target/release/examples/decode "$TMPDIR/argon.zip"   # optional AOMedia verification streams
 cargo build --release -p media-vp9 --example headers
 uv run --offline media/scripts/vp9check.py target/release/examples/headers --generate media/media/tests/clips/talk.webm
+cargo build --release -p media-vp9 --example decode
+uv run --offline media/scripts/vp9pictures.py target/release/examples/decode --random 600
 media/scripts/wavcheck.py "$TMPDIR/wav"        # ffmpeg must read what media-wav wrote, and media-wav find what ffmpeg does
 media/scripts/crosscheck.py "$TMPDIR/clips"    # ffprobe, dump, readers, copies and rmedia must agree
 media/scripts/cutcheck.py "$TMPDIR/clips"      # what ffmpeg decodes of a cut must be what it does of the source

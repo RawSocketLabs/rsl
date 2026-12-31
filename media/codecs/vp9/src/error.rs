@@ -20,6 +20,15 @@ pub enum Error {
 
     /// The probability tables selected by a frame have not been initialized.
     NoContext,
+
+    /// Decoding this frame would exceed the caller's storage limit in bytes.
+    Limit(u64),
+
+    /// An allocation for picture data or decoding state failed.
+    Memory,
+
+    /// The frame needs an unimplemented coding tool.
+    Unsupported(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -30,6 +39,11 @@ impl fmt::Display for Error {
             Self::Value(part) => write!(f, "invalid VP9 {part}"),
             Self::NoReference => f.write_str("a VP9 reference frame is missing"),
             Self::NoContext => f.write_str("the VP9 probability tables are missing"),
+            Self::Limit(bytes) => {
+                write!(f, "decoding this VP9 frame needs more than {bytes} bytes")
+            }
+            Self::Memory => f.write_str("not enough memory for this VP9 frame"),
+            Self::Unsupported(tool) => write!(f, "unsupported VP9 {tool}"),
         }
     }
 }

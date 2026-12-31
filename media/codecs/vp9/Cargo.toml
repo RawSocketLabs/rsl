@@ -1,7 +1,7 @@
 [package]
 name = "media-vp9"
 version = "0.1.0"
-description = "Reads VP9 packets, frame headers and tile boundaries"
+description = "Reads VP9 packets and frame headers and decodes intra pictures"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

@@ -24,29 +24,57 @@
 //!
 //! For a new frame, [`Frame::coding`] also checks the compressed header. It reports how
 //! the frame chooses transform sizes and whether a block can use more than one reference.
-//! Tile bytes are left for the caller.
+//!
+//! To reconstruct a picture, give the bytes to [`Decoder::decode`] instead. This decodes keyframes,
+//! intra-only frames and redisplays. Inter prediction is still unsupported.
+//!
+//! ```no_run
+//! use media_vp9::{Decoder, Frames};
+//!
+//! # fn pictures(packets: &[&[u8]]) -> Result<(), media_vp9::Error> {
+//! let mut decoder = Decoder::new(128 << 20);
+//! for packet in packets {
+//!     for frame in Frames::new(packet)? {
+//!         if let Some(shown) = decoder.decode(frame)? {
+//!             println!("{:?}", shown.picture.format());
+//!         }
+//!     }
+//! }
+//! # Ok(())
+//! # }
+//! ```
 //!
 //! Section numbers refer to the VP9 Bitstream & Decoding Process Specification, version 0.7.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+mod adapt;
 mod bits;
+mod block;
 mod boolean;
 mod coding;
+mod coefficients;
+mod decoder;
 mod defaults;
 mod error;
+mod filter;
 mod frames;
 mod header;
 mod image;
+mod intra;
+mod inverse;
 mod probabilities;
+mod tables;
 mod tiles;
 mod tools;
 
 pub use coding::{Coding, ReferenceMode, TransformMode};
+pub use decoder::{Decoder, Shown};
 pub use error::Error;
 pub use frames::Frames;
 pub use header::{Filter, Frame, FrameKind, Header, Headers, Inter, Reference};

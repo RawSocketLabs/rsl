@@ -2,11 +2,11 @@
 
 use media_vp9::{Error, Frame, Header, Headers, ReferenceMode, TransformMode};
 
-const KEY: &[u8] = &[
+pub(super) const KEY: &[u8] = &[
     130, 73, 131, 66, 0, 0, 240, 0, 244, 0, 56, 36, 28, 24, 74, 0, 0, 48, 96, 0, 0, 16, 191, 255,
     253, 72, 140, 0,
 ];
-const NEXT: &[u8] = &[134, 0, 64, 146, 152, 0, 80, 0, 0, 3, 32, 0, 0, 66, 64];
+pub(super) const NEXT: &[u8] = &[134, 0, 64, 146, 152, 0, 80, 0, 0, 3, 32, 0, 0, 66, 64];
 
 fn frame<'a>(h: &mut Headers, bytes: &'a [u8]) -> Frame<'a> {
     let Header::New(f) = h.read(bytes).unwrap() else {
