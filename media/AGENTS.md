@@ -11,7 +11,8 @@ and makes thumbnails of video and images.
 ## Crates
 
 - `types/` (`media-types`) — packets and track timing as a container stored them: `Packet`,
-  `Track`, `Edit`, `Clock`, `Grid`, `DecodeTimes`. Also `Pcm`: how values of uncompressed sound are stored.
+  `Track`, `Edit`, `Clock`, `Grid`, `DecodeTimes`. `Pcm` describes uncompressed samples. `Segments` holds
+  byte ranges and cumulative presentation ends. `media-isobmff` re-exports both segment types.
 - `containers/mpegts/` (`media-mpegts`) — reads transport packets (H.222.0). `Packet` borrows exactly 188
   bytes. Its adaptation field keeps the clock references, splice information and private data. `Continuity`
   checks packet counters per PID and separates retransmissions from gaps. Neither one infers frame boundaries.

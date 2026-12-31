@@ -315,10 +315,10 @@ impl Fragments {
                 // A forced break in edit-list preroll or padding cannot
                 // define another positive presentation interval.
                 if boundary > 0 && boundary < durations[self.main] {
-                    media.push(crate::Segment {
-                        bytes: start..at,
-                        end: Span::new(boundary, end.clock),
-                    });
+                    media.push(crate::Segment::new(
+                        start..at,
+                        Span::new(boundary, end.clock),
+                    ));
                     start = at;
                 }
             }
@@ -326,10 +326,7 @@ impl Fragments {
                 .checked_add(group.size)
                 .ok_or(WriteError::TooLarge(Code::MDAT))?;
         }
-        media.push(crate::Segment {
-            bytes: start..at,
-            end,
-        });
+        media.push(crate::Segment::new(start..at, end));
         Ok(media)
     }
 

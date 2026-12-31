@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use media_types::{Packet, Span};
+use media_types::{Packet, Segments, Span};
 
 use crate::encode::Atoms;
 use crate::field::Notes;
@@ -63,29 +63,6 @@ pub struct Plan {
 
     /// Where time was moved to the sample before.
     pub gaps: Vec<Gap>,
-}
-
-/// Byte ranges of a fragmented MP4 made by [`Index::finish_streaming`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Segments {
-    /// The file type and movie boxes that initialize every segment.
-    pub initialization: Range<u64>,
-
-    /// In playback order, each covering one or more complete fragments.
-    pub media: Vec<Segment>,
-}
-
-/// A group of fragments that can be fetched in one request.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Segment {
-    /// Absolute file offsets, end excluded.
-    pub bytes: Range<u64>,
-
-    /// Presentation time at the end of this segment, in the movie clock.
-    /// The first starts at zero. Subtract adjacent boundaries to get durations.
-    pub end: Span,
 }
 
 /// The next part of a new file.
@@ -317,10 +294,7 @@ impl Index {
         if self.lanes.iter().any(Lane::has_external) {
             return Err(WriteError::External);
         }
-        let mut segments = Segments {
-            initialization: 0..0,
-            media: Vec::new(),
-        };
+        let mut segments = Segments::default();
         let plan = self.finish_with(Some(&mut segments))?;
         Ok((plan, segments))
     }
