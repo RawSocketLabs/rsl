@@ -166,7 +166,7 @@ def fragment_starts(path):
             file.seek(pos + size)
 
 
-def check_packets(path, mode, times, interval, size, tick):
+def check_packets(path, mode, times, interval, size, tick, trimmed=0):
     count = len(times) - 1
     # FFmpeg's parser can repair an incorrect stss using the slice headers.
     # Inspect container markings first, then decode normally in decoded().
@@ -188,7 +188,10 @@ def check_packets(path, mode, times, interval, size, tick):
             key = i % interval == 0
             if p.is_keyframe != key or p.dts not in (p.pts, None) or not p.duration:
                 raise ValueError(f"{path.name}: wrong sync, DTS or duration at {i}")
-            if p.pts != times[i] or p.pts + p.duration != times[i + 1]:
+            # A short first edit changes the next presentation time while
+            # preserving the longer first duration in the sample table.
+            end = times[i + 1] + (trimmed if i == 0 else 0)
+            if p.pts != times[i] or p.pts + p.duration != end:
                 raise ValueError(f"{path.name}: picture {i} starts at {p.pts} for {p.duration}, expected {times[i:i+2]}")
         if mode != "mkv":
             moofs = list(fragment_starts(path))
@@ -215,11 +218,16 @@ def check(build, folder, source):
     source_tick, times = timeline(source, times)
     files = pictures = samples = 0
     cases = [("all", 26, 7), ("cut", 20, 3)]
+    if source.name == "talk.mp4":
+        cases.append(("first", 26, 1))
     if times[0] > 0:
         cases.append(("wait", 23, 4))
     for cut, qp, interval in cases:
         options = ["--video-only", "h264", "--quantizer", str(qp), "--key-interval", str(interval)]
-        if cut == "wait":
+        if cut == "first":
+            options.extend(["--from", "0.032", "--to", "0.81"])
+            frames, boundaries = select(pixels, times, Fraction(32, 1000), Fraction(81, 100))
+        elif cut == "wait":
             options.extend(["--from", "0.02", "--to", "0.24"])
             frames, boundaries = select(pixels, times, Fraction(1, 50), Fraction(6, 25))
         elif cut == "cut":
@@ -227,7 +235,8 @@ def check(build, folder, source):
             frames, boundaries = select(pixels, times, Fraction(1, 4), Fraction(81, 100))
         else:
             frames, boundaries = pixels, times
-        for mode in ("mp4", "fragments", "mkv"):
+        modes = ("mp4",) if cut == "first" else ("mp4", "fragments", "mkv")
+        for mode in modes:
             suffix = "mkv" if mode == "mkv" else "mp4"
             dst = folder / f"{source.name}-{cut}-{mode}.{suffix}"
             extra = ["--fragments", "0"] if mode == "fragments" else []
@@ -238,7 +247,9 @@ def check(build, folder, source):
             tick = Fraction(1, 1000) if mode == "mkv" else source_tick
             positions = [floor(t / tick + Fraction(1, 2)) for t in boundaries]
             setup = folder / "parameters.avcc"
-            setup.write_bytes(check_packets(dst, mode, positions, interval, (w, h), tick))
+            trimmed = int(Fraction(32, 1000) / tick) if cut == "first" else 0
+            setup.write_bytes(check_packets(dst, mode, positions, interval, (w, h), tick, trimmed))
+            positions[0] -= trimmed
             durations = [(b - a) * tick for a, b in zip(positions[:-1], positions[1:], strict=True)]
             peak = 1 / min(durations[:-1]) if len(durations) > 1 else Fraction(1)
             # Timing and colors change the size of the sequence parameter set.

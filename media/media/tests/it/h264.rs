@@ -1044,3 +1044,106 @@ fn no_extra_pcm_is_hidden_even_with_multiple_sample_descriptions() {
         assert_eq!(bytes, 3840 * 4);
     }
 }
+
+#[test]
+fn a_one_tick_first_picture_plays_once_before_the_next_keyframe() {
+    let input = Movie::new(1000, [variable(), Strip::pcm(7680)]).clip();
+    let mut source = media::spool(&input.0[..]).unwrap();
+    let ms = Duration::from_millis;
+    let mut from = ms(39);
+    for _ in 0..2 {
+        let plan = source
+            .range(from..)
+            .h264()
+            .copy_audio()
+            .plan_as(MP4)
+            .unwrap();
+        let mut data = Vec::new();
+        plan.write(&mut data).unwrap();
+        source = media::spool(&data[..]).unwrap();
+        for track in source.tracks() {
+            assert_eq!(track.length.unwrap().span().to_duration(), ms(121));
+        }
+        let Stored::Mp4(movie) = source.stored() else {
+            panic!()
+        };
+        let video = &movie.tracks[0].timing;
+        let [first, rest] = video.edits.as_slice() else {
+            panic!()
+        };
+        assert_eq!(first.start(), Some(0));
+        assert_eq!(first.length().unwrap().to_duration(), ms(1));
+        assert_eq!(rest.start(), Some(40));
+        assert_eq!(rest.length().unwrap().to_duration(), ms(120));
+        let frames = movie.samples[0]
+            .packets()
+            .map(|p| (p.pts.unwrap(), p.duration.unwrap(), p.key))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            frames,
+            [
+                (0, 40, true),
+                (40, 20, true),
+                (60, 60, false),
+                (120, 40, false)
+            ]
+        );
+        from = Duration::ZERO;
+    }
+    let later = source.range(ms(1)..).h264().plan_as(MP4).unwrap();
+    let Stored::Mp4(movie) = later.result().stored() else {
+        panic!()
+    };
+    assert_eq!(movie.samples[0].packets().count(), 3);
+    assert_eq!(movie.tracks[0].timing.edits, []);
+}
+
+#[test]
+fn a_real_gap_between_edits_is_not_a_short_first_picture() {
+    for at in [20, 41, 60] {
+        let track = variable().with_edits(&[[1, 0, 0x1_0000], [80, at, 0x1_0000]]);
+        let input = Movie::new(1000, [track]).clip();
+        let source = media::spool(&input.0[..]).unwrap();
+        assert!(matches!(
+            source.h264().plan_as(MP4).unwrap_err().kind,
+            ErrorKind::Refused {
+                reason: Refusal::Edits,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn a_real_short_interval_still_has_to_fit_the_level() {
+    let mut first = variable();
+    first.samples[0].duration = 1;
+    let input = Movie::new(1000, [first]).clip();
+    let source = media::spool(&input.0[..]).unwrap();
+    assert!(matches!(
+        source.h264().plan_as(MP4).unwrap_err().kind,
+        ErrorKind::Refused {
+            reason: Refusal::H264Encode(media_h264::EncodeError::Level),
+            ..
+        }
+    ));
+
+    // Fragmented MP4 and Matroska have no way to express this edit.
+    let input = Movie::new(1000, [variable()]).clip();
+    let source = media::spool(&input.0[..]).unwrap();
+    for to in [
+        Container::Mp4 {
+            fragments: Some(Duration::ZERO),
+        },
+        Container::Matroska,
+    ] {
+        let first = source.range(Duration::from_millis(39)..).h264();
+        assert!(matches!(
+            first.plan_as(to).unwrap_err().kind,
+            ErrorKind::Refused {
+                reason: Refusal::H264Encode(media_h264::EncodeError::Level),
+                ..
+            }
+        ));
+    }
+}

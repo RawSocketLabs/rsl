@@ -443,6 +443,11 @@ The picture on screen at the start becomes a keyframe. The first and last pictur
 are in the selection. If the first picture starts later, the output keeps that wait. MP4 uses the track
 clock and Matroska rounds picture boundaries to milliseconds.
 
+For example, starting 32 ms into a 29.97 fps video leaves just over 1 ms of the first picture.
+That interval would exceed the H.264 frame rate limit. With an unfragmented MP4, `rmedia` uses
+an edit to show just that part and starts a new group at the second picture. For Matroska and
+fragmented MP4, start at the picture boundary instead.
+
 - `--key-interval 15` starts a group at least every 15 pictures. The default is 60. Use 1 to seek to any picture
   without decoding others. With `--fragments 0` in MP4, each group starts a new fragment.
 - `--quantizer 22` asks for more detail than the default of 26, usually at the cost of a larger file. The range

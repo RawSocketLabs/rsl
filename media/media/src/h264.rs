@@ -176,6 +176,9 @@ impl<'a> H264<'a> {
     /// Greater sample depths are rounded to 8 bits and reported in the plan.
     /// Samples outside the selection can still be decoded as references.
     /// If the video starts late, the file waits for its first picture.
+    /// If the cut leaves too little of the first picture for an H.264
+    /// level, unfragmented MP4 can play just that part with a separate
+    /// edit and start the next picture with another keyframe.
     /// Nonzero Matroska video codec delay, negative video timestamps and
     /// gaps between explicitly timed blocks are unsupported.
     ///
@@ -551,7 +554,11 @@ impl Encoded<'_> {
                 self.to,
                 self.track,
                 self.timeline.clock,
-                self.timeline.delay,
+                if self.to == Container::Matroska {
+                    Vec::new()
+                } else {
+                    self.timeline.edits()?
+                },
                 format,
                 encoder.setup(),
                 self.audio.as_mut(),
@@ -559,7 +566,11 @@ impl Encoded<'_> {
             self.coding = Some((encoder, index));
         }
         self.sound(source, Some(slot.at))?;
+        let slot = self.timeline.stored(slot)?;
         let (encoder, index) = self.coding.as_mut().ok_or(ErrorKind::NoFrames)?;
+        if self.timeline.restart(self.count) {
+            encoder.request_keyframe();
+        }
         let size = loop {
             let kind = encoder
                 .encode(&input, &mut self.sample)

@@ -9,7 +9,6 @@ use media_picture::Format;
 use media_types::{Clock, Edit, Packet, Payload};
 
 use super::timeline::Slot;
-use crate::exact::Exact;
 use crate::output::Output;
 use crate::splice::Audio;
 use crate::{Container, ErrorKind, Refusal, Track};
@@ -37,7 +36,7 @@ impl Index {
         to: Container,
         track: &Track,
         clock: Clock,
-        delay: Exact,
+        edits: Vec<Edit>,
         format: Format,
         setup: &[u8],
         audio: Option<&mut Audio<'_>>,
@@ -53,14 +52,7 @@ impl Index {
                 entry.push(Code::AVCC, setup);
                 let id = audio.as_ref().map_or(NonZeroU32::MIN, |a| a.video_id);
                 let mut new = mp4::NewTrack::new(id, clock, entry);
-                if delay != Exact::ZERO {
-                    new.edits
-                        .push(Edit::Empty(delay.span().ok_or(ErrorKind::TimeRange)?));
-                    new.edits.push(Edit::Play {
-                        start: 0,
-                        length: None,
-                    });
-                }
+                new.edits = edits;
                 new.name = track.name.clone().unwrap_or_default();
                 if let Some(lang) = track
                     .language
@@ -201,7 +193,7 @@ mod tests {
                 to,
                 &source.tracks()[0],
                 Clock::per_second(30),
-                Exact::ZERO,
+                Vec::new(),
                 format,
                 encoder.setup(),
                 None,

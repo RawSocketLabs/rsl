@@ -188,7 +188,11 @@ and makes thumbnails of video and images.
   over. `splice/from_ogg/timeline.rs` works out, without I/O, when each one plays, so that the rest is as for a track.
   `H264` encodes a video track into MP4 or Matroska. `h264/timeline.rs` uses the edits and presentation
   times of a `Splice` to map packet numbers to new timestamps. `h264/decode.rs` carries those numbers through
-  picture reordering. `h264/output.rs` indexes the encoded samples in temporary storage. The `Plan` reads
+  picture reordering. In plain MP4, when a cut makes the first interval too short
+  for any H.264 level (H.264 A.3.1), keep the coded duration and play only the wanted
+  part, followed by a second edit at a new keyframe. Apply that extra time only to
+  stored video timestamps, leaving the audio queue on the movie timeline.
+  `h264/output.rs` indexes the encoded samples in temporary storage. The `Plan` reads
   from there and checks the original source again before publishing the result.
   `H264::copy_audio` uses the same selections and edits as MP4 remux. `splice/audio.rs` orders
   audio packets by decode time across tracks. The driver interleaves them with the encoded

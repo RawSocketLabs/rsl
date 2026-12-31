@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use media_types::Clock;
+use media_types::{Clock, Edit, Span};
 
 use crate::exact::Exact;
 use crate::splice::lane::{Lane, Plain};
@@ -21,6 +21,12 @@ pub(super) struct Timeline {
 
     /// Display order after the edit and any user cut.
     pub(super) pictures: Vec<Slot>,
+
+    /// Uncut first interval when an MP4 edit can shorten it on playback.
+    original_first: Option<u32>,
+
+    /// Ticks retained in the coded first interval if the cut exceeds the level.
+    extra: u32,
 
     /// Input packets required to yield a picture for this selection.
     selected: Vec<bool>,
@@ -40,6 +46,30 @@ pub(super) struct Slot {
     pub(super) duration: u32,
 }
 
+impl Slot {
+    /// Round the end on the same clock as the previous boundary.
+    fn until(
+        packet: usize,
+        at: i64,
+        end: Exact,
+        zero: Exact,
+        clock: Clock,
+    ) -> Result<Self, ErrorKind> {
+        let duration = end
+            .minus(zero)
+            .and_then(|t| t.ticks_of(clock))
+            .and_then(|until| until.checked_sub(at))
+            .and_then(|d| u32::try_from(d).ok())
+            .filter(|&d| d > 0)
+            .ok_or(ErrorKind::TimeRange)?;
+        Ok(Self {
+            packet,
+            at,
+            duration,
+        })
+    }
+}
+
 impl Timeline {
     /// Bound all three tables together, even when every packet is visible.
     const LIMIT: usize =
@@ -55,7 +85,10 @@ impl Timeline {
     ) -> Result<Self, ErrorKind> {
         let refused = |reason: Refusal| ErrorKind::refused(Some(track), reason);
         let lane = splice.lane(track as usize);
-        let plain = lane.plain()?.ok_or(ErrorKind::NothingPlays)?;
+        let plain = lane
+            .plain()
+            .or_else(|e| Self::shortened(&lane).map(Some).ok_or(e))?
+            .ok_or(ErrorKind::NothingPlays)?;
         let first = plain.from.max(cut.map_or(plain.from, |c| c.from));
         let end = plain.to.min(cut.and_then(|c| c.to).unwrap_or(plain.to));
         if first >= end {
@@ -85,6 +118,7 @@ impl Timeline {
         pictures.try_reserve_exact(times.len()).map_err(too_many)?;
         let origin = cut.map_or(Exact::ZERO, |cut| cut.from);
         let mut begin = None;
+        let mut original_first = None;
         let mut prior = 0;
         for (index, &(pts, packet)) in times.iter().enumerate() {
             let start = at(pts)?;
@@ -101,6 +135,16 @@ impl Timeline {
             if start >= next {
                 return Err(refused(Refusal::OutOfOrder));
             }
+            if pictures.is_empty()
+                && start < first
+                && next < end
+                && matches!(to, Container::Mp4 { fragments: None })
+            {
+                original_first = next
+                    .minus(start)
+                    .and_then(|d| d.ticks_of(clock))
+                    .and_then(|d| d.try_into().ok());
+            }
             let first_on = *begin.get_or_insert(start.max(first));
             let zero = if to == Container::Matroska {
                 // Round absolute boundaries once, including any lead.
@@ -115,45 +159,80 @@ impl Timeline {
                 // MP4 states the wait in the movie's edit list.
                 first_on
             };
-            let until = next
-                .minus(zero)
-                .and_then(|t| t.ticks_of(clock))
-                .ok_or(ErrorKind::TimeRange)?;
-            let duration = u32::try_from(until - prior)
-                .ok()
-                .filter(|&d| d > 0)
-                .ok_or(ErrorKind::TimeRange)?;
-            pictures.push(Slot {
-                packet,
-                at: prior,
-                duration,
-            });
+            let slot = Slot::until(packet, prior, next, zero, clock)?;
+            prior += i64::from(slot.duration);
+            pictures.push(slot);
             selected[packet] = true;
-            prior = until;
         }
         let begin = begin.ok_or(ErrorKind::NothingPlays)?;
         let delay = begin
             .minus(origin)
             .filter(|t| *t >= Exact::ZERO)
             .ok_or(ErrorKind::TimeRange)?;
-        let range = if let Some(cut) = cut {
-            let origin = splice.start.ok_or(ErrorKind::TimeRange)?;
-            let since = |t: Exact| {
-                t.minus(origin)
-                    .map(Exact::duration)
-                    .ok_or(ErrorKind::TimeRange)
-            };
-            Some(since(cut.from)?..since(end)?)
-        } else {
-            None
-        };
         Ok(Self {
             delay,
             clock,
             pictures,
+            original_first,
+            extra: 0,
             selected,
-            range,
+            range: Self::selection(splice, cut, end)?,
             to_end: end == plain.to,
+        })
+    }
+
+    fn selection(
+        splice: &Splice<'_>,
+        cut: Option<Cut>,
+        end: Exact,
+    ) -> Result<Option<Range<Duration>>, ErrorKind> {
+        let Some(cut) = cut else { return Ok(None) };
+        let origin = splice.start.ok_or(ErrorKind::TimeRange)?;
+        let since = |t: Exact| {
+            t.minus(origin)
+                .map(Exact::duration)
+                .ok_or(ErrorKind::TimeRange)
+        };
+        Ok(Some(since(cut.from)?..since(end)?))
+    }
+
+    /// Two normal-speed edits can shorten the first picture without
+    /// changing its coded duration. Treat this as one interval only if
+    /// the skipped time lies entirely inside that same first picture.
+    fn shortened(lane: &Lane<'_>) -> Option<Plain> {
+        let placed = lane.placed()?;
+        let (first, rest) = match placed.as_slice() {
+            [first, rest] => (first, rest),
+            [wait, first, rest] if matches!(wait.edit, Edit::Empty(_)) => (first, rest),
+            _ => return None,
+        };
+        let Edit::Play {
+            start: 0,
+            length: Some(length),
+        } = first.edit
+        else {
+            return None;
+        };
+        let Edit::Play { start, length: end } = rest.edit else {
+            return None;
+        };
+        let mut visible = lane.times().filter(|(i, ..)| lane.all.is_visible(*i));
+        let (_, at, _) = visible.next()?;
+        let (_, second, _) = visible.next()?;
+        let next = Exact::new(second, lane.clock())?;
+        if at != 0
+            || start != second
+            || length.ticks == 0
+            || Exact::of_span(length)? >= next
+            || visible.any(|(_, pts, _)| pts < second)
+        {
+            return None;
+        }
+        Some(Plain {
+            shift: rest.from.minus(next)?,
+            from: first.from,
+            to: rest.to,
+            is_open: end.is_none(),
         })
     }
 
@@ -228,23 +307,93 @@ impl Timeline {
             .ok_or(Refusal::OutOfOrder)
     }
 
+    /// Choose a level for the actual intervals between coded pictures.
     pub(super) fn encoder(
-        &self,
+        &mut self,
         format: media_picture::Format,
         qp: u8,
     ) -> Result<media_h264::Encoder, Refusal> {
+        let first = self.pictures.first().ok_or(Refusal::NothingShown)?.duration;
+        let result = self.at_rate(format, qp, first);
+        if let Err(media_h264::EncodeError::Level) = result
+            && let Some(full) = self.original_first
+            && full > first
+        {
+            // Annex A.3.1 limits both removal and output intervals.
+            // Keep the coded interval intact and shorten only playback.
+            let encoder = self.at_rate(format, qp, full)?;
+            self.extra = full - first;
+            return Ok(encoder);
+        }
+        Ok(result?)
+    }
+
+    fn at_rate(
+        &self,
+        format: media_picture::Format,
+        qp: u8,
+        first: u32,
+    ) -> Result<media_h264::Encoder, media_h264::EncodeError> {
         // The tail has no following picture. Even a one-tick cut there
         // cannot require the decoder to start another picture any sooner.
-        let (last, earlier) = self.pictures.split_last().ok_or(Refusal::NothingShown)?;
-        let Some(shortest) = earlier.iter().map(|p| p.duration).min() else {
-            return Ok(media_h264::Encoder::variable(format, (1, 1), qp)?);
+        let [_, rest @ .., last] = self.pictures.as_slice() else {
+            return media_h264::Encoder::variable(format, (1, 1), qp);
         };
-        let fixed = earlier.iter().all(|p| p.duration == last.duration);
+        let shortest = rest.iter().map(|p| p.duration).fold(first, u32::min);
+        let fixed = first == last.duration && rest.iter().all(|p| p.duration == first);
         let rate = (self.clock.ticks_per_second(), shortest);
         if fixed {
-            Ok(media_h264::Encoder::new(format, rate, qp)?)
+            media_h264::Encoder::new(format, rate, qp)
         } else {
-            Ok(media_h264::Encoder::variable(format, rate, qp)?)
+            media_h264::Encoder::variable(format, rate, qp)
         }
+    }
+
+    /// Start the second edit at a sync sample. Otherwise readers can
+    /// deliver the first picture twice as preroll, with decreasing DTS.
+    pub(super) const fn restart(&self, picture: usize) -> bool {
+        self.extra != 0 && picture == 1
+    }
+
+    /// The MP4 media clock includes any unused part of the first picture.
+    /// The audio interleaver continues to see the original movie times.
+    pub(super) fn stored(&self, mut slot: Slot) -> Result<Slot, ErrorKind> {
+        if slot.at == 0 {
+            slot.duration = slot
+                .duration
+                .checked_add(self.extra)
+                .ok_or(ErrorKind::TimeRange)?;
+        } else {
+            slot.at = slot
+                .at
+                .checked_add(i64::from(self.extra))
+                .ok_or(ErrorKind::TimeRange)?;
+        }
+        Ok(slot)
+    }
+
+    /// Play the visible portion from its start. Starting a single edit
+    /// inside a picture makes some players drop that picture altogether.
+    pub(super) fn edits(&self) -> Result<Vec<Edit>, ErrorKind> {
+        let mut edits = Vec::new();
+        if self.delay != Exact::ZERO {
+            edits.push(Edit::Empty(self.delay.span().ok_or(ErrorKind::TimeRange)?));
+        }
+        let mut start = 0;
+        if self.extra != 0 {
+            let first = self.pictures.first().ok_or(ErrorKind::NoFrames)?.duration;
+            edits.push(Edit::Play {
+                start,
+                length: Some(Span::new(first.into(), self.clock)),
+            });
+            start = i64::from(first) + i64::from(self.extra);
+        }
+        if !edits.is_empty() {
+            edits.push(Edit::Play {
+                start,
+                length: None,
+            });
+        }
+        Ok(edits)
     }
 }
