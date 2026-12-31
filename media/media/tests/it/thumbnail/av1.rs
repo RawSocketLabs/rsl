@@ -3,10 +3,10 @@
 use media::{Caveat, Container, Refusal};
 use media_av1::Error;
 
-use super::{Film, Pixels, at, instead_of, refusal, take};
+use super::{Film, Pixels, at, instead_of, refusal, take, without_display_size as open};
 use crate::clip::{Clip, atom, element, entry, matroska_with, words};
 use crate::cut::millis;
-use crate::movie::{Movie, Strip};
+use crate::movie::Strip;
 
 // The 64x64 pictures of the media-av1 decoder tests, in limited-range BT.709. dav1d decodes Y of 126
 // for the keyframe and its prediction, 129 for the hidden keyframe from slot 1. Both have neutral color.
@@ -29,15 +29,6 @@ fn strip(setup: &[u8], packets: &[&[u8]], extra: &[u8]) -> Strip {
         sample.body = packet.to_vec();
     }
     strip
-}
-
-/// Leave the shape to the stream unless a pixel aspect ratio is given in the entry.
-fn open(strip: Strip) -> Film {
-    let clip = Movie::new(1000, [strip]).clip();
-    let clip = clip.rewrite(&[b"moov", b"trak", b"tkhd"], |header| {
-        header.last_chunk_mut::<8>().unwrap().fill(0);
-    });
-    Film::of(&clip)
 }
 
 #[track_caller]

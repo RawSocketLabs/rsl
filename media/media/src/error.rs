@@ -417,6 +417,14 @@ pub enum Refusal {
     #[error(transparent)]
     H264(#[from] media_h264::Error),
 
+    /// Its VP9 can't be decoded.
+    #[error(transparent)]
+    Vp9(#[from] media_vp9::Error),
+
+    /// The track carries additional picture data, which can include transparency.
+    #[error("its VP9 frames have extra block data that can't be rendered yet")]
+    Vp9Additions,
+
     /// Its pictures can't be shown on a screen.
     #[error(transparent)]
     Render(#[from] media_picture::Error),

@@ -1,17 +1,21 @@
 //! How the pictures of a track are to be shown.
 
-use media_matroska::{ColorRange, Crop, Shape as Sphere, Unit, Video};
-use media_picture::{Color, Edges, Range, Rendering, Turn};
+use media_matroska::{ColorRange, Crop, Shape as Sphere, Siting as Position, Unit, Video};
+use media_picture::{Color, Edges, Format, Range, Rendering, Siting, Turn};
 
+use crate::coding::Coding;
 use crate::look::Look;
 use crate::orientation::Orientation;
-use crate::{Matroska, Mp4, Refusal};
+use crate::{Codec, Matroska, Mp4, Refusal};
 
 /// How the container says that pictures are to be shown.
 pub(super) struct View {
     video: Video,
 
     shape: Shape,
+
+    /// VP9 chroma positions supplied by the selected entry, in stored coordinates.
+    chroma: Option<(Position, Position)>,
 }
 
 /// What a container says of the shape of pictures.
@@ -45,14 +49,25 @@ impl View {
             // That they are square would only be a guess.
             (None, None) => Shape::Unsaid,
         };
+        let chroma = look
+            .video
+            .color
+            .filter(|_| Codec::of_entry(entry) == Codec::Vp9)
+            .map(|color| (color.across, color.down));
         Ok(Self {
             video: look.video,
             shape,
+            chroma,
         })
     }
 
-    pub(super) fn of_matroska(stored: &Matroska, index: usize) -> Result<Self, Refusal> {
-        let video = stored.tracks[index].video;
+    pub(super) fn of_matroska(
+        stored: &Matroska,
+        index: usize,
+        setup: Option<&[u8]>,
+    ) -> Result<Self, Refusal> {
+        let track = &stored.tracks[index];
+        let video = track.video;
         let video = video.ok_or_else(|| Refusal::Setup("video".into()))?;
         let display = video.display.filter(|display| {
             let is_size = !matches!(display.unit, Unit::Unknown | Unit::Other(_));
@@ -61,7 +76,41 @@ impl View {
         let shape = display.map_or(Shape::Unsaid, |display| {
             Shape::Whole(display.width, display.height)
         });
-        Ok(Self { video, shape })
+        let chroma = if track.codec == "V_VP9" {
+            // Match the priority used when moving this track to MP4. A specific
+            // chroma layout in CodecPrivate takes precedence over the track fields.
+            match Coding::vp9_facts(setup.unwrap_or_default())[3] {
+                Some(0) => Some((Position::First, Position::Half)),
+                Some(1) => Some((Position::First, Position::First)),
+                _ => video.color.map(|color| (color.across, color.down)),
+            }
+        } else {
+            None
+        };
+        Ok(Self {
+            video,
+            shape,
+            chroma,
+        })
+    }
+
+    /// `WebM` may give one axis without the other. VP9 defaults to the first column,
+    /// and the first row for 4:2:0 or the middle for 4:4:0.
+    fn siting(&self, fallback: Siting) -> Siting {
+        let Some((across, down)) = self.chroma else {
+            return Siting::Unspecified;
+        };
+        let first_row = match down {
+            Position::First => true,
+            Position::Half => false,
+            _ => fallback == Siting::TopLeft,
+        };
+        match (across == Position::Half, first_row) {
+            (false, true) => Siting::TopLeft,
+            (false, false) => Siting::Left,
+            (true, true) => Siting::Top,
+            (true, false) => Siting::Center,
+        }
     }
 
     /// The size that it says pictures are stored with.
@@ -98,14 +147,15 @@ impl View {
         self.video.cropped().filter(|_| is_known)
     }
 
-    /// What to make of a picture of `size`, whose `pixels` have this shape if the container says nothing else: how much
+    /// What to make of a picture of this `format`, whose `pixels` have this shape if the container says nothing else: how much
     /// wider than high they are.
     pub(super) fn rendering(
         &self,
-        size: (u32, u32),
+        format: &Format,
         pixels: Option<(u64, u64)>,
         most: Bounds,
     ) -> Result<Rendering, Refusal> {
+        let size = (format.width, format.height);
         let crop = self.video.crop;
         let cropped = self.cropped(size);
         let hidden = cropped.map_or_else(Edges::default, |_| Edges {
@@ -119,7 +169,7 @@ impl View {
         let (across, down) = pixels
             .filter(|&(across, down)| across > 0 && down > 0)
             .unwrap_or((1, 1));
-        // In AV1 each factor is at most 65536 squared. Width and height fit in 32 bits.
+        // In AV1 and VP9 each factor is at most 65536 squared. Width and height fit in 32 bits.
         let of_pixel = |across, down| (u64::from(width) * across, u64::from(height) * down);
         let shape = match self.shape {
             Shape::Pixel(across, down) => of_pixel(u64::from(across), u64::from(down)),
@@ -127,7 +177,9 @@ impl View {
             Shape::Unsaid => of_pixel(across, down),
         };
 
-        Ok(most.rendering((width, height), shape, hidden, self.orientation()?))
+        let mut rendering = most.rendering((width, height), shape, hidden, self.orientation()?);
+        rendering.source_siting = self.siting(format.siting);
+        Ok(rendering)
     }
 
     fn orientation(&self) -> Result<Orientation, Refusal> {

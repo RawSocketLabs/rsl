@@ -53,6 +53,9 @@ struct Strip<'a> {
 
     frames: Vec<Frame>,
 
+    /// Whether any packet carries extra data, such as a VP9 alpha plane.
+    has_additions: bool,
+
     seen: Seen,
 
     /// Looks for parameter sets in the frames, until some are found.
@@ -92,6 +95,12 @@ pub(crate) struct LaidOut<'a> {
 }
 
 impl LaidOut<'_> {
+    /// Extra data that can affect how a picture is shown. Notes are capped, so
+    /// their absence alone does not establish that all frames are self-contained.
+    pub(crate) fn has_additions(&self, index: usize) -> bool {
+        self.strips[index].has_additions
+    }
+
     /// The same as the source of a new file. `source` is what it was made of.
     pub(crate) fn splice<'a>(&'a self, source: &'a Source) -> Splice<'a> {
         let strands = self.timelines.iter().zip(&self.strips);
@@ -314,6 +323,7 @@ impl Found<'_> {
                 return Err(refused(WriteError::ScaledTrack));
             }
             for element in &block.other {
+                strip.has_additions |= element.id == Id::BLOCK_ADDITIONS;
                 match element.id {
                     Id::CODEC_STATE => return Err(refused(WriteError::CodecState)),
                     // An MP4 file says which frames are keyframes, and no more.
@@ -386,6 +396,7 @@ impl<'a> Strip<'a> {
             is_wanted,
             sounding: Sounding::of(track),
             frames: Vec::new(),
+            has_additions: false,
             seen: Seen::default(),
             search,
             cut_before: 0,

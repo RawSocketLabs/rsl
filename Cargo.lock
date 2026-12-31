@@ -2315,6 +2315,7 @@ dependencies = [
  "media-picture",
  "media-png",
  "media-types",
+ "media-vp9",
  "media-wav",
  "png",
  "proptest",

@@ -83,7 +83,7 @@ struct Place<'a> {
 }
 
 impl Source {
-    /// Makes a picture of AV1, H.264 or Motion JPEG video, or a smaller copy of a JPEG or PNG image.
+    /// Makes a picture of AV1, H.264, VP9 or Motion JPEG video, or a smaller copy of a JPEG or PNG image.
     /// The new picture is a PNG or JPEG file.
     ///
     /// ```
@@ -107,6 +107,9 @@ impl Source {
     /// black. The picture is turned as it is to be shown and cropped to what is, in the colors of sRGB with 8 bits. Its
     /// pixels are square. If they are not in the source it gets smaller in one direction, and it is never made larger. It
     /// is of full size unless [`width`](Shot::width) or [`height`](Shot::height) say less.
+    ///
+    /// For a VP9 packet with several spatial layers the thumbnail uses the last picture shown
+    /// in that packet. Hidden frames can supply references for later pictures.
     ///
     /// Of an image there is nothing to choose but the size. It is turned the way that the camera noted, and nothing else
     /// that is noted in the file gets into the new one, such as the place where it was taken. Where it is transparent, a PNG
@@ -272,7 +275,7 @@ impl Shot<'_> {
         let format = decoded.picture.format();
         let size = (format.width, format.height);
         let is_uncropped = taken.view.cropped(size).is_none();
-        let rendering = taken.view.rendering(size, decoded.pixels, self.most);
+        let rendering = taken.view.rendering(format, decoded.pixels, self.most);
         let rendering = rendering.map_err(refused)?;
         let color = taken.view.color();
 
@@ -344,7 +347,7 @@ impl Shot<'_> {
         if setup.packing == Packing::Encrypted {
             return Err(Refusal::Encrypted);
         }
-        Decoding::of(setup)?;
+        let _ = Decoding::constructor(setup)?;
         match setup.packing {
             Packing::Whole | Packing::Stripped(_) => Ok(()),
             _ => Err(Refusal::Packed),
@@ -378,7 +381,9 @@ impl Shot<'_> {
         let mut input = Input::new(origin.open()?, self.source.size(), 0);
         let described = &self.source.tracks()[wanted.track as usize].setups;
         let described = &described[wanted.packet.setup as usize];
-        let mut decoding = Decoding::of(described).map_err(refused)?;
+        let start = Decoding::constructor(described).map_err(refused)?;
+        let mut decoding = start();
+
         // No picture depends on what comes before one of another codec.
         let earliest = wanted.first_of_codec(&self.source.tracks()[wanted.track as usize].setups);
         let mut first = if decoding.has_dependents() {
@@ -395,13 +400,13 @@ impl Shot<'_> {
 
                 // An unreadable setup may precede a restart that was not marked in the container.
                 Err(ErrorKind::NoPicture { .. })
-                    if described.codec == Codec::Av1 && first < wanted.number =>
+                    if decoding.can_restart() && first < wanted.number =>
                 {
                     first = earliest;
                 }
                 Err(error) => return Err(error),
             }
-            decoding = Decoding::of(described).map_err(refused)?;
+            decoding = start();
         }
 
         let mut from = None;
@@ -410,7 +415,7 @@ impl Shot<'_> {
             let frame = match self.prepare(wanted, &packet, &mut input, &mut decoding) {
                 Ok(frame) => frame,
                 Err(error @ ErrorKind::NoPicture { .. })
-                    if number < wanted.number && described.codec == Codec::Av1 =>
+                    if number < wanted.number && decoding.can_restart() =>
                 {
                     failure.get_or_insert(error);
                     continue;
@@ -430,7 +435,7 @@ impl Shot<'_> {
                 if failure.is_none()
                     && let Err(reason) = decoding.pass(&frame)
                 {
-                    if described.codec != Codec::Av1 {
+                    if !decoding.can_restart() {
                         return Err(refused(reason));
                     }
                     failure = Some(refused(reason));
@@ -509,9 +514,9 @@ impl Shot<'_> {
         let source = self.source;
         let track = source.tracks()[index].index;
         let refused = |reason| ErrorKind::no_picture(track, reason);
-        let view = View::of_matroska(stored, index).map_err(refused)?;
         let stored_track = &stored.tracks[index];
         let setup = stored_track.setup();
+        let view = View::of_matroska(stored, index, setup.as_deref()).map_err(refused)?;
         if setup.is_none() && stored_track.private.is_some() && stored_track.codec == "V_AV1" {
             return Err(refused(Refusal::Packed));
         }
@@ -522,6 +527,11 @@ impl Shot<'_> {
             ErrorKind::Refused { reason, .. } => refused(reason),
             other => other,
         })?;
+
+        // A second VP9 picture in BlockAdditions may carry the alpha plane.
+        if stored_track.codec == "V_VP9" && laid_out.has_additions(index) {
+            return Err(refused(Refusal::Vp9Additions));
+        }
         let notes = mem::take(&mut laid_out.notes).finish();
         let is_damage = |note: &Note| matches!(note, Note::Damaged(_));
         let is_damaged = source.is_damaged() || notes.iter().any(is_damage);

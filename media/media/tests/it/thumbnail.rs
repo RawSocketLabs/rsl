@@ -1,6 +1,7 @@
 //! Pictures that are made of a video. What they show is known from how [`Stills`] are put together.
 
 mod av1;
+mod vp9;
 
 use std::fs::{self, OpenOptions};
 use std::io::Cursor;
@@ -124,6 +125,15 @@ impl Film {
 
 fn open(strip: Strip) -> Film {
     Film::of(&Movie::new(1000, [strip]).clip())
+}
+
+/// Leave the shape to the stream unless a pixel aspect ratio is given in the entry.
+fn without_display_size(strip: Strip) -> Film {
+    let clip = Movie::new(1000, [strip]).clip();
+    let clip = clip.rewrite(&[b"moov", b"trak", b"tkhd"], |header| {
+        header.last_chunk_mut::<8>().unwrap().fill(0);
+    });
+    Film::of(&clip)
 }
 
 fn take(shot: Shot<'_>) -> Result<Thumbnail<Image>, ErrorKind> {
@@ -764,9 +774,9 @@ fn what_no_picture_can_be_made_of() {
     let outside = clip.patch(b"url \0\0\0\x01", b"url \0\0\0\0");
     let reason = refusal(Film::of(&outside).thumbnail());
     assert_eq!(reason, Refusal::External);
-    let vp9 = Film::load("talk.webm");
-    let reason = refusal(vp9.thumbnail());
-    assert_eq!(reason.to_string(), "VP9 (V_VP9) can't be decoded yet");
+    let vp8 = open(Strip::video(1000, [100]).with_codec(*b"vp08", &[]));
+    let reason = refusal(vp8.thumbnail());
+    assert_eq!(reason.to_string(), "VP8 (vp08) can't be decoded yet");
     for name in ["talk.flac", "talk.opus", "tone.mp3.mp4"] {
         let kind = take(Film::load(name).thumbnail()).expect_err(name);
         assert!(matches!(kind, ErrorKind::NoTrackOf(Kind::Video)), "{name}");

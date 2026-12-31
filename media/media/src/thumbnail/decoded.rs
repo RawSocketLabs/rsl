@@ -3,6 +3,7 @@
 mod av1;
 mod h264;
 mod jpeg;
+mod vp9;
 
 use media_picture::Picture;
 
@@ -28,28 +29,39 @@ pub(super) enum Decoding {
 
     H264(Box<h264::Decoding>),
 
+    /// All decoder setup is in the frames themselves.
+    Vp9(Box<media_vp9::Decoder>),
+
     /// Every picture stands on its own, so there is nothing to keep.
     Jpeg,
 }
 
 impl Decoding {
-    /// For frames with this setup.
+    /// How to start decoding frames with this setup. Checking support for each packet
+    /// need not allocate a fresh decoder and its probability tables.
     ///
     /// # Errors
     /// If they can't be decoded at all.
-    pub(super) fn of(setup: &Setup) -> Result<Self, Refusal> {
+    pub(super) fn constructor(setup: &Setup) -> Result<fn() -> Self, Refusal> {
         match setup.codec {
-            Codec::Av1 => Ok(Self::Av1(Box::new(av1::Decoding::new()))),
-            Codec::H264 => Ok(Self::H264(Box::new(h264::Decoding::new()))),
+            Codec::Av1 => Ok(|| Self::Av1(Box::new(av1::Decoding::new()))),
+            Codec::H264 => Ok(|| Self::H264(Box::new(h264::Decoding::new()))),
+            Codec::Vp9 => Ok(|| Self::Vp9(Box::new(media_vp9::Decoder::new(MOST)))),
+
             // `mjpb` has other headers than JPEG images.
-            Codec::Mjpeg if setup.stored_name != "mjpb" => Ok(Self::Jpeg),
+            Codec::Mjpeg if setup.stored_name != "mjpb" => Ok(|| Self::Jpeg),
             _ => Err(Refusal::Undecoded(setup.coding())),
         }
     }
 
     /// Whether pictures may depend on others at all.
     pub(super) const fn has_dependents(&self) -> bool {
-        matches!(self, Self::Av1(_) | Self::H264(_))
+        !matches!(self, Self::Jpeg)
+    }
+
+    /// Whether an unmarked independent packet can end an earlier decoding failure.
+    pub(super) const fn can_restart(&self) -> bool {
+        matches!(self, Self::Av1(_) | Self::Vp9(_))
     }
 
     /// Prepares for frames with the setup of this number. It is what the container has for the decoder to start with.
@@ -60,7 +72,7 @@ impl Decoding {
         match self {
             Self::Av1(decoding) => decoding.set_up(number, setup),
             Self::H264(decoding) => decoding.set_up(number, setup),
-            Self::Jpeg => Ok(()),
+            Self::Jpeg | Self::Vp9(_) => Ok(()),
         }
     }
 
@@ -69,15 +81,20 @@ impl Decoding {
         match self {
             Self::Av1(_) => av1::Decoding::is_dependent(frame),
             Self::H264(decoding) => decoding.is_dependent(frame),
+            Self::Vp9(_) => !vp9::starts_here(frame),
             Self::Jpeg => false,
         }
     }
 
-    /// A new AV1 sequence is independent even where the container forgot to mark it.
+    /// Start again at an independent packet even where the container forgot to mark it.
     pub(super) fn restart(&mut self, frame: &[u8]) -> bool {
         match self {
             Self::Av1(decoding) => decoding.restart(frame),
-            Self::H264(_) | Self::Jpeg => false,
+            Self::Vp9(decoder) if vp9::starts_here(frame) => {
+                **decoder = media_vp9::Decoder::new(MOST);
+                true
+            }
+            Self::H264(_) | Self::Jpeg | Self::Vp9(_) => false,
         }
     }
 
@@ -89,6 +106,7 @@ impl Decoding {
         match self {
             Self::Av1(decoding) => decoding.pass(frame),
             Self::H264(decoding) => decoding.pass(frame),
+            Self::Vp9(decoder) => vp9::pass(decoder, frame),
             Self::Jpeg => Ok(()),
         }
     }
@@ -98,6 +116,7 @@ impl Decoding {
         match self {
             Self::Av1(decoding) => decoding.finish(frame),
             Self::H264(decoding) => decoding.finish(frame),
+            Self::Vp9(mut decoder) => vp9::finish(&mut decoder, frame),
             Self::Jpeg => jpeg::decode(frame, stored),
         }
     }

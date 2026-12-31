@@ -21,6 +21,7 @@ media-opus = { workspace = true }
 media-picture = { workspace = true }
 media-png = { workspace = true }
 media-types = { workspace = true }
+media-vp9 = { workspace = true }
 media-wav = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
