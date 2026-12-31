@@ -162,6 +162,19 @@ fn refuses_ambiguous_and_non_media_tracks_until_selected() {
 }
 
 #[test]
+fn auxiliary_video_is_not_a_standalone_picture_track() {
+    let auxiliary = Strip::video(1000, [100; 5])
+        .with_handler(*b"auxv")
+        .with_keys(&[]);
+    let clip = Movie::new(1000, [auxiliary]).clip();
+    let source = media::spool(&clip.0[..]).unwrap();
+    assert!(matches!(
+        source.hls().prepare().unwrap_err().kind,
+        ErrorKind::HlsTrack(0)
+    ));
+}
+
+#[test]
 fn stale_source_leaves_no_directory_or_playlist() {
     let folder = Folder::with_clip("talk.mp4");
     let plan = folder
@@ -203,6 +216,8 @@ fn refuses_a_dangling_symlink() {
     let folder = Folder::with_clip("talk.mp4");
     let dir = folder.path("out");
     std::os::unix::fs::symlink("missing", &dir).unwrap();
+    let error = media::HlsPlan::check_directory(folder.path("out/")).unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::Exists));
     let source = folder.open("talk.mp4");
     assert!(matches!(
         source.hls().plan(&dir).unwrap_err().kind,

@@ -277,8 +277,10 @@ pub enum ErrorKind {
     #[error("AV1 video needs MP4, Matroska or WebM output")]
     Av1Container,
 
-    /// This track is neither video nor audio.
-    #[error("track {0} cannot be packaged for HLS here, select only video and audio tracks")]
+    /// This track is neither primary video nor audio.
+    #[error(
+        "track {0} cannot be packaged for HLS here, select only primary video and audio tracks"
+    )]
     HlsTrack(u32),
 
     /// A single media playlist has one video timeline.

@@ -6,10 +6,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use media_isobmff::{Index, Segments};
+use media_isobmff::{Code, Index, Segments};
 
 use crate::new_file::NewFile;
-use crate::{Action, Container, Error, ErrorKind, Kind, Plan, Selection};
+use crate::{Action, Container, Error, ErrorKind, Kind, Plan, Selection, Stored};
 
 const MEDIA: &str = "media.mp4";
 const PLAYLIST: &str = "index.m3u8";
@@ -17,7 +17,7 @@ const PLAYLIST: &str = "index.m3u8";
 /// Package a selection for HTTP Live Streaming without decoding it.
 ///
 /// Start with [`Source::hls`](crate::Source::hls) or [`Selection::hls`].
-/// Select at most one video track and any audio to go with it. Audio
+/// Select at most one primary video track and any accompanying audio. Audio
 /// alone works too. The same codecs and cut rules apply as for a copy to
 /// fragmented MP4. A player must support those codecs and byte ranges.
 /// Keyframes are those identified by the input. The playlist makes no
@@ -96,7 +96,15 @@ impl<'a> Hls<'a> {
         let mut video = Vec::new();
         for track in self.selection.indices()? {
             match source.tracks()[track as usize].kind {
-                Kind::Video => video.push(track),
+                Kind::Video => {
+                    // An auxiliary picture track depends on its primary.
+                    if let Stored::Mp4(movie) = source.stored()
+                        && movie.tracks[track as usize].handler == Code::AUXV
+                    {
+                        return Err(ErrorKind::HlsTrack(track));
+                    }
+                    video.push(track);
+                }
                 Kind::Audio => {}
                 _ => return Err(ErrorKind::HlsTrack(track)),
             }
@@ -195,7 +203,9 @@ impl HlsPlan {
     /// If the parent is missing, the path cannot be checked, or anything
     /// already exists at that path, including an empty directory.
     pub fn check_directory(directory: impl AsRef<Path>) -> Result<(), Error> {
-        let directory = directory.as_ref();
+        // Do not follow a dangling symlink just because the path
+        // happened to end in a directory separator.
+        let directory = directory.as_ref().components().as_path();
         let writing = |kind| Error::new(Action::Write, directory, kind);
         NewFile::check_free(directory).map_err(writing)?;
         if let Some(parent) = directory
@@ -212,11 +222,16 @@ impl HlsPlan {
     ///
     /// # Errors
     /// If the directory cannot be created, the source changed or a write
-    /// fails. A failure to publish the playlist can leave the completed
-    /// media file in the new directory.
+    /// fails. A failure after creation can leave an empty directory or
+    /// the completed media file. We cannot safely remove the directory
+    /// by name because someone may already have replaced it.
     pub fn run(&self) -> Result<(), Error> {
         let destination = self.media.result().origin().name();
         let directory = destination.parent().unwrap_or(Path::new("."));
+        let source = &self.media.from;
+        source
+            .check_path()
+            .map_err(|kind| Error::new(Action::Copy, source.name(), kind))?;
         fs::create_dir(directory).map_err(|error| {
             let kind = if error.kind() == io::ErrorKind::AlreadyExists {
                 ErrorKind::Exists
@@ -225,12 +240,7 @@ impl HlsPlan {
             };
             Error::new(Action::Write, directory, kind)
         })?;
-        let written = self.publish(&directory.join(PLAYLIST));
-        if written.is_err() {
-            // Only remove an empty directory. Someone else may have added files.
-            let _ = fs::remove_dir(directory);
-        }
-        written
+        self.publish(&directory.join(PLAYLIST))
     }
 
     fn publish(&self, path: &Path) -> Result<(), Error> {
