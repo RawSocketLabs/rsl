@@ -1,6 +1,6 @@
 //! Streams taken apart into units.
 
-use media_av1::{Error, Kind, Layer, Unit, Units};
+use media_av1::{Error, Kind, Layer, TileList, Unit, Units};
 
 fn all(bytes: &[u8]) -> Vec<Result<Unit<'_>, Error>> {
     Units::new(bytes).collect()
@@ -210,4 +210,57 @@ fn an_excluded_layer_cannot_supply_an_earlier_frame_with_tiles() {
     assert!(units.by_ref().take(3).all(|unit| unit.is_ok()));
     assert_eq!(units.next(), Some(Err(Error::NoFrame)));
     assert_eq!(units.next(), None);
+}
+
+#[test]
+fn tile_list_sources_and_destinations_are_independent() {
+    // Three entries of a two by two grid. The first two take the same tile from different pictures.
+    let body = [
+        1, 1, 0, 2, 0, 2, 1, 0, 1, 0xAA, 0xAB, 127, 2, 1, 0, 0, 0xBB, 3, 1, 8, 0, 0, 0xCC,
+    ];
+    let list = TileList::new(&body).unwrap();
+    assert_eq!(list.dimensions(), (2, 2));
+    let mut entries = list;
+    assert_eq!(entries.len(), 3);
+    let second = entries.clone().nth(1).unwrap();
+    assert_eq!(entries.clone().last().unwrap().data, [0xCC]);
+    assert_eq!(second.data, [0xBB]);
+    assert_eq!(second.data.as_ptr(), body[16..].as_ptr());
+    let first = entries.next().unwrap();
+    assert_eq!((first.anchor, first.column, first.row), (0, 1, 2));
+    assert_eq!((second.anchor, second.column, second.row), (127, 1, 2));
+    assert_eq!(first.destination, (0, 0));
+    assert_eq!(second.destination, (1, 0));
+    assert_eq!(entries.next(), Some(second));
+    assert_eq!(entries.next().unwrap().destination, (0, 1));
+    assert_eq!(entries.next(), None);
+    assert_eq!(entries.next(), None);
+    for cut in 0..body.len() {
+        assert_eq!(TileList::new(&body[..cut]).unwrap_err(), Error::Short);
+    }
+}
+
+#[test]
+fn tile_list_lengths_and_capacity_are_checked_before_the_first_entry() {
+    let mut large = vec![255, 255, 0, 0, 127, 0, 0, 255, 255];
+    large.extend(vec![7; 65536]);
+    let mut list = TileList::new(&large).unwrap();
+    assert_eq!(list.dimensions(), (256, 256));
+    assert_eq!(list.next().unwrap().data.len(), 65536);
+    large.push(0);
+    assert_eq!(TileList::new(&large).unwrap_err(), Error::Extra);
+    let mut full = vec![255, 1, 1, 255];
+    full.extend([0; 6].repeat(512));
+    assert_eq!(TileList::new(&full).unwrap().len(), 512);
+    full[4 + 511 * 6] = 128;
+    assert_eq!(
+        TileList::new(&full).unwrap_err(),
+        Error::Value("anchor_frame_idx")
+    );
+    for header in [[255, 255, 2, 0], [0, 0, 0, 1], [1, 0, 255, 255]] {
+        assert_eq!(
+            TileList::new(&header).unwrap_err(),
+            Error::Value("tile_count_minus_1")
+        );
+    }
 }

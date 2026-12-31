@@ -106,7 +106,8 @@ and images.
   of the frame in each of the 8 slots, as later headers build on it. A header that can't be read empties the slots that its
   frame was to go to, so that nothing builds on what was there before without a word. `Again` is an earlier frame that is
   shown now. Doc comments have the names that the standard uses, in brackets. Numbers of frames
-  (`current_frame_id`) are read but not checked. Lists of tiles are refused.
+  (`current_frame_id`) are read but not checked. `TileList` reads borrowed entries with source and destination
+  coordinates. Ordinary decoding refuses them without the external anchor pictures.
 - `codecs/png/` (`media-png`) — an encoder of PNG images from a gray or RGB `Picture`. It converts nothing: another
   layout or depth is an error. How opaque it is comes as a gray picture of its own. Each row gets the filter that leaves
   the smallest numbers (`filter.rs`), and `compression` does the rest. sRGB is written as an `sRGB` chunk, other known

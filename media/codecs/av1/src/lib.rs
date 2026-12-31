@@ -34,8 +34,8 @@
 //! Decoding checks the complete header. Frame numbers aren't checked, gray video may name the matrix of red,
 //! green and blue, and frames may be larger than the sequence says, as SVT-AV1 makes some that are.
 //! The names in brackets are those that the standard uses, and section
-//! numbers are those of its version 1.0.0 with Errata 1. Lists of tiles can't be read, which only pictures of light
-//! fields have ([`Error::TileList`]).
+//! numbers are those of its version 1.0.0 with Errata 1. [`TileList`] reads the lists of tiles used in light fields.
+//! They need external anchor pictures, so ordinary decoding returns [`Error::TileList`].
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -47,6 +47,7 @@ mod decoder;
 mod error;
 mod frame;
 mod headers;
+mod list;
 mod sequence;
 mod setup;
 mod tile;
@@ -60,6 +61,7 @@ pub use frame::{
     Strength, Tiles, Transforms,
 };
 pub use headers::{Again, Header, Headers};
+pub use list::{TileEntry, TileList};
 pub use sequence::{ColorDescription, Point, Sequence, Timing};
 pub use setup::Setup;
 pub use unit::{AnnexB, Kind, Layer, Unit, Units};

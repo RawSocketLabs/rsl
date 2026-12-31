@@ -1,6 +1,6 @@
 //! Bytes that no encoder wrote.
 
-use media_av1::{Error, Headers, Setup, Units};
+use media_av1::{Error, Headers, Setup, TileList, Units};
 use media_picture::Picture;
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -61,6 +61,9 @@ proptest! {
     fn random_bytes_do_not_panic(bytes in vec(any::<u8>(), 0..200)) {
         count(&bytes);
         Units::annex_b(&bytes).for_each(drop);
+        if let Ok(list) = TileList::new(&bytes) {
+            list.for_each(drop);
+        }
         if let Ok(setup) = Setup::new(&bytes) {
             let _ = setup.units.clone().colors();
             setup.units.for_each(drop);

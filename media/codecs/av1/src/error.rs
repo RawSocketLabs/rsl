@@ -28,7 +28,7 @@ pub enum Error {
     /// A frame depends on others, and one of them is not there, as when a stream starts in the middle.
     NoReference,
 
-    /// The unit is a list of tiles, as pictures of light fields have, which this crate can't read.
+    /// A [`TileList`](crate::TileList) needs a camera header and external anchor pictures.
     TileList,
 
     /// A frame uses this tool of the standard, which this crate doesn't have yet.
@@ -54,7 +54,7 @@ impl fmt::Display for Error {
             Self::NoSequence => f.write_str("the sequence header is missing"),
             Self::NoFrame => f.write_str("the header of a frame is missing"),
             Self::NoReference => f.write_str("a frame that another depends on is missing"),
-            Self::TileList => f.write_str("lists of tiles are not supported"),
+            Self::TileList => f.write_str("a tile list needs a camera header and anchor pictures"),
             Self::Unsupported(tool) => write!(f, "{tool} are not supported yet"),
             Self::OverLimit(most) => write!(f, "frames would take more than {most} bytes"),
             Self::OutputFull => {
