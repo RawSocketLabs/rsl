@@ -118,18 +118,19 @@ fn minimum_budget(frames: &[&[u8]]) -> u64 {
 }
 
 #[test]
-fn both_old_and_new_motion_count_toward_the_budget() {
+fn only_live_motion_and_scratch_space_count_toward_the_budget() {
     // Each inter frame replaces slot 0. Slots 1 to 7 still share the keyframe.
     let third = &[134, 0, 64, 146, 152, 0, 78, 224, 0, 3, 32, 0, 0, 65, 192, 0][..];
     let saved = 64 * 64 * 3 / 2;
     let one = minimum_budget(&[KEY]);
     let two = minimum_budget(&[KEY, NEXT]);
     let three = minimum_budget(&[KEY, NEXT, third]);
-    let field = two - one - saved;
-    assert!(field > 0);
-    assert_eq!(three, two + saved + field);
+    // For this size the new motion field (four cells) fits in the space released
+    // by the three above-context arrays. The previous field must stay live.
+    assert_eq!(two, one + saved);
+    assert!(three > two + saved);
 
-    // Exhaust the limit when saving the last motion field.
+    // A failure one byte below the peak must leave the second picture in slot 0.
     let mut decoder = Decoder::new(three - 1);
     decoder.decode(KEY).unwrap();
     let next = decoder.decode(NEXT).unwrap().unwrap();

@@ -146,11 +146,14 @@ impl Decoder {
         let bytes = storage(format);
         budget.charge(bytes)?;
         let mut grid = Grid::new(frame, budget)?;
+        // Blocks drops its context buffers before we allocate this frame's history.
+        // Both phases start with the same live pictures and grid.
+        let mut scratch = *budget;
         let columns = 2 * grid.stride;
         let above = [
-            budget.buffer(columns)?,
-            budget.buffer(columns)?,
-            budget.buffer(columns)?,
+            scratch.buffer(columns)?,
+            scratch.buffer(columns)?,
+            scratch.buffer(columns)?,
         ];
         let hidden = Edges {
             right: format.width.next_multiple_of(64) - format.width,
@@ -254,6 +257,7 @@ fn same(a: &Picture, b: &Picture) -> bool {
 }
 
 /// Space left while the old and new frames are both live.
+#[derive(Clone, Copy)]
 pub(super) struct Budget {
     /// The original limit, for diagnostics.
     most: u64,

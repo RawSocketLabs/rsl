@@ -26,6 +26,9 @@ pub enum Error {
 
     /// An allocation for picture data or decoding state failed.
     Memory,
+
+    /// The frame needs an unimplemented coding tool.
+    Unsupported(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -40,6 +43,7 @@ impl fmt::Display for Error {
                 write!(f, "decoding this VP9 frame needs more than {bytes} bytes")
             }
             Self::Memory => f.write_str("not enough memory for this VP9 frame"),
+            Self::Unsupported(tool) => write!(f, "unsupported VP9 {tool}"),
         }
     }
 }

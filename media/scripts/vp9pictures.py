@@ -54,7 +54,7 @@ def generate(path, seed, frames=1):
         options += ["-lossless", "1"]
     if seed % 4 == 0:
         options += ["-aq-mode", str(rng.choice([1, 2]))]
-    if frames > 1 and seed % 5 == 1:
+    if frames > 1 and (seed // len(FORMATS)) % 5 == 1:
         options += ["-error-resilient", "1"]
     subprocess.run([*FFMPEG, "-f", "lavfi", "-i", filters, "-frames:v", str(frames), "-an", "-pix_fmt", fmt,
                     "-c:v", "libvpx-vp9", "-threads", "1", "-b:v", "0", "-crf", str(0 if lossless else rng.randrange(1, 64)),
