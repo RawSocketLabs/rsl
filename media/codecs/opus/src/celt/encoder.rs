@@ -72,6 +72,9 @@ pub enum EncodeError {
     /// A sample is outside -1 to 1 or is not finite.
     Sample,
 
+    /// The caller's output buffer cannot grow to hold a packet.
+    NoSpace,
+
     /// The frame did not fit in the selected packet size.
     Budget,
 }
@@ -83,6 +86,7 @@ impl fmt::Display for EncodeError {
             Self::Channels => "wrong number of Opus input channels",
             Self::Length => "wrong number of samples in an Opus block",
             Self::Sample => "Opus samples must be finite and between -1 and 1",
+            Self::NoSpace => "the output buffer cannot hold another Opus packet",
             Self::Budget => "the Opus frame did not fit in the packet",
         })
     }
@@ -169,7 +173,8 @@ impl Encoder {
     /// # Errors
     ///
     /// Wrong channel count, length or sample value, or the packet does not
-    /// fit. On error both the encoder and the output are unchanged.
+    /// fit in the requested bitrate or output buffer. On error both the
+    /// encoder and the output are unchanged.
     pub fn encode<'a>(
         &mut self,
         channels: impl IntoIterator<Item = &'a [f32]>,
@@ -245,6 +250,9 @@ impl Encoder {
         output: &mut Vec<u8>,
     ) -> Result<(), EncodeError> {
         let before = output.len();
+        output
+            .try_reserve(self.bytes)
+            .map_err(|_| EncodeError::NoSpace)?;
         output.resize(before + self.bytes, 0);
         let mut history = self.history;
         let shape = Shape {
