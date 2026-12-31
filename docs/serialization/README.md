@@ -55,6 +55,23 @@ runtime trait, or removing existing Serde integrations.
   Binary mappings should expose the actual layout, including contextual information.
   The metadata exchange between macros remains open.
 
+### Inspecting shared and recursive types
+
+Use borrowed handles by default. `batch.field("source")?.ty()` follows the reference
+to the definition in the same schema. Tooling can use `.id()` for indexing and
+tracking visited definitions. These IDs are local to one schema graph and carry
+no identity across releases.
+
+For `Batch { children: Vec<Batch> }`, following the element type returns a handle
+to the original definition. A tool can detect the cycle without expanding the tree.
+
+```rust,ignore
+let schema = Batch::schema();
+let batch = schema.root();
+let child = batch.field("children")?.ty().element()?;
+assert_eq!(child.id(), batch.id());
+```
+
 ## Contract decisions
 
 ### Shared nested types
@@ -173,8 +190,8 @@ Default to adjacent tagging. `Ready` writes `{"type":"Ready"}`, `Count(7)` write
 
 ## Open design work
 
-1. **Shared definitions.** Decide where generic field IDs are declared and how schema
-   references represent recursion such as `Batch { children: Vec<Batch> }`.
+1. **Shared definitions.** Decide where generic field IDs are declared and how
+   compatibility checks track recursive pairs across two schema graphs.
 2. **Macro cooperation.** Compare separate wire types with stacking attributes on
    one type. Both [bnb](../../codecs/bitsandbytes/bnb-macros/src/bitstream/bin/structs/named.rs)
    and [XML](../../codecs/xml/macros/src/lib.rs) generate builders and support
