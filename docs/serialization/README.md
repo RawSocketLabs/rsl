@@ -1,0 +1,157 @@
+# Serialization, schemas and contracts
+
+Living design record · 2026-12-31
+
+**Status.** The decisions below describe intended behavior. Rust and CLI examples are
+design sketches. This work has not introduced a framework or migrated any consumers.
+When revising a decision, keep the example that explains the change and record why.
+
+## What an author declares
+
+```rust,ignore
+#[derive(Schema)]
+struct Event<T> {
+    id: u64,
+    payload: T,
+}
+
+#[contract(version = 2)]
+pub type BatchEvent = Event<Batch>;
+
+#[contract(version = 1)]
+pub type AlertEvent = Event<Alert>;
+```
+
+| Declaration | Promise |
+| --- | --- |
+| `#[codec(json, msgpack)]` | Generate readers and writers for the selected formats. Schema inspection is opt-in. |
+| `#[derive(Schema)]` | Describe logical fields and types. Report every participating codec's mapping, or an empty list without codecs. |
+| `#[contract(version = 1)]` | Supply schema metadata automatically and enforce compatibility from the first release. Without codecs, check logical fields and units and explicitly report no wire coverage. |
+
+**Direction.** Explore first-party codecs with explicit format selection and no Serde
+requirement. Keep `bnb` and XML independently usable. Share compile-time analysis where
+it saves repeated work. Conversion and validation belong in the design, with domain
+constructors retaining their invariants. No decision yet on crate count, names, a common
+runtime trait, or removing existing Serde integrations.
+
+## Repository evidence
+
+| Existing behavior | Consequence for the design |
+| --- | --- |
+| [bnb's Heartbeat test](../../codecs/bitsandbytes/bnb/tests/serde_compat.rs) gives a plain type independent JSON and binary encodings. [Enum dispatch](../../codecs/bitsandbytes/bnb/tests/bin_enum.rs) can use a caller-supplied tag. | Preserve independent mappings. A binary selector need not occupy any bytes in the message. |
+| [XML](../../codecs/xml/DESIGN.md) distinguishes expanded names, attributes, children and replay policies. [Nullable](../../codecs/xml/src/lexical.rs) distinguishes explicit nil from absence. | Record XML semantics alongside the logical type. A field list alone cannot reconstruct them. |
+| [RFUS](../../types/rfus/src/serde_impl.rs) accepts unit strings and numbers and emits integers. [Its constructors](../../types/rfus/src/types.rs) enforce range order and nonempty lists. | Describe accepted inputs separately from emitted outputs. Use RFUS as a test case, without basing the entire design on it. |
+| [Media reports](../../media/cli/src/report.rs) separate CLI output from domain types. [DER](../../pki/asn1/src/lib.rs) preserves original signed bytes and enforces canonical encoding. | Allow separate wire types. Distinguish exact replay, deterministic output and format-defined canonicalization. |
+
+## Schema decisions
+
+- Preserve newtype identity and the inner type, e.g. `UserId → u64`. Permit
+  `#[schema(transparent)]` on the type or a field. Schema transparency, codec
+  transparency and Rust's `#[repr(transparent)]` are independent.
+- Preserve one generic definition for `Event<T>`. Resolve `Event<Batch>` and
+  `Event<Alert>` on demand. A shared definition change triggers checks for every
+  affected published instance. Each instance has its own version and history.
+- A tool inspecting an XML attribute sees both `id: u32` and the attribute mapping.
+  Binary mappings should expose the actual layout, including contextual information.
+  The metadata exchange between macros remains open.
+
+## Contract decisions
+
+### Identity and history
+
+- An annotated alias defaults to its alias name. To rename the Rust alias while keeping
+  its identity, use `#[contract(name = "BatchEvent", version = 2)]` on `BatchReceived`.
+  Distinct contracts with colliding names need distinct explicit names.
+- Assign stable numeric `#[field(id = 1)]` and `#[variant(id = 3)]` attributes in Rust.
+  IDs are independent of Rust names, discriminants, JSON keys, XML names and binary tags.
+  A renamed variant can retain ID 3 and still break JSON readers by changing its tag.
+- Write IDs manually or run `contract assign` to fill gaps. If `Count` (3) disappears
+  and unnumbered `Paused` appears, stop for that enum. The author keeps 3 for a rename
+  or supplies a fresh ID for a replacement. Apply the same rule to struct fields.
+- Permanently reserve retired IDs within the original struct or enum. Retiring a release
+  ends compatibility obligations for that release, never its identity history.
+
+### What CI must compare
+
+For **every supported release**, check both directions for each declared representation.
+The new reader must accept the old writer's output and the old reader must accept the
+new writer's output. Check meaning as well as shape, including declared units and
+defaults. Removing a required JSON key such as `id` fails even if its numeric ID survives.
+
+For example, v1 omits `source`, v2 accepts its absence but always writes it, and v3
+requires it. A check against v2 alone misses the v1 failure. Block v3 until v1 is
+explicitly retired through a reviewed policy change. No automatic rolling window.
+
+### Enums and forwarding
+
+Published enums must explicitly choose an unknown-variant policy. If v2 adds
+`Paused(7)`, the v1 reader's policy determines this part of the check.
+
+| V1 declaration | Result for the new variant |
+| --- | --- |
+| `#[contract(closed)]` | Fail. The reader rejects the tag. |
+| `#[unknown] Unknown(RawEvent)` | Pass if the fallback preserves the required content. |
+| `#[unknown(discard)] Unknown` | Warn and allow explicit loss. Fail if forwarding is promised. |
+
+JSON forwarding preserves the full value, including extra fields. Key order and
+whitespace may change. Byte-for-byte replay requires explicit opt-in. The fallback
+type and forwarding attribute syntax remain provisional.
+
+## Representation decisions
+
+### JSON field presence
+
+Prefer short field overrides. Compare their resolved behavior in CI.
+
+| Field policy for `Option<T>` | Missing key | Explicit null | Write `None` |
+| --- | --- | --- | --- |
+| No annotation | `None` | `None` | Omit key |
+| `#[json(none = null)]` | `None` | `None` | Write null |
+| `#[json(required)]` | Reject | `None` | Write null |
+| `#[json(default = 3)]` on `Option<u32>` | `Some(3)` | `None` | Write null |
+
+Allow explicit `none = null` wherever inferred. Reject `none = omit` if omission
+would violate requiredness or change `None` into a default value.
+
+For `retries: u32`, `#[json(default = 3)]` accepts a missing key but rejects null.
+Add `null_as_default` to accept null. Write the value even when it equals 3 unless
+`omit_if_default` is explicit. Changing the default to 5 breaks compatibility because
+the same hand-written `{}` now means something different, even if all writers emit 3.
+
+### Collections and binary payloads
+
+- Plain `Vec<u8>` is a numeric sequence. Use `#[codec(bytes)]` or an optional binary
+  wrapper for opaque data. The wrapper name is open. Preserve borrowing and length
+  independently of the representation.
+- JSON binary fields read mixed-case hex and emit lowercase hex. For example,
+  `"DEadBEEF"` becomes `"deadbeef"`. Use `#[json(base64)]` to opt into Base64.
+- Fixed arrays require exactly N elements or decoded bytes. Explicit `#[codec(pad = 0)]`
+  allows short inputs, e.g. `[1, 2, 3]` becomes `[1, 2, 3, 0]` for length four.
+  Always reject oversized inputs.
+
+### JSON enums
+
+Default to adjacent tagging. `Ready` writes `{"type":"Ready"}`, `Count(7)` writes
+`{"type":"Count","data":7}`, and `Moved { x: 3, y: 5 }` writes
+`{"type":"Moved","data":{"x":3,"y":5}}`. Other layouts and naming controls remain open.
+
+## Open design work
+
+1. **Next: nested identity.** If two aliases publish the same instantiation, how does
+   tooling select a contract? A Rust alias creates no distinct type. Explore separate
+   descriptors and references for shared or recursive definitions such as
+   `Batch { children: Vec<Batch> }`. Decide where generic field IDs are declared.
+2. **Macro cooperation.** Compare separate wire types with stacking attributes on
+   one type. Both [bnb](../../codecs/bitsandbytes/bnb-macros/src/bitstream/bin/structs/named.rs)
+   and [XML](../../codecs/xml/macros/src/lib.rs) generate builders and support
+   `no_builder`. Check expansion order, stripped attributes, method conflicts and custom
+   codecs whose mappings cannot be inferred. Combined expansion remains unverified.
+3. **Packaging and tooling.** Compare independent crates with a feature-gated facade.
+   Decide how to retain supported snapshots and permanent reservations, distinguish
+   semantic changes from Rust refactors, and handle concurrent ID allocation.
+4. **Research and measurement.** Compare [Serde's data model](https://serde.rs/data-model.html)
+   with Facet, Musli and direct code generation. Study Schemars and Specta for tooling,
+   and [ProtoJSON's integer mapping](https://protobuf.dev/programming-guides/json/)
+   for cross-language precision. Compare existing IDLs before inventing one.
+   No prototype or benchmarks yet. Measure build time, binary size, allocations,
+   borrowing, streaming and malformed input before making performance claims.
