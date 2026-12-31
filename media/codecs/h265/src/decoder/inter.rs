@@ -169,7 +169,7 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
             let motion = if merged {
                 inferred = count == 1;
                 let index = self.cabac.merge_index(prediction.max_merge)?;
-                let mut motion = self.merge(area, part, prediction, index);
+                let mut motion = self.merge(area, part, prediction, index)?;
                 if part.w + part.h == 12 && motion[0].is_some() {
                     motion[1] = None;
                 }
@@ -212,7 +212,7 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
                 self.cabac.difference()?
             };
             let second = self.cabac.bins.bin(&mut self.cabac.ctx.predictor)?;
-            let base = self.predictor(part, prediction, list, slot, second);
+            let base = self.predictor(part, prediction, list, slot, second)?;
             let mv = core::array::from_fn(|i| base[i].wrapping_add(diff[i]));
             motion[list] = Some(Vector { mv, index, slot });
         }

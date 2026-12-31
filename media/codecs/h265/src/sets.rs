@@ -1,6 +1,7 @@
 //! Base-layer parameter sets and their activation (section 7.4.2.4).
 
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 
 use crate::bits::Bits;
 use crate::{Error, Grid, Kind, PictureSet, ProfileTierLevel, SequenceSet, Setup, Unit, VideoSet};
@@ -11,13 +12,25 @@ use crate::{Error, Grid, Kind, PictureSet, ProfileTierLevel, SequenceSet, Setup,
 #[derive(Clone, Debug, Default)]
 pub struct Sets {
     /// Video parameter sets by ID, at most 16.
-    videos: BTreeMap<u8, VideoSet>,
+    videos: BTreeMap<u8, Saved<VideoSet>>,
 
     /// Sequence parameter sets by ID, at most 16.
-    sequences: BTreeMap<u8, SequenceSet>,
+    sequences: BTreeMap<u8, Saved<SequenceSet>>,
 
     /// Picture parameter sets by ID, at most 64.
     pictures: BTreeMap<u8, PictureSet>,
+}
+
+/// A VPS or SPS must stay identical throughout a coded video sequence,
+/// including fields the decoder does not use (7.4.2.4.2).
+#[derive(Clone, Debug)]
+struct Saved<T> {
+    /// Decoded fields used by the slice reader.
+    fields: T,
+
+    /// Payload without the two-byte NAL header. Valid parameter sets
+    /// have a unique emulation prevention encoding.
+    bytes: Vec<u8>,
 }
 
 /// The three sets selected by one picture parameter set ID and the
@@ -73,30 +86,69 @@ impl Sets {
     /// its ID is readable, discard the earlier set at that ID. A parameter
     /// set from an enhancement layer returns [`Error::Layer`] and leaves all
     /// base-layer sets in place.
+    /// The saved VPS and SPS payloads together may occupy up to 32 MiB.
     pub fn add(&mut self, unit: &Unit<'_>) -> Result<(), Error> {
+        self.update(unit).map(|_| ())
+    }
+
+    /// Return the changed VPS or SPS ID. Identical repetitions do not
+    /// invalidate a picture already decoded with that set.
+    pub(crate) fn update(&mut self, unit: &Unit<'_>) -> Result<Option<u8>, Error> {
         match unit.kind {
-            Kind::VideoSet => VideoSet::new(unit).map(|v| {
-                self.videos.insert(v.id, v);
+            Kind::VideoSet => VideoSet::new(unit).and_then(|v| {
+                let id = v.id;
+                let old = self.videos.get(&id).map(|s| s.bytes.as_slice());
+                let Some(bytes) = self.save(unit, old)? else {
+                    return Ok(None);
+                };
+                self.videos.insert(id, Saved { fields: v, bytes });
+                Ok(Some(id))
             }),
-            Kind::SequenceSet => SequenceSet::new(unit).map(|s| {
-                self.sequences.insert(s.id, s);
+            Kind::SequenceSet => SequenceSet::new(unit).and_then(|s| {
+                let id = s.id;
+                let old = self.sequences.get(&id).map(|s| s.bytes.as_slice());
+                let Some(bytes) = self.save(unit, old)? else {
+                    return Ok(None);
+                };
+                self.sequences.insert(id, Saved { fields: s, bytes });
+                Ok(Some(id))
             }),
             Kind::PictureSet => PictureSet::new(unit).map(|p| {
                 self.pictures.insert(p.id, p);
+                None
             }),
-            _ => Ok(()),
+            _ => Ok(None),
         }
         .inspect_err(|_| self.invalidate(unit))
     }
 
+    fn save(&self, unit: &Unit<'_>, old: Option<&[u8]>) -> Result<Option<Vec<u8>>, Error> {
+        let bytes = &unit.bytes[2..];
+        if old == Some(bytes) {
+            return Ok(None);
+        }
+        let videos = self.videos.values().map(|s| s.bytes.len());
+        let sequences = self.sequences.values().map(|s| s.bytes.len());
+        let used = videos.chain(sequences).sum::<usize>() - old.map_or(0, <[u8]>::len);
+        if used + bytes.len() > 32 << 20 {
+            return Err(Error::Limit("parameter set storage"));
+        }
+        let mut saved = Vec::new();
+        saved
+            .try_reserve_exact(bytes.len())
+            .map_err(|_| Error::Allocation)?;
+        saved.extend_from_slice(bytes);
+        Ok(Some(saved))
+    }
+
     /// The stored video parameter sets in ID order.
     pub fn videos(&self) -> impl Iterator<Item = &VideoSet> {
-        self.videos.values()
+        self.videos.values().map(|set| &set.fields)
     }
 
     /// The stored sequence parameter sets in ID order.
     pub fn sequences(&self) -> impl Iterator<Item = &SequenceSet> {
-        self.sequences.values()
+        self.sequences.values().map(|set| &set.fields)
     }
 
     /// The stored picture parameter sets in ID order.
@@ -120,10 +172,12 @@ impl Sets {
         let sequence = self
             .sequences
             .get(&picture.sequence_id)
+            .map(|s| &s.fields)
             .ok_or(Error::MissingSequence(picture.sequence_id))?;
         let video = self
             .videos
             .get(&sequence.video_id)
+            .map(|v| &v.fields)
             .ok_or(Error::MissingVideo(sequence.video_id))?;
         check_limits(video, sequence)?;
         let grid = picture.grid(sequence)?;

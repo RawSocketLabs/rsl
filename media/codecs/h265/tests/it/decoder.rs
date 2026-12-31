@@ -209,6 +209,74 @@ fn rasl_output_depends_on_the_associated_irap_and_sequence_boundary() {
 }
 
 #[test]
+fn a_cra_and_its_leading_pictures_must_follow_earlier_output() {
+    for (pictures, error) in [
+        (
+            &[(21, 3), (1, 5), (21, 4)][..],
+            "random access picture order",
+        ),
+        (&[(21, 3), (1, 5), (21, 7), (6, 4)], "RADL picture order"),
+        (&[(21, 3), (21, 7), (6, 4), (8, 5)], "RASL picture order"),
+        (&[(21, 3), (21, 7), (8, 5), (6, 4)], "RADL picture order"),
+        (&[(21, 3), (21, 7), (8, 2)], "RASL picture order"),
+        (&[(21, 7), (8, 5), (7, 4)], "RADL picture order"),
+    ] {
+        let mut decoder = Decoder::new(simple(16, 16, 8), 4096);
+        let (&(last, count), earlier) = pictures.split_last().unwrap();
+        for &(number, poc) in earlier {
+            push(&mut decoder, &intra(number, poc), i64::from(poc)).unwrap();
+        }
+        assert_eq!(
+            push(&mut decoder, &intra(last, count), 0),
+            Err(Error::Value(error))
+        );
+    }
+}
+
+#[test]
+fn active_sets_can_be_repeated_but_may_only_change_for_a_new_sequence() {
+    let sps = Put::sequence(0, 16, 16, 8).finish(33);
+    let vps = Put::video(4, 1, 0).finish(32);
+    let mut decoder = Decoder::new(simple(16, 16, 8), 4096);
+    for replacement in [
+        Put::sequence(0, 16, 16, 10).finish(33),
+        Put::video(5, 1, 0).finish(32),
+        Put::before_pcm(0, 16, 16, 8)
+            .bits("0")
+            .ue(0)
+            .bits("0 0 0 0 1")
+            .u(8, 1)
+            .bits("1")
+            .finish(33),
+    ] {
+        for bytes in [&unit(idr(), FLAT), &vps, &sps, &intra(1, 1)] {
+            push(&mut decoder, bytes, 1).unwrap();
+        }
+
+        // Restoring the active set does not make the intervening change legal.
+        for bytes in [&replacement, &vps, &sps] {
+            push(&mut decoder, bytes, 2).unwrap();
+        }
+        assert_eq!(
+            push(&mut decoder, &intra(21, 2), 2),
+            Err(Error::Value("active sequence parameter sets"))
+        );
+        while decoder.next_picture().is_some() {}
+    }
+    let next = Put::sequence(0, 16, 16, 10).finish(33);
+    push(&mut decoder, &next, 3).unwrap();
+    push(&mut decoder, &unit(idr(), FLAT), 4).unwrap();
+    decoder.finish().unwrap();
+    while let Some(shown) = decoder.next_picture() {
+        if shown.time == Some(4) {
+            flat(shown, 16, 16, 10, 4);
+            return;
+        }
+    }
+    panic!("new sequence missing");
+}
+
+#[test]
 fn display_order_cannot_cross_the_access_point_or_revisit_a_released_picture() {
     for (kind, poc) in [(6, 4), (7, 3), (1, 2), (1, 3)] {
         let mut decoder = Decoder::new(simple(16, 16, 8), 4096);

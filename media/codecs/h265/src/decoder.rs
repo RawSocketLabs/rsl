@@ -5,6 +5,7 @@ mod arithmetic;
 mod buffer;
 mod contexts;
 mod deblock;
+mod history;
 mod inter;
 mod interpolation;
 mod intra;
@@ -68,7 +69,7 @@ enum Current {
 
 impl Decoder {
     /// `most` limits stored samples (including reference and queued pictures),
-    /// block and motion data, the unescaped slice and the entry point table,
+    /// block and motion data, sparse picture order history, the unescaped slice and the entry point table,
     /// in bytes. Fixed scratch space and parameter sets are additional.
     #[must_use]
     pub fn new(sets: Sets, most: u64) -> Self {
@@ -99,7 +100,6 @@ impl Decoder {
             };
         }
         match unit.kind {
-            Kind::Slice(8 | 9) if self.buffer.access == Access::Suppress => self.boundary(),
             Kind::Slice(number) => {
                 let result = self.slice(number, unit, time);
                 if result.is_err() {
@@ -109,7 +109,9 @@ impl Decoder {
             }
             Kind::VideoSet | Kind::SequenceSet | Kind::PictureSet => {
                 let boundary = self.boundary();
-                self.sets.add(unit)?;
+                if let Some(id) = self.sets.update(unit)? {
+                    self.buffer.history.changed(unit.kind, id);
+                }
                 boundary
             }
             Kind::Delimiter | Kind::PrefixSei => self.boundary(),
@@ -161,9 +163,18 @@ impl Decoder {
             return Err(Error::Limit("slice storage"));
         }
         let budget = self.most - segment.bytes();
+        if matches!(number, 8 | 9) && self.buffer.access == Access::Suppress {
+            if previous.is_some() {
+                return Err(Error::Short);
+            }
+            if segment.first {
+                self.buffer.skipped(number, &segment, budget)?;
+            }
+            return Ok(());
+        }
         let mut current = match (segment.first, previous) {
             (true, None) => {
-                let order = self.buffer.begin(number, unit, &segment)?;
+                let order = self.buffer.begin(number, unit, &segment, budget)?;
                 let available = budget - self.buffer.bytes();
                 let s = segment.sets.sequence;
                 if s.luma_bits <= 8 && (s.layout.planes() == 1 || s.chroma_bits <= 8) {

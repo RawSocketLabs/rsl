@@ -5,6 +5,7 @@ use media_picture::{Frame, Picture, Sample};
 
 use super::Shown;
 use super::access::Access;
+use super::history::History;
 use super::map::Motion;
 use super::segments::Pending;
 use crate::{Error, Ordering, Prediction, References, Segment, SequenceSet, Unit};
@@ -103,6 +104,9 @@ pub(super) struct Buffer {
     /// Order count most recently released from this sequence.
     last_output: Option<i32>,
 
+    /// Sequence constraints independent of the stored pictures.
+    pub(super) history: History,
+
     /// Leading pictures allowed at the current random access point.
     pub(super) access: Access,
 }
@@ -194,7 +198,7 @@ impl Order {
                     position
                 };
                 let poc = set.pocs[index];
-                lists.low_delay &= poc < self.poc;
+                lists.low_delay &= difference(poc, self.poc)? <= 0;
                 let found = buffer
                     .pictures
                     .iter()
@@ -205,6 +209,14 @@ impl Order {
         }
         Ok(lists)
     }
+}
+
+/// `DiffPicOrderCnt` is directional. Check 8.3.1 before testing its sign
+/// or clipping it to the smaller range used for motion scaling.
+pub(super) fn difference(a: i32, b: i32) -> Result<i32, Error> {
+    i16::try_from(i64::from(a) - i64::from(b))
+        .map(i32::from)
+        .map_err(|_| Error::Value("DiffPicOrderCnt"))
 }
 
 fn picture_order(previous: i32, lsb: u16, width: u8) -> Result<i32, Error> {
@@ -223,7 +235,7 @@ fn picture_order(previous: i32, lsb: u16, width: u8) -> Result<i32, Error> {
 
 impl Buffer {
     pub(super) fn bytes(&self) -> u64 {
-        let mut bytes = self.queued;
+        let mut bytes = self.queued + self.history.bytes();
         for p in &self.pictures {
             if !p.queued {
                 bytes += p.shown.picture.sample_bytes();
@@ -253,11 +265,34 @@ impl Buffer {
         Some(shown)
     }
 
+    /// A skipped RASL picture has no sample allocation or reference lists
+    /// but its count still participates in the sequence ordering rules.
+    pub(super) fn skipped(
+        &mut self,
+        number: u8,
+        segment: &Segment<'_, '_>,
+        budget: u64,
+    ) -> Result<(), Error> {
+        let slice = segment.slice.as_ref().ok_or(Error::Value("first slice"))?;
+        let width = segment.sets.sequence.poc_bits;
+        self.history.activate(&segment.sets, false)?;
+        let poc = picture_order(self.previous.unwrap_or(0), slice.poc_lsb, width)?;
+        if poc >= self.anchor {
+            return Err(Error::Value("picture order count"));
+        }
+        self.history
+            .record(number, poc, false, budget - self.bytes())?;
+        self.history
+            .remember(poc, width, false, core::iter::empty());
+        Ok(())
+    }
+
     pub(super) fn begin(
         &mut self,
         number: u8,
         unit: &Unit<'_>,
         segment: &Segment<'_, '_>,
+        budget: u64,
     ) -> Result<Order, Error> {
         let slice = segment.slice.as_ref().ok_or(Error::Value("first slice"))?;
         let s = segment.sets.sequence;
@@ -277,11 +312,12 @@ impl Buffer {
                 self.flush()?;
             }
             self.last_output = None;
-        } else if self.pictures.iter().any(|p| p.id.poc == poc)
-            || (!irap && (poc == self.anchor || (poc < self.anchor) != matches!(number, 6..=9)))
-        {
+        } else if !irap && (poc == self.anchor || (poc < self.anchor) != matches!(number, 6..=9)) {
             return Err(Error::Value("picture order count"));
         }
+        self.history.activate(&segment.sets, reset)?;
+        self.history
+            .record(number, poc, slice.output, budget - self.bytes())?;
         let sublayer_non_reference = !irap && number & 1 == 0;
         let source = Source {
             number,
@@ -300,6 +336,12 @@ impl Buffer {
             }
         }
         let eligible = unit.temporal == 0 && !sublayer_non_reference && !(6..=9).contains(&number);
+        let references = self
+            .pictures
+            .iter()
+            .filter(|p| p.reference)
+            .map(|p| p.id.poc);
+        self.history.remember(poc, s.poc_bits, eligible, references);
         Ok(Order {
             poc,
             limits,
@@ -322,13 +364,13 @@ impl Buffer {
         let mut candidates = Candidates::default();
         let mut keep = [None; 16];
         for entry in &refs.short_term {
-            let wanted = poc
-                .checked_add(entry.delta)
-                .ok_or(Error::Value("short-term POC"))?;
+            // A future-only entry may point beyond the signed POC domain.
+            // It is then absent, just like any other missing StFoll picture.
+            let wanted = i64::from(poc) + i64::from(entry.delta);
             let found = self
                 .pictures
                 .iter()
-                .position(|p| p.reference && !p.id.long && p.id.poc == wanted);
+                .position(|p| p.reference && !p.id.long && i64::from(p.id.poc) == wanted);
             if let Some(slot) = found {
                 keep[slot] = Some(false);
             }
@@ -341,6 +383,9 @@ impl Buffer {
         candidates.short = candidates.count;
         let mask = (1i32 << s.poc_bits) - 1;
         for entry in &refs.long_term {
+            if entry.cycles.is_none() && self.history.ambiguous(entry.poc_lsb) {
+                return Err(Error::Value("ambiguous long-term reference"));
+            }
             let low = i32::from(entry.poc_lsb);
             let full = entry.cycles.map(|cycles| {
                 i64::from(poc & !mask) + i64::from(low) - (i64::from(cycles) << s.poc_bits)
@@ -475,6 +520,7 @@ impl Buffer {
     pub(super) fn end(&mut self) {
         self.access = Access::Start;
         self.previous = None;
+        self.history = History::default();
         for p in &mut self.pictures {
             p.reference = false;
             p.field = Vec::new();
@@ -577,6 +623,31 @@ mod tests {
         assert_eq!(picture_order(0, 8, 4), Ok(8));
         assert!(picture_order(i32::MAX, 0, 16).is_err());
         assert!(picture_order(i32::MIN, u16::MAX, 16).is_err());
+    }
+
+    #[test]
+    fn an_unused_short_term_candidate_outside_the_poc_domain_is_absent() {
+        let stream = include_bytes!("../../tests/clips/pan420.hevc");
+        let mut sets = crate::Sets::new();
+        for unit in crate::Units::after_start_codes(stream).unwrap() {
+            sets.add(&unit.unwrap()).unwrap();
+        }
+        let s = sets.sequences().next().unwrap();
+        let mut buffer = Buffer::default();
+        for (poc, delta) in [(i32::MAX, 1), (i32::MIN, -1)] {
+            let mut refs = References::default();
+            refs.short_term
+                .push(crate::ShortTerm { delta, used: false });
+            assert_eq!(
+                buffer.mark(s, poc, Source::default(), &refs).unwrap().count,
+                0
+            );
+            refs.short_term[0].used = true;
+            assert!(matches!(
+                buffer.mark(s, poc, Source::default(), &refs),
+                Err(Error::Value("missing short-term reference"))
+            ));
+        }
     }
 
     #[test]

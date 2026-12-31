@@ -51,8 +51,13 @@ def generate(path, seed, inter):
     if inter:
         # Include low delay, reordered output, open GOPs, unequal weights,
         # duplicate predictions, and the transition to a later keyframe.
+        # Each group of formats has the same B depth. A complete cycle
+        # exercises all 15 formats at every depth without coupling motion to them.
+        b_frames = (seed // len(FORMATS)) % 5
+        dx, dy = rng.randint(1, 6), rng.randint(-1, 1)
+        circle = rng.randrange(3) == 2
         tools.extend([f"keyint={rng.choice([6, 9, 20])}", f"open-gop={rng.randrange(2)}",
-                      "scenecut=0", "b-adapt=0", f"bframes={seed % 5}", "rc-lookahead=8",
+                      "scenecut=0", "b-adapt=0", f"bframes={b_frames}", "rc-lookahead=8",
                       f"b-pyramid={rng.randrange(2)}", f"weightp={rng.randrange(2)}",
                       f"weightb={rng.randrange(2)}", f"ref={rng.randint(1, 6)}",
                       f"temporal-mvp={rng.randrange(2)}", f"tu-inter-depth={rng.randint(1, 4)}",
@@ -73,11 +78,11 @@ def generate(path, seed, inter):
                 y, x = np.indices((plane.height, plane.line_size // (2 if depth > 8 else 1)))
                 if inter:
                     t = i if i != 7 else i - 1
-                    a, b = x - (seed % 6 + 1) * t, y + (seed % 3 - 1) * t
+                    a, b = x - dx * t, y + dy * t
                     edge = ((a % 40 < 17) ^ (b % 28 < 8)) * 91
                     base = 5 * a + 3 * b + 27 * c + (a // 17 * (b // 23)) % 47
                     values = (edge + base % 99 + t * 4) << (depth - 8)
-                    if seed % 3 == 2:
+                    if circle:
                         values += ((x - 4 * t) ** 2 + (y - 27) ** 2 < 15 ** 2) << (depth - 2)
                 elif i == 0:
                     values = (x * 3 + y * 2 + c * 27 + 17 + 26 * ((x // 9) * (y // 7)) % 75) << (depth - 8)

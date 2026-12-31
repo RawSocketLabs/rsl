@@ -3,35 +3,41 @@
 use media_picture::Sample;
 
 use super::Block;
-use super::buffer::Identity;
+use super::buffer::{Identity, difference};
 use super::inter::Part;
 use super::map::{Motion, Vector};
 use super::tree::Trees;
-use crate::Prediction;
+use crate::{Error, Prediction};
 
 /// Rescale a short-term displacement by the ratio of picture distances.
 /// The signed product rounds ties towards zero before clipping.
-fn scale(mv: [i16; 2], from: i32, source: Identity, to: i32, target: Identity) -> Option<[i16; 2]> {
+fn scale(
+    mv: [i16; 2],
+    from: i32,
+    source: Identity,
+    to: i32,
+    target: Identity,
+) -> Result<Option<[i16; 2]>, Error> {
     if source.long != target.long {
-        return None;
+        return Ok(None);
     }
-    let td = from.saturating_sub(source.poc);
-    let tb = to.saturating_sub(target.poc);
+    let td = difference(from, source.poc)?;
+    let tb = difference(to, target.poc)?;
     if source.long || td == tb {
-        return Some(mv);
+        return Ok(Some(mv));
     }
     if td == 0 {
-        return None;
+        return Ok(None);
     }
     let td = td.clamp(-128, 127);
     let tb = tb.clamp(-128, 127);
     let tx = (16384 + (td.abs() >> 1)) / td;
     let factor = ((tb * tx + 32) >> 6).clamp(-4096, 4095);
-    Some(mv.map(|v| {
+    Ok(Some(mv.map(|v| {
         let product = i32::from(v) * factor;
         let scaled = product.signum() * ((product.abs() + 127) >> 8);
         i16::try_from(scaled.clamp(-32768, 32767)).expect("clipped vector")
-    }))
+    })))
 }
 
 /// Neighboring predictions in candidate order. A is the left edge and
@@ -83,13 +89,15 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
         prediction: &Prediction,
         list: usize,
         target: Identity,
-    ) -> Option<[i16; 2]> {
-        let (source_list, index) = prediction.collocated?;
+    ) -> Result<Option<[i16; 2]>, Error> {
+        let Some((source_list, index)) = prediction.collocated else {
+            return Ok(None);
+        };
         let source_list = usize::from(source_list);
         let slot = self.lists.slots[source_list][usize::from(index)];
         let picture = &self.lists.pictures[usize::from(slot)];
         if picture.field.is_empty() {
-            return None;
+            return Ok(None);
         }
         let s = self.sets.sequence;
         let width = s.width as usize;
@@ -100,7 +108,9 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
         };
         let lookup = |x: usize, y: usize| {
             let motion = picture.field[(y >> 4) * width.div_ceil(16) + (x >> 4)];
-            let vector = motion[preferred].or(motion[1 - preferred])?;
+            let Some(vector) = motion[preferred].or(motion[1 - preferred]) else {
+                return Ok(None);
+            };
             let source = picture.origins[usize::from(vector.slot)];
             scale(vector.mv, picture.id.poc, source, self.lists.poc, target)
         };
@@ -108,9 +118,9 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
         if (y >> self.map.log) == ((y + h) >> self.map.log)
             && x + w < width
             && y + h < s.height as usize
-            && let Some(mv) = lookup(x + w, y + h)
+            && let Some(mv) = lookup(x + w, y + h)?
         {
-            return Some(mv);
+            return Ok(Some(mv));
         }
         lookup(x + w / 2, y + h / 2)
     }
@@ -124,49 +134,50 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
         list: usize,
         slot: u8,
         second: bool,
-    ) -> [i16; 2] {
+    ) -> Result<[i16; 2], Error> {
         let neighbors = self.adjacent(part, false);
         let target = self.lists.pictures[usize::from(slot)].id;
         let find = |edge: &[Motion], scaled: bool| {
             for motion in edge {
                 for v in [motion[list], motion[1 - list]].into_iter().flatten() {
-                    if v.slot == slot {
-                        return Some(v.mv);
+                    let source = self.lists.pictures[usize::from(v.slot)].id;
+                    if scaled && source.long != target.long {
+                        continue;
+                    }
+                    if difference(source.poc, target.poc)? == 0 || (scaled && target.long) {
+                        return Ok(Some(v.mv));
                     }
                     if scaled {
-                        let source = self.lists.pictures[usize::from(v.slot)].id;
-                        if let Some(mv) =
-                            scale(v.mv, self.lists.poc, source, self.lists.poc, target)
-                        {
-                            return Some(mv);
-                        }
+                        return scale(v.mv, self.lists.poc, source, self.lists.poc, target);
                     }
                 }
             }
-            None
+            Ok(None)
         };
-        let direct = find(&neighbors.above, false);
+        let direct = find(&neighbors.above, false)?;
         let (a, b) = if neighbors.left.iter().all(|&m| m == [None; 2]) {
-            (direct, find(&neighbors.above, true))
+            (direct, find(&neighbors.above, true)?)
         } else {
-            (
-                find(&neighbors.left, false).or_else(|| find(&neighbors.left, true)),
-                direct,
-            )
+            let left = match find(&neighbors.left, false)? {
+                Some(v) => Some(v),
+                None => find(&neighbors.left, true)?,
+            };
+            (left, direct)
         };
         let mut candidates = [a, b.filter(|&v| Some(v) != a)].into_iter().flatten();
         let first = candidates.next();
         if !second && let Some(v) = first {
-            return v;
+            return Ok(v);
         }
         if second && let Some(v) = candidates.next() {
-            return v;
+            return Ok(v);
         }
         if second && first.is_none() {
-            return [0; 2];
+            return Ok([0; 2]);
         }
-        self.temporal(part, prediction, list, target)
-            .unwrap_or([0; 2])
+        Ok(self
+            .temporal(part, prediction, list, target)?
+            .unwrap_or([0; 2]))
     }
 
     /// Spatial candidates, then the collocated pair. Comparison uses
@@ -177,7 +188,7 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
         part: Part,
         prediction: &Prediction,
         wanted: usize,
-    ) -> Motion {
+    ) -> Result<Motion, Error> {
         let part = if area.log == 3 && self.sets.picture.log2_parallel_merge > 2 {
             Part::from(area)
         } else {
@@ -211,20 +222,20 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
             }
         }
         if wanted < n {
-            return entries[wanted];
+            return Ok(entries[wanted]);
         }
         let bi = prediction.active[1] > 0;
         let mut pair = [None; 2];
         for (list, entry) in pair.iter_mut().enumerate().take(1 + usize::from(bi)) {
             let slot = self.lists.slots[list][0];
             let target = self.lists.pictures[usize::from(slot)].id;
-            if let Some(mv) = self.temporal(part, prediction, list, target) {
+            if let Some(mv) = self.temporal(part, prediction, list, target)? {
                 *entry = Some(Vector { mv, index: 0, slot });
             }
         }
         if pair != [None; 2] {
             if n == wanted {
-                return pair;
+                return Ok(pair);
             }
             entries[n] = pair;
             n += 1;
@@ -237,10 +248,14 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
                 for j in 0..i {
                     for (a, b) in [(j, i), (i, j)] {
                         if let (Some(left), Some(right)) = (entries[a][0], entries[b][1])
-                            && (left.slot != right.slot || left.mv != right.mv)
+                            && (difference(
+                                self.lists.pictures[usize::from(left.slot)].id.poc,
+                                self.lists.pictures[usize::from(right.slot)].id.poc,
+                            )? != 0
+                                || left.mv != right.mv)
                         {
                             if n == wanted {
-                                return [Some(left), Some(right)];
+                                return Ok([Some(left), Some(right)]);
                             }
                             n += 1;
                         }
@@ -256,13 +271,13 @@ impl<S: Sample> Trees<'_, '_, '_, S> {
         } else {
             0
         };
-        core::array::from_fn(|list| {
+        Ok(core::array::from_fn(|list| {
             (list == 0 || bi).then(|| Vector {
                 mv: [0, 0],
                 index,
                 slot: self.lists.slots[list][usize::from(index)],
             })
-        })
+        }))
     }
 }
 
@@ -271,19 +286,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn check_the_direction_before_clipping_or_skipping_long_term_scaling() {
+        let at = Identity { poc: 0, long: true };
+        assert_eq!(difference(-32768, 0), Ok(-32768));
+        assert_eq!(difference(0, -32768), Err(Error::Value("DiffPicOrderCnt")));
+        assert_eq!(
+            difference(i32::MIN, i32::MAX),
+            Err(Error::Value("DiffPicOrderCnt"))
+        );
+        assert_eq!(
+            scale([1, 1], 32768, at, 1, at),
+            Err(Error::Value("DiffPicOrderCnt"))
+        );
+    }
+
+    #[test]
     fn temporal_scaling_rounds_ties_inward_and_checks_long_term_identity() {
         let short = Identity {
             poc: 0,
             long: false,
         };
         let long = Identity { poc: 7, long: true };
-        assert_eq!(scale([-3, 3], 2, short, 1, short), Some([-1, 1]));
-        assert_eq!(scale([-3, 3], 2, short, -1, short), Some([1, -1]));
+        assert_eq!(scale([-3, 3], 2, short, 1, short).unwrap(), Some([-1, 1]));
+        assert_eq!(scale([-3, 3], 2, short, -1, short).unwrap(), Some([1, -1]));
         assert_eq!(
-            scale([10000, -10000], 1, short, 120, short),
+            scale([10000, -10000], 1, short, 120, short).unwrap(),
             Some([32767, -32768])
         );
-        assert_eq!(scale([2, 3], 1, short, 4, long), None);
-        assert_eq!(scale([2, 3], 1, long, 4, long), Some([2, 3]));
+        assert_eq!(scale([2, 3], 1, short, 4, long).unwrap(), None);
+        assert_eq!(scale([2, 3], 1, long, 4, long).unwrap(), Some([2, 3]));
     }
 }

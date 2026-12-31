@@ -121,6 +121,39 @@ fn a_missing_reference_is_not_silently_replaced() {
 }
 
 #[test]
+fn a_failed_inter_slice_requires_a_new_access_point_even_without_flush() {
+    let mut decoder = Decoder::new(Sets::new(), 128 << 10);
+    let mut units = Units::after_start_codes(LOW_DELAY)
+        .unwrap()
+        .map(Result::unwrap);
+    let mut saw_key = false;
+    for unit in &mut units {
+        if saw_key && matches!(unit.kind, Kind::Slice(_)) {
+            let short = media_h265::Unit::new(&unit.bytes[..3]).unwrap();
+            assert!(decoder.push(&short, None).is_err());
+            assert_eq!(
+                decoder.push(&unit, None),
+                Err(Error::Value("missing random access picture"))
+            );
+            break;
+        }
+        decoder.push(&unit, Some(0)).unwrap();
+        saw_key |= matches!(unit.kind, Kind::Slice(16..=21));
+    }
+    assert!(units.next().is_some());
+    while decoder.next_picture().is_some() {}
+    for unit in Units::after_start_codes(LOW_DELAY).unwrap() {
+        decoder.push(&unit.unwrap(), Some(9)).unwrap();
+        if let Some(shown) = decoder.next_picture() {
+            assert_eq!(shown.time, Some(9));
+            assert_eq!(checksum(&shown.picture), 0x2d50_9918);
+            return;
+        }
+    }
+    panic!("missing IDR");
+}
+
+#[test]
 fn queue_and_references_share_samples_but_repeated_pocs_are_distinct() {
     fn run(limit: u64, drain: bool, repetitions: u8) -> Result<usize, Error> {
         let mut decoder = Decoder::new(Sets::new(), limit);
