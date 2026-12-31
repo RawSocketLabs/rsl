@@ -263,3 +263,14 @@ fn every_third_of_a_second_adds_up_without_drift() {
         .collect();
     assert_eq!(times, ["0.333333333,", "0.333333334,", "0.333333333,"]);
 }
+
+#[test]
+fn alternate_sound_needs_an_explicit_choice_in_a_single_media_playlist() {
+    let source = media::open(Clip::path("voices.mkv")).unwrap();
+    let error = source.hls().prepare().unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::SeveralTracks(v) if v == [1,2]));
+    for sound in [1, 2] {
+        let plan = source.keep([0, sound]).hls().prepare().unwrap();
+        assert_eq!(plan.media().tracks(), [0, sound]);
+    }
+}

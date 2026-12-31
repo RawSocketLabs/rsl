@@ -17,7 +17,7 @@ const PLAYLIST: &str = "index.m3u8";
 /// Package a selection for HTTP Live Streaming without decoding it.
 ///
 /// Start with [`Source::hls`](crate::Source::hls) or [`Selection::hls`].
-/// Select at most one primary video track and any accompanying audio. Audio
+/// Select at most one primary video track and one audio track. Either
 /// alone works too. The same codecs and cut rules apply as for a copy to
 /// fragmented MP4. A player must support those codecs and byte ranges.
 /// Keyframes are those identified by the input. The playlist makes no
@@ -82,7 +82,7 @@ impl<'a> Hls<'a> {
     ///
     /// # Errors
     /// If the selection cannot be copied to fragmented MP4 or has tracks
-    /// other than audio and a single optional video. The tracks must share
+    /// beyond one primary video and one audio track. The tracks must share
     /// a representable movie clock and the first video sample must be a
     /// sync sample. Segment durations must be positive to the nanosecond.
     pub fn prepare(&self) -> Result<HlsPlan<Container>, Error> {
@@ -94,6 +94,7 @@ impl<'a> Hls<'a> {
     fn package(&self) -> Result<HlsPlan<Container>, ErrorKind> {
         let source = self.selection.source();
         let mut video = Vec::new();
+        let mut audio = Vec::new();
         for track in self.selection.indices()? {
             match source.tracks()[track as usize].kind {
                 Kind::Video => {
@@ -105,12 +106,18 @@ impl<'a> Hls<'a> {
                     }
                     video.push(track);
                 }
-                Kind::Audio => {}
+                Kind::Audio => audio.push(track),
                 _ => return Err(ErrorKind::HlsTrack(track)),
             }
         }
         if video.len() > 1 {
             return Err(ErrorKind::HlsVideos(video));
+        }
+
+        // Multiple soundtracks need distinct renditions for players to
+        // select them reliably. A single playlist has no rendition names.
+        if audio.len() > 1 {
+            return Err(ErrorKind::SeveralTracks(audio));
         }
 
         let to = Container::Mp4 {

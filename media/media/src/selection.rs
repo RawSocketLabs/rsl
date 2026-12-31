@@ -238,7 +238,7 @@ impl Source {
     }
 
     /// Package the tracks as on-demand HLS without re-encoding.
-    /// See [`Hls::plan`](crate::Hls::plan) for an example.
+    /// See [`Hls`](crate::Hls) for an example.
     pub fn hls(&self) -> crate::Hls<'_> {
         self.all().hls()
     }
