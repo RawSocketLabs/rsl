@@ -3,7 +3,7 @@
 use std::ops::Shr;
 
 use media_matroska::{Block, Element, Id, Track};
-use media_picture::{Frame, Picture, Sample};
+use media_picture::{Edges, Frame, Picture, Sample};
 use media_types::Packing;
 
 use super::decoded::{Decoded, MOST, vp9};
@@ -74,8 +74,17 @@ impl<'a> Alpha<'a> {
         // to associate it with in a lace.
         let count = block.packets().count();
         let single = first.filter(|_| count == 1 && extra.next().is_none());
-        if self.frames.len() + count > Self::LIMIT || self.frames.try_reserve(count).is_err() {
+        let len = self.frames.len();
+        let needed = len + count;
+        if needed > Self::LIMIT {
             return Err(refused(Refusal::TooManyFrames));
+        }
+        if needed > self.frames.capacity() {
+            // A large lace could otherwise double a capacity just below the limit.
+            let capacity = needed.max(8).next_power_of_two();
+            self.frames
+                .try_reserve_exact(capacity - len)
+                .map_err(|_| refused(Refusal::TooManyFrames))?;
         }
         self.frames
             .extend(std::iter::repeat_n(single.cloned(), count));
@@ -130,7 +139,7 @@ impl<'a> Alpha<'a> {
         let mask = mask
             .try_into_alpha()
             .map_err(|_| refused(Refusal::Vp9Additions))?;
-        Ok(Some(mask).filter(is_transparent))
+        Ok(Some(mask))
     }
 
     /// Read just this block's additions, limiting the entire element before
@@ -149,15 +158,22 @@ impl<'a> Alpha<'a> {
     }
 }
 
-/// Whether any pixel is not opaque.
-pub(super) fn is_transparent(alpha: &Picture) -> bool {
-    fn of<S: Sample>(alpha: &Frame<S>) -> bool {
+/// Whether any pixel inside the validated crop is not opaque.
+pub(super) fn is_transparent(alpha: &Picture, hidden: Edges) -> bool {
+    fn of<S: Sample>(alpha: &Frame<S>, hidden: Edges) -> bool {
         let opaque = u16::MAX.shr(16 - u32::from(alpha.format().luma_bits));
-        let mut rows = alpha.plane(0).rows();
-        rows.any(|row| row.iter().any(|&sample| sample.into() < opaque))
+        let plane = alpha.plane(0);
+        let across = hidden.left as usize..plane.width() - hidden.right as usize;
+        let bottom = plane.height() - hidden.bottom as usize;
+        let mut rows = plane.rows().take(bottom).skip(hidden.top as usize);
+        rows.any(|row| {
+            row[across.clone()]
+                .iter()
+                .any(|&sample| sample.into() < opaque)
+        })
     }
     match alpha {
-        Picture::Eight(alpha) => of(alpha),
-        Picture::Sixteen(alpha) => of(alpha),
+        Picture::Eight(alpha) => of(alpha, hidden),
+        Picture::Sixteen(alpha) => of(alpha, hidden),
     }
 }

@@ -9,7 +9,7 @@ use media_isobmff::Code;
 use media_picture::{Color, Picture, Rendering};
 use media_types::{Packet, Packing};
 
-use super::alpha::Alpha;
+use super::alpha::{Alpha, is_transparent};
 use super::decoded::{Decoded, Decoding};
 use super::reel::{Choice, Reel};
 use super::view::{Bounds, View};
@@ -41,7 +41,7 @@ pub struct Shot<'a> {
 pub(super) struct Ready {
     pub(super) picture: Picture,
 
-    /// How opaque each of its pixels is, unless all are wholly so.
+    /// How opaque each of its pixels is, if a mask is present.
     pub(super) alpha: Option<Picture>,
 
     /// What the source says of the colors besides the picture itself.
@@ -233,6 +233,9 @@ impl Shot<'_> {
             [first, ..] => self.of_image(first)?,
             [] => self.of_video()?,
         };
+        ready.alpha = ready
+            .alpha
+            .filter(|mask| is_transparent(mask, ready.rendering.hidden));
         let shown = ready.shown;
         let refused = |reason: Refusal| ErrorKind::no_picture(shown.track(), reason);
         let bytes = encoder.encode(&ready).map_err(refused)?;

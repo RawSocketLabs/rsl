@@ -3,7 +3,6 @@
 use media_picture::{Color, Edges, Layout, Picture};
 
 use super::Shown;
-use super::alpha::is_transparent;
 use super::decoded::MOST;
 use super::shot::{Ready, Shot};
 use crate::input::Input;
@@ -17,7 +16,7 @@ const MOST_OF_JPEG: u64 = MOST / 3;
 struct Decoded {
     picture: Picture,
 
-    /// How opaque each pixel is, if any is not wholly so.
+    /// How opaque each pixel is, if there is a mask.
     alpha: Option<Picture>,
 
     /// What the colors are. As far as the file doesn't say it in a way that is known here, they are those of sRGB.
@@ -96,7 +95,7 @@ impl Decoded {
                 };
                 let decoded = Self::new(image.picture, image.is_damaged, said);
                 Ok(Self {
-                    alpha: image.alpha.filter(is_transparent),
+                    alpha: image.alpha,
                     ..decoded
                 })
             }

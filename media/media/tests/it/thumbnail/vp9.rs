@@ -234,10 +234,15 @@ fn webm(extra: &[u8], blocks: &[u8]) -> Film {
 }
 
 fn with_mode(extra: &[u8], blocks: &[u8], mode: u8) -> Film {
+    with_video(extra, blocks, mode, &[])
+}
+
+fn with_video(extra: &[u8], blocks: &[u8], mode: u8, crop: &[u8]) -> Film {
     let color = [element(&[0x55, 0xb8], &[2]), element(&[0x55, 0xb1], &[1])].concat();
     let video = [
         element(&[0xb0], &[16]),
         element(&[0xba], &[16]),
+        crop.to_vec(),
         if mode == 0 {
             Vec::new()
         } else {
@@ -389,6 +394,35 @@ fn validate_mask_dimensions_even_for_a_wholly_opaque_frame() {
         refusal(film.thumbnail()),
         Refusal::Render(media_picture::Error::Alpha)
     );
+}
+
+#[test]
+fn opacity_is_checked_only_where_the_picture_is_shown() {
+    // A fully opaque mask except for the top left pixel.
+    let corner = [
+        130, 73, 131, 66, 64, 0, 240, 0, 246, 0, 56, 36, 28, 24, 0, 0, 0, 32, 0, 0, 16, 191, 255,
+        255, 237, 132, 189, 254, 236, 63, 219, 127, 164, 63, 7, 238, 247, 79, 120, 167, 172, 251,
+        53, 191, 124, 177, 221, 238, 158, 239, 102, 0, 0,
+    ];
+    let block = group(0, WHITE, &addition(&corner));
+    for (edge, size, is_clear) in [
+        (0xcc, (15, 16), false),
+        (0xbb, (16, 15), false),
+        (0xdd, (15, 16), true),
+        (0xaa, (16, 15), true),
+    ] {
+        let crop = element(&[0x54, edge], &[1]);
+        let film = with_video(&[], &block, 1, &crop);
+        let shot = film.thumbnail();
+        let jpeg = shot.plan_as(media::Image::Jpeg).unwrap();
+        assert_eq!((jpeg.width(), jpeg.height()), size);
+        assert_eq!(jpeg.caveats().contains(&media::Caveat::OnWhite), is_clear);
+        let png = take(shot).unwrap();
+        let reader = png::Decoder::new(std::io::Cursor::new(png.bytes()))
+            .read_info()
+            .unwrap();
+        assert_eq!(reader.info().color_type == png::ColorType::Rgba, is_clear);
+    }
 }
 
 #[test]
