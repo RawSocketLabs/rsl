@@ -645,8 +645,17 @@ impl Setup {
 
     /// Picture size, or sample rate and channels.
     fn details(&self) -> String {
-        if let Some(Picture { width, height }) = self.picture {
-            return format!("{width}x{height}");
+        if let Some(Picture {
+            width,
+            height,
+            alpha_mode,
+        }) = self.picture
+        {
+            return match alpha_mode {
+                None | Some(0) => format!("{width}x{height}"),
+                Some(1) => format!("{width}x{height}, alpha"),
+                Some(mode) => format!("{width}x{height}, unknown alpha mode {mode}"),
+            };
         }
         let Some(Sound {
             rate,

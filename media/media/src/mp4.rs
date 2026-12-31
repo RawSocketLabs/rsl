@@ -358,6 +358,7 @@ impl Setup {
             picture: entry.video.map(|video| Picture {
                 width: video.width.into(),
                 height: video.height.into(),
+                alpha_mode: None,
             }),
             sound: entry.audio.map(|audio| Sound {
                 rate: Some(audio.rate).filter(|&rate| rate > 0.0),

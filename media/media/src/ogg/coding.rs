@@ -296,7 +296,11 @@ impl Pictures {
         let is_known = frames > 0 && seconds > 0;
         let frame = is_known.then(|| Span::new(seconds.into(), Clock::per_second(frames)));
         (width > 0 && height > 0).then_some(Self {
-            picture: Picture { width, height },
+            picture: Picture {
+                width,
+                height,
+                alpha_mode: None,
+            },
             frame,
         })
     }

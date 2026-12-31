@@ -153,6 +153,7 @@ impl Setup {
             picture: track.video.map(|video| Picture {
                 width: video.width,
                 height: video.height,
+                alpha_mode: Some(video.alpha_mode),
             }),
             sound: track.audio.map(|audio| Sound {
                 rate: Some(audio.output_rate),

@@ -126,14 +126,14 @@ pub struct Setup {
     /// Whether the frames are in another file.
     pub external: bool,
 
-    /// Picture size, on a video track.
+    /// Picture size and declared transparency, on a video track.
     pub picture: Option<Picture>,
 
     /// Sample rate and channels, on an audio track.
     pub sound: Option<Sound>,
 }
 
-/// Picture size.
+/// Picture size and the container's declaration of transparency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Picture {
@@ -142,6 +142,11 @@ pub struct Picture {
 
     /// Height in the same terms.
     pub height: u32,
+
+    /// Effective `AlphaMode` in Matroska or `WebM`. A value of 1 declares a mask in
+    /// `BlockAddID` 1. The default is 0, and other values are preserved as stored.
+    /// This describes the track without reading any frames. `None` for other containers.
+    pub alpha_mode: Option<u64>,
 }
 
 /// Sample rate and channels, as the container gives them. The codec's own setup can differ and is then

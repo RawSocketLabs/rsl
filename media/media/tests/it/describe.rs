@@ -156,6 +156,34 @@ fn webm_is_told_from_matroska() {
 }
 
 #[test]
+fn a_video_can_declare_transparency_without_decoding_any_frames() {
+    let mode = |clip: &Clip| {
+        let source = clip.open().unwrap();
+        source.tracks()[0].setups[0].picture.unwrap().alpha_mode
+    };
+    assert_eq!(mode(&Clip::load("talk.mp4")), None);
+    assert_eq!(mode(&Clip::load("talk.webm")), Some(0));
+    let badge = Clip::load("badge.webm");
+    assert_eq!(mode(&badge), Some(1));
+    assert!(
+        badge
+            .open()
+            .unwrap()
+            .to_string()
+            .contains("64x36, alpha, 10 fps")
+    );
+    let unknown = badge.patch(b"\x53\xc0\x81\x01", b"\x53\xc0\x81\x07");
+    assert_eq!(mode(&unknown), Some(7));
+    assert!(
+        unknown
+            .open()
+            .unwrap()
+            .to_string()
+            .contains("unknown alpha mode 7")
+    );
+}
+
+#[test]
 fn a_track_can_change_its_setup() {
     let path = [&TABLES[..], &[b"stsd"]].concat();
     let clip = Clip::load("talk.mp4").rewrite(&path, |table| {
