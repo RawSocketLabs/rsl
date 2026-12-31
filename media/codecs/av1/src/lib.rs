@@ -61,4 +61,4 @@ pub use frame::{
 pub use headers::{Again, Header, Headers};
 pub use sequence::{Point, Sequence, Timing};
 pub use setup::Setup;
-pub use unit::{Kind, Layer, Unit, Units};
+pub use unit::{AnnexB, Kind, Layer, Unit, Units};

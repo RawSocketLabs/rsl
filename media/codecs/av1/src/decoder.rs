@@ -10,7 +10,7 @@ use media_picture::{Edges, Frame as Canvas, Picture, Sample};
 
 use crate::frame::Group;
 use crate::tile::{Kept, State, Tile};
-use crate::{Error, Frame, Header, Headers, Kind, Size, Unit};
+use crate::{Error, Frame, Header, Headers, Kind, Layer, Size, Unit};
 
 /// Includes a picture that waits for a better layer and one whose tiles are still coming.
 const OUTPUTS: usize = 8;
@@ -57,8 +57,11 @@ pub struct Decoder {
     /// after it is decoded: that is only stored once it is done, while its header is there from the start.
     slots: [Option<Arc<Kept>>; 8],
 
-    /// The best picture so far of those that show the same moment in several layers, and which layer it is.
-    waiting: Option<(u8, Shown)>,
+    /// Whether to give every shown picture in the first operating point.
+    all_layers: bool,
+
+    /// The best picture so far of those that show the same moment in several layers.
+    waiting: Option<Shown>,
 
     /// Those that nobody has taken yet.
     ready: VecDeque<Shown>,
@@ -75,6 +78,9 @@ pub struct Shown {
     /// Its sizes, including the width and height the encoder intended for display. When a frame is shown again,
     /// these are still the sizes from its original header.
     pub size: Size,
+
+    /// The layer that shows it. For an earlier frame shown again this comes from the new header.
+    pub layer: Layer,
 
     /// What came with the header of its frame, or with the unit that says that an earlier frame is shown.
     pub time: Option<i64>,
@@ -125,9 +131,20 @@ impl Decoder {
             most,
             current: None,
             slots: Default::default(),
+            all_layers: false,
             waiting: None,
             ready: VecDeque::with_capacity(OUTPUTS),
         }
+    }
+
+    /// Gives every shown picture of the first operating point, in stream order, even if another
+    /// spatial layer shows the same moment at a higher quality. Hidden frames stay hidden.
+    /// By default [`next_picture`](Self::next_picture) gives only the best layer for each moment.
+    #[must_use]
+    pub fn all_layers(mut self) -> Self {
+        self.release();
+        self.all_layers = true;
+        self
     }
 
     /// What the decoder has read so far, including the header of any frame still waiting for tiles.
@@ -180,7 +197,7 @@ impl Decoder {
                     } else {
                         self.display(&kept.frame, self.most.saturating_sub(self.bytes()))?
                     };
-                    self.show(&kept, display, time, unit.layer.unwrap_or_default().spatial);
+                    self.show(&kept, display, time, unit.layer.unwrap_or_default());
                 }
                 None => {}
             }
@@ -205,8 +222,8 @@ impl Decoder {
 
     /// The next picture that is ready, in the order in which they are to be shown.
     ///
-    /// If the stream has several layers that show the same in different sizes or qualities, only the best one is given,
-    /// which may be known only once the next packet comes, or with [`Unit::DELIMITER`].
+    /// Unless [`all_layers`](Self::all_layers) was asked for, only the best layer is given.
+    /// It may be known only once the next packet comes, or with [`Unit::DELIMITER`].
     pub fn next_picture(&mut self) -> Option<Shown> {
         self.ready.pop_front()
     }
@@ -295,12 +312,7 @@ impl Decoder {
         let kept = Arc::new(current.samples.keep(current.frame, current.is_damaged));
         self.store(Some(&kept));
         if kept.frame.is_shown {
-            self.show(
-                &kept,
-                current.display,
-                current.time,
-                kept.frame.layer.spatial,
-            );
+            self.show(&kept, current.display, current.time, kept.frame.layer);
         }
     }
 
@@ -316,7 +328,7 @@ impl Decoder {
     }
 
     /// Gives a frame out, once it is clear that no better one shows the same.
-    fn show(&mut self, kept: &Kept, display: Option<Picture>, time: Option<i64>, layer: u8) {
+    fn show(&mut self, kept: &Kept, display: Option<Picture>, time: Option<i64>, layer: Layer) {
         let picture = if let (Some(grain), Some(mut output)) = (&kept.frame.grain, display)
             && !kept.has_gaps
         {
@@ -328,10 +340,16 @@ impl Decoder {
         let shown = Shown {
             picture,
             size: kept.frame.size,
+            layer,
             time,
             is_damaged: kept.is_damaged,
         };
-        let is_better = |(other, before): &(u8, Shown)| *other < layer && before.time == time;
+        if self.all_layers {
+            self.ready.push_back(shown);
+            return;
+        }
+        let is_better =
+            |before: &Shown| before.layer.spatial < layer.spatial && before.time == time;
         if self.waiting.as_ref().is_some_and(is_better) {
             self.waiting = None;
         }
@@ -341,9 +359,9 @@ impl Decoder {
             (kept.frame.sequence.points.first()).map_or(0, |point| point.layers.shr(8_u32));
         if layers
             .checked_ilog2()
-            .is_some_and(|best| u32::from(layer) < best)
+            .is_some_and(|best| u32::from(layer.spatial) < best)
         {
-            self.waiting = Some((layer, shown));
+            self.waiting = Some(shown);
         } else {
             self.ready.push_back(shown);
         }
@@ -351,14 +369,13 @@ impl Decoder {
 
     /// Notes that nothing better comes than the picture that waits for that.
     fn release(&mut self) {
-        self.ready
-            .extend(self.waiting.take().map(|(_, shown)| shown));
+        self.ready.extend(self.waiting.take());
     }
 
     /// How many bytes the samples and saved tables of its finished pictures take.
     fn bytes(&self) -> u64 {
         let kept = self.slots.iter().flatten().map(|kept| &kept.picture);
-        let waiting = self.waiting.iter().map(|(_, shown)| &shown.picture);
+        let waiting = self.waiting.iter().map(|shown| &shown.picture);
         let ready = self.ready.iter().map(|shown| &shown.picture);
 
         // One picture can be in several slots and shown several times. There are only eight slots and eight outputs.

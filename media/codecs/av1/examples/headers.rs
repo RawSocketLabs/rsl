@@ -15,12 +15,21 @@ use std::sync::Arc;
 use media_av1::{Header, Headers, Sequence, Units};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let path = env::args_os().nth(1).ok_or("usage: headers <FILE>")?;
+    let mut arguments = env::args_os().skip(1).peekable();
+    let annex_b = arguments.next_if(|arg| arg == "--annex-b").is_some();
+    let (Some(path), None) = (arguments.next(), arguments.next()) else {
+        return Err("usage: headers [--annex-b] <FILE>".into());
+    };
     let stream = fs::read(path)?;
     let mut out = BufWriter::new(io::stdout().lock());
     let mut headers = Headers::new();
     let mut last: Option<Arc<Sequence>> = None;
-    for unit in Units::new(&stream) {
+    let units: &mut dyn Iterator<Item = _> = if annex_b {
+        &mut Units::annex_b(&stream)
+    } else {
+        &mut Units::new(&stream)
+    };
+    for unit in units {
         let unit = unit?;
         let header = headers.read(&unit);
         let sequence = headers.sequence();

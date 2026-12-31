@@ -76,6 +76,22 @@ pub struct Units<'a> {
     rest: &'a [u8],
 }
 
+/// Units of a length-delimited stream. See [`Units::annex_b`].
+#[derive(Clone, Debug)]
+pub struct AnnexB<'a> {
+    /// Temporal units still to come.
+    rest: &'a [u8],
+
+    /// Frame units left in the current temporal unit.
+    temporal: &'a [u8],
+
+    /// OBUs left in the current frame unit.
+    frame: &'a [u8],
+
+    /// Whether this frame unit has a header, and whether it included the tiles.
+    header: Option<Kind>,
+}
+
 impl Unit<'static> {
     /// The boundary between two moments (a temporal delimiter). Give this to [`Decoder::push`](crate::Decoder::push)
     /// after a complete temporal unit when the container leaves it out, as MP4 and Matroska do. This makes the
@@ -120,6 +136,31 @@ impl<'a> Units<'a> {
         Self { rest: bytes }
     }
 
+    /// Takes apart a length-delimited stream (AV1 Annex B), where lengths enclose each temporal unit,
+    /// each frame unit inside it, and each OBU. An OBU can also say its own size, which has to agree.
+    /// The units borrow their payloads just as with [`new`](Self::new). The first error ends the stream.
+    /// Like the Argon verification streams, a later frame unit may start with another delimiter immediately
+    /// before a sequence header. Both units are returned even though B.3 puts delimiters only at the start
+    /// of a temporal unit.
+    ///
+    /// ```
+    /// use media_av1::{Unit, Units};
+    ///
+    /// // A temporal unit of 3 bytes with a frame unit of 2 bytes and a delimiter of 1 byte.
+    /// let mut units = Units::annex_b(&[3, 2, 1, 0x10]);
+    /// assert_eq!(units.next(), Some(Ok(Unit::DELIMITER)));
+    /// assert_eq!(units.next(), None);
+    /// ```
+    #[must_use]
+    pub const fn annex_b(bytes: &'a [u8]) -> AnnexB<'a> {
+        AnnexB {
+            rest: bytes,
+            temporal: &[],
+            frame: &[],
+            header: None,
+        }
+    }
+
     /// Takes the first unit of some bytes. The second part is what follows it.
     fn split(bytes: &'a [u8]) -> Result<(Unit<'a>, &'a [u8]), Error> {
         let (&first, mut rest) = bytes.split_first().ok_or(Error::Short)?;
@@ -137,7 +178,7 @@ impl<'a> Units<'a> {
         }
         let mut size = rest.len();
         if first.bitand(0b10) != 0 {
-            (size, rest) = Self::size(rest)?;
+            (size, rest) = Self::size(rest, "obu_size")?;
         }
         let (body, rest) = rest.split_at_checked(size).ok_or(Error::Short)?;
         let kind = Kind::of(first.shr(3_u32).bitand(0b1111));
@@ -145,12 +186,12 @@ impl<'a> Units<'a> {
     }
 
     /// Reads a number with seven bits in each byte, the lowest first (`leb128`). The second part is what follows it.
-    fn size(bytes: &'a [u8]) -> Result<(usize, &'a [u8]), Error> {
+    fn size(bytes: &'a [u8], field: &'static str) -> Result<(usize, &'a [u8]), Error> {
         let mut size = 0_u64;
         for (at, &byte) in bytes.iter().take(8).enumerate() {
             size = size.bitor(u64::from(byte.bitand(0x7F)).shl(7 * at));
             if byte < 0x80 {
-                let size = u32::try_from(size).map_err(|_| Error::Value("obu_size"))?;
+                let size = u32::try_from(size).map_err(|_| Error::Value(field))?;
                 let size = usize::try_from(size).map_err(|_| Error::Short)?;
                 return Ok((size, &bytes[at + 1..]));
             }
@@ -158,7 +199,7 @@ impl<'a> Units<'a> {
         if bytes.len() < 8 {
             Err(Error::Short)
         } else {
-            Err(Error::Value("obu_size"))
+            Err(Error::Value(field))
         }
     }
 }
@@ -177,3 +218,77 @@ impl<'a> Iterator for Units<'a> {
 }
 
 impl FusedIterator for Units<'_> {}
+
+impl<'a> AnnexB<'a> {
+    /// Limits the next read to its parent even if more bytes follow in the stream.
+    fn take(parent: &mut &'a [u8], field: &'static str) -> Result<&'a [u8], Error> {
+        let (size, bytes) = Units::size(parent, field)?;
+        let (part, rest) = bytes.split_at_checked(size).ok_or(Error::Short)?;
+        *parent = rest;
+        Ok(part)
+    }
+
+    fn read(&mut self) -> Result<Option<Unit<'a>>, Error> {
+        let starts_frame = self.frame.is_empty();
+        let mut first = false;
+        while self.frame.is_empty() {
+            if self.temporal.is_empty() {
+                if self.rest.is_empty() {
+                    return Ok(None);
+                }
+                self.temporal = Self::take(&mut self.rest, "temporal_unit_size")?;
+                first = true;
+            }
+            self.header = None;
+            self.frame = Self::take(&mut self.temporal, "frame_unit_size")?;
+            if first && self.frame.is_empty() {
+                return Err(Error::Short);
+            }
+        }
+        let bytes = Self::take(&mut self.frame, "obu_length")?;
+        let (unit, rest) = Units::split(bytes)?;
+        if !rest.is_empty() {
+            return Err(Error::Value("obu_length"));
+        }
+
+        // B.3 puts the delimiter first and keeps each frame with all of its tiles.
+        if first && unit.kind != Kind::Delimiter {
+            return Err(Error::Value("temporal_delimiter"));
+        }
+        match unit.kind {
+            Kind::Delimiter if !first => {
+                // Argon has additional delimiters immediately before a new sequence in a later frame unit.
+                let mut rest = self.frame;
+                if !starts_frame
+                    || Units::split(Self::take(&mut rest, "obu_length")?)?.0.kind != Kind::Sequence
+                {
+                    return Err(Error::Value("temporal_delimiter"));
+                }
+            }
+            Kind::Frame | Kind::FrameHeader => {
+                if self.header.replace(unit.kind).is_some() {
+                    return Err(Error::Value("frame_unit"));
+                }
+            }
+            Kind::Tiles | Kind::RepeatedHeader if self.header != Some(Kind::FrameHeader) => {
+                return Err(Error::NoFrame);
+            }
+            _ => {}
+        }
+        Ok(Some(unit))
+    }
+}
+
+impl<'a> Iterator for AnnexB<'a> {
+    type Item = Result<Unit<'a>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let result = self.read();
+        if result.is_err() {
+            *self = Units::annex_b(&[]);
+        }
+        result.transpose()
+    }
+}
+
+impl FusedIterator for AnnexB<'_> {}

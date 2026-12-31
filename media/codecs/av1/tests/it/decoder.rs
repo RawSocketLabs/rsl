@@ -1,6 +1,6 @@
 //! Which pictures come out of a stream, and when.
 
-use media_av1::{Decoder, Error, FrameKind, Header, Unit, Units};
+use media_av1::{Decoder, Error, FrameKind, Header, Layer, Unit, Units};
 use media_picture::Picture;
 
 use crate::frames::{Shot, again, grain_sequence, sequence};
@@ -293,6 +293,40 @@ fn showing_an_earlier_frame_uses_the_layer_that_shows_it() {
     assert_eq!(shown(&mut decoder), []);
     push(&mut decoder, &again(0).layer(0, 1).unit(FRAME_HEADER), 7).unwrap();
     decoder.finish();
+    assert_eq!(shown(&mut decoder), [(7, vec![126], false)]);
+}
+
+#[test]
+fn every_shown_layer_can_be_taken_separately() {
+    let mut decoder = started(1, 0x303).all_layers();
+    let first = REPEATABLE.put().layer(1, 0).unit_with(FRAME, &DARK);
+    let higher = again(0).layer(1, 1).unit(FRAME_HEADER);
+    let excluded = again(0).layer(1, 2).unit(FRAME_HEADER);
+    for (spatial, unit) in [(0, first), (1, higher)] {
+        push(&mut decoder, &unit, 7).unwrap();
+        let picture = decoder.next_picture().unwrap();
+        assert_eq!(picture.time, Some(7));
+        assert_eq!(
+            picture.layer,
+            Layer {
+                temporal: 1,
+                spatial
+            }
+        );
+        assert!(!picture.is_damaged);
+    }
+    push(&mut decoder, &excluded, 7).unwrap();
+    decoder.finish();
+    assert!(decoder.next_picture().is_none());
+}
+
+#[test]
+fn selecting_all_layers_releases_the_waiting_picture() {
+    let mut decoder = started(1, 0x301);
+    let first = Shot::KEY.put().layer(0, 0).unit_with(FRAME, &DARK);
+    push(&mut decoder, &first, 7).unwrap();
+    assert_eq!(shown(&mut decoder), []);
+    let mut decoder = decoder.all_layers();
     assert_eq!(shown(&mut decoder), [(7, vec![126], false)]);
 }
 

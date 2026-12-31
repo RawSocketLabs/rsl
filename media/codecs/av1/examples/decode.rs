@@ -3,7 +3,12 @@
 //!
 //! ```console
 //! $ cargo run --release -p media-av1 --example decode -- clip.obu clip.yuv
+//! $ cargo run --release -p media-av1 --example decode -- --annex-b --all-layers scalable.obu layers.yuv
 //! ```
+//!
+//! Use `--annex-b` for length-delimited streams and `--all-layers` to include every spatial layer
+//! in operating point zero. Without either, the input is low-overhead and the output is the best layer.
+//! `--memory BYTES` raises or lowers the 1 GiB limit for decoded pictures and working space.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -17,19 +22,45 @@ use media_picture::Picture;
 use tempfile::NamedTempFile;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut arguments = env::args_os().skip(1);
-    let (Some(from), Some(to)) = (arguments.next(), arguments.next()) else {
-        return Err("give a stream and the file to write".into());
+    let mut arguments = env::args_os().skip(1).peekable();
+    let mut annex_b = false;
+    let mut all_layers = false;
+    let mut most = 1 << 30;
+    loop {
+        if arguments.next_if(|arg| arg == "--annex-b").is_some() {
+            annex_b = true;
+        } else if arguments.next_if(|arg| arg == "--all-layers").is_some() {
+            all_layers = true;
+        } else if arguments.next_if(|arg| arg == "--memory").is_some() {
+            let bytes = arguments.next().ok_or("give a number of bytes")?;
+            most = bytes.to_str().ok_or("not a number of bytes")?.parse()?;
+        } else {
+            break;
+        }
+    }
+    let (Some(from), Some(to), None) = (arguments.next(), arguments.next(), arguments.next())
+    else {
+        return Err(
+            "usage: decode [--annex-b] [--all-layers] [--memory BYTES] <STREAM> <OUTPUT>".into(),
+        );
     };
     let stream = fs::read(from)?;
     let to = Path::new(&to);
     let folder = to.parent().filter(|path| !path.as_os_str().is_empty());
     let output = NamedTempFile::new_in(folder.unwrap_or(Path::new(".")))?;
     let mut file = BufWriter::new(output);
-    let mut decoder = Decoder::new(1 << 30);
+    let mut decoder = Decoder::new(most);
+    if all_layers {
+        decoder = decoder.all_layers();
+    }
     let mut refused = BTreeMap::new();
     let mut count = 0;
-    for unit in Units::new(&stream) {
+    let units: &mut dyn Iterator<Item = _> = if annex_b {
+        &mut Units::annex_b(&stream)
+    } else {
+        &mut Units::new(&stream)
+    };
+    for unit in units {
         if let Err(error) = decoder.push(&unit?, None) {
             *refused.entry(error.to_string()).or_insert(0) += 1;
         }

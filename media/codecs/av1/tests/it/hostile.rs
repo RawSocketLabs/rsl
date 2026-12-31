@@ -60,6 +60,7 @@ proptest! {
     #[test]
     fn random_bytes_do_not_panic(bytes in vec(any::<u8>(), 0..200)) {
         count(&bytes);
+        Units::annex_b(&bytes).for_each(drop);
         if let Ok(setup) = Setup::new(&bytes) {
             setup.units.for_each(drop);
         }

@@ -108,3 +108,89 @@ fn bad_units_end_the_stream() {
     }
     assert_eq!(all(&[]), []);
 }
+
+#[test]
+fn annex_b_and_low_overhead_give_the_same_units() {
+    // Two moments. Three lengths in the first are padded. In the second, both OBUs give their own sizes too.
+    let stream = [
+        0x8C, 0, 0x86, 0, 0x81, 0, 0x10, 2, 8, 0xCC, 3, 2, 0x30, 0x55, 8, 7, 2, 0x12, 0, 3, 0x32,
+        1, 0x44,
+    ];
+    let bytes = [0x12, 0, 10, 1, 0xCC, 0x32, 1, 0x55, 0x12, 0, 0x32, 1, 0x44];
+    let units: Vec<_> = Units::annex_b(&stream).collect();
+    assert_eq!(units, all(&bytes));
+    assert_eq!(units[1].unwrap().body.as_ptr(), stream[9..].as_ptr());
+    for end in 1..stream.len() {
+        if end != 14 {
+            assert_eq!(
+                Units::annex_b(&stream[..end]).last(),
+                Some(Err(Error::Short))
+            );
+        }
+    }
+    assert_eq!(Units::annex_b(&[]).next(), None);
+}
+
+#[test]
+fn each_annex_b_length_stops_at_its_parent() {
+    let wrong = Error::Value("temporal_delimiter");
+    let cases: &[(&[u8], Error)] = &[
+        (&[0], Error::Short),
+        (&[1, 0], Error::Short),
+        (&[2, 1, 0], Error::Short),
+        (&[0x80; 8], Error::Value("temporal_unit_size")),
+        (
+            &[5, 0x80, 0x80, 0x80, 0x80, 16],
+            Error::Value("frame_unit_size"),
+        ),
+        (
+            &[9, 8, 128, 128, 128, 128, 128, 128, 128, 128],
+            Error::Value("obu_length"),
+        ),
+        (&[3, 3, 1, 0x10], Error::Short),
+        (&[4, 2, 2, 0x10, 0], Error::Short),
+        (&[5, 4, 2, 0x12, 1, 0], Error::Short),
+        (&[5, 4, 3, 0x12, 0, 0], Error::Value("obu_length")),
+        (&[3, 2, 1, 0x08], wrong),
+        (&[5, 4, 1, 0x10, 1, 0x10], wrong),
+        (&[8, 2, 1, 0x10, 4, 1, 0x10, 1, 0x30], wrong),
+        (
+            &[7, 6, 1, 0x10, 1, 0x18, 1, 0x30],
+            Error::Value("frame_unit"),
+        ),
+        (&[8, 4, 1, 0x10, 1, 0x18, 2, 1, 0x20], Error::NoFrame),
+    ];
+    for &(bad, error) in cases {
+        // The good unit following the broken one must not supply any missing bytes.
+        let stream = [bad, &[3, 2, 1, 0x10]].concat();
+        let mut units = Units::annex_b(&stream);
+        assert_eq!(units.find_map(Result::err), Some(error), "{bad:x?}");
+        assert_eq!(units.next(), None);
+        assert_eq!(units.next(), None);
+    }
+}
+
+#[test]
+fn a_frame_unit_holds_a_header_and_its_tiles() {
+    let stream = [14, 8, 1, 0x10, 1, 0x18, 1, 0x38, 1, 0x20, 0, 3, 2, 0x34, 8];
+    let kinds: Vec<_> = Units::annex_b(&stream)
+        .map(|unit| unit.unwrap().kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            Kind::Delimiter,
+            Kind::FrameHeader,
+            Kind::RepeatedHeader,
+            Kind::Tiles,
+            Kind::Frame
+        ]
+    );
+}
+
+#[test]
+fn an_argon_frame_unit_can_start_with_another_delimiter_and_sequence() {
+    let stream = [12, 4, 1, 0x10, 1, 0x30, 6, 1, 0x10, 1, 0x08, 1, 0x30];
+    let units: Vec<_> = Units::annex_b(&stream).collect();
+    assert_eq!(units, all(&[0x12, 0, 0x32, 0, 0x12, 0, 0x0A, 0, 0x32, 0]));
+}
