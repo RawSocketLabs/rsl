@@ -1,6 +1,6 @@
 //! Reads and writes AV1, the video codec of the Alliance for Open Media.
 //!
-//! [`Encoder::lossless`] produces independent 8-bit 4:2:0 keyframes for MP4 and Matroska.
+//! [`Encoder`] produces lossless or quantized 8-bit 4:2:0 keyframes for MP4 and Matroska.
 //!
 //! [`Decoder`] takes units in stream order and returns pictures in display order. It keeps the pictures needed for
 //! prediction and applies deblocking, directional filtering, upscaling and restoration. Film grain is added when a

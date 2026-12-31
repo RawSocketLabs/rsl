@@ -97,6 +97,7 @@ pub(super) fn setup(format: Format) -> Result<Vec<u8>, EncodeError> {
 /// Append the frame OBU and a single group containing all its tiles.
 pub(super) fn frame(
     format: Format,
+    quantizer: u8,
     setup: &[u8],
     tiles: &[Vec<u8>; 2],
     sample: &mut Vec<u8>,
@@ -120,9 +121,15 @@ pub(super) fn frame(
         out.put(1, 0); // Tile zero provides the unused frame-end probabilities.
         out.put(2, 3); // Four bytes for the first tile's length minus one.
     }
-    out.put(8, 0); // Quantizer index zero.
+    out.put(8, quantizer.into());
     out.put(3, 0); // No deltas.
     out.put(2, 0); // No matrix or segmentation.
+    if quantizer != 0 {
+        out.put(1, 0); // No per-block quantizer changes.
+        out.put(12, 0); // Neither luma edge is filtered.
+        out.put(4, 0); // No sharpness or loop filter deltas.
+        out.put(1, 0); // Largest transform that fits the block.
+    }
     out.put(1, 1); // Reduced transform set.
 
     // Each tile contains its own trailing bit. The uncompressed frame

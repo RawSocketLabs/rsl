@@ -2,6 +2,7 @@
 //!
 //! This raw example leaves chroma siting unspecified. Supply the source
 //! transfer function separately.
+//! The optional last argument is the AV1 quantizer index (default 0, lossless).
 //!
 //! ```console
 //! $ cargo run --release -p media-av1 --example av1_encode -- 321 181 < clip.yuv > clip.obu
@@ -17,11 +18,13 @@ use media_picture::{Edges, Format, Frame, Layout, Picture};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
-    let [width, height] = args.as_slice() else {
-        return Err("give width height".into());
+    let (width, height, quantizer) = match args.as_slice() {
+        [width, height] => (width, height, 0),
+        [width, height, index] => (width, height, index.parse()?),
+        _ => return Err("give width height [quantizer]".into()),
     };
     let format = Format::new(width.parse()?, height.parse()?, Layout::Yuv420, 8);
-    let mut encoder = Encoder::lossless(format)?;
+    let mut encoder = Encoder::new(format, quantizer)?;
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = BufWriter::new(io::stdout().lock());
     let mut frame = Frame::<u8>::new(format, Edges::default(), u64::MAX)?;
