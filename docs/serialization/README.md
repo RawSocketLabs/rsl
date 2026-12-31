@@ -62,6 +62,20 @@ runtime trait, or removing existing Serde integrations.
   Binary mappings should expose the actual layout, including contextual information.
   The metadata exchange between macros remains open.
 
+### Reusing a domain conversion
+
+**Decision.** On a copyable `UserId`, declare `#[codec(via = u64)]` once.
+Each selected codec reads its own representation of a `u64` and calls
+`UserId::try_from(n)`. Zero parses as an integer but fails domain validation.
+To write from `&UserId`, copy the value into `u64::from(*id)` and use the
+format's integer writer. The schema retains `UserId` by default and reports
+the integer mapping. This needs no hand-written codec per format.
+
+**Open.** A borrowed writer cannot move a non-`Copy` value out of a reference.
+Consider `From<&T>` for that case. A schema tool also cannot infer the nonzero
+rule from arbitrary Rust. If a later reader rejects 7, the mapping still says
+`u64`. Decide how published contracts expose and check such constraints.
+
 ### Inspecting shared and recursive types
 
 Use borrowed handles by default. `batch.field("source")?.ty()` follows the reference
@@ -330,8 +344,8 @@ defaults once for both executable code and optional schema output. Keep token
 scanning, escaping and end-of-input checks in each format's reusable runtime.
 This fits the existing split between bnb's generated layouts and entry helpers,
 and XML's generated element implementations and document parser. Neither needs
-to implement a generic map. Compare A for shared custom values before deciding
-whether users need a common trait.
+to implement a generic map. Scalar conversions alone do not justify a common
+runtime trait. Revisit A for custom structures that need to visit several fields.
 
 **Observed in scratch projects.** Each derived type round-tripped
 `{"id":7,"timestamp":42}`. For duplicate keys the input had `"id":7,"id":9`.
@@ -370,7 +384,7 @@ scope alone. No build speed, throughput, allocation or size ranking follows.
 3. **Packaging and tooling.** Compare independent crates with a feature-gated facade.
    Decide how to retain supported snapshots and permanent reservations, distinguish
    semantic changes from Rust refactors, and handle concurrent ID allocation.
-4. **Research and measurement.** Compare custom values under shared and specialized
+4. **Research and measurement.** Compare custom structures under shared and specialized
    traversal. Study Schemars and Specta for tooling,
    and [ProtoJSON's integer mapping](https://protobuf.dev/programming-guides/json/)
    for cross-language precision. Compare existing IDLs before inventing one.
