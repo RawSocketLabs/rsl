@@ -172,29 +172,45 @@ impl Grid {
         self.ctbs
     }
 
-    /// Number of additional subsets that can follow a segment's first
-    /// CTB. A segment starting inside a tile cannot leave it (6.3.1).
-    /// With wavefront synchronization it can leave a row only when it
-    /// starts on that row's first CTB in the tile (7.4.3.3.1).
-    pub(crate) fn max_offsets(&self, raster: u32, sync: bool) -> usize {
+    /// A segment spanning more than one tile contains only whole tiles
+    /// (6.3.1). With wavefront synchronization each tile row of CTBs is
+    /// a subset. A mid-row start cannot leave that row (7.4.3.3.1).
+    pub(crate) fn permits_offsets(&self, raster: u32, sync: bool, offsets: u32) -> bool {
+        if offsets == 0 {
+            return true;
+        }
         let x = raster % self.width();
         let y = raster / self.width();
         let Ok(column) = self.columns.binary_search(&x) else {
-            return 0;
+            return false;
         };
         let columns = self.columns.len() - 1;
         let row = self.rows.partition_point(|&b| b <= y) - 1;
-        let top = self.rows[row];
-        let bottom = self.rows[row + 1];
-        if y != top {
-            return if sync { (bottom - y - 1) as usize } else { 0 };
+        if !sync {
+            let remaining = (self.rows.len() - 1 - row) * columns - column;
+            return y == self.rows[row] && (offsets as usize) < remaining;
         }
-        if sync {
-            let later_rows = (self.height() - bottom) as usize * columns;
-            later_rows + (columns - column) * (bottom - top) as usize - 1
-        } else {
-            (self.rows.len() - 1 - row) * columns - column - 1
+        if offsets < self.rows[row + 1] - y {
+            return true;
         }
+        if y != self.rows[row] {
+            return false;
+        }
+
+        // The first tile has been crossed. The last subset must now
+        // finish a tile, even when successive tile rows differ in height.
+        let mut subsets = u64::from(offsets) + 1;
+        let mut across = columns - column;
+        for pair in self.rows[row..].windows(2) {
+            let height = u64::from(pair[1] - pair[0]);
+            let in_row = height * across as u64;
+            if subsets <= in_row {
+                return subsets.is_multiple_of(height);
+            }
+            subsets -= in_row;
+            across = columns;
+        }
+        false
     }
 
     /// Tile scan address of a CTB given its picture raster address.

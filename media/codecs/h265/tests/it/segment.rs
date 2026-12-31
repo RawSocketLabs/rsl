@@ -585,6 +585,33 @@ fn entry_counts_depend_on_the_starting_tile_and_row() {
 }
 
 #[test]
+fn a_wavefront_segment_cannot_span_a_tile_and_a_half() {
+    let p = tools()
+        .bits("0 0 0 0 1 1")
+        .ue(1)
+        .ue(0)
+        .bits("1 0 0 0 0 0")
+        .ue(0)
+        .bits("0 0");
+    let sets = parameters(Put::sequence(0, 64, 32, 8), p);
+    for offsets in 1..=3 {
+        let bytes = idr()
+            .ue(offsets)
+            .ue(0)
+            .u(offsets, 0)
+            .aligned()
+            .data(&[1, 2, 3, 4])
+            .finish(19);
+        let result = sets.slice(&Unit::new(&bytes).unwrap());
+        if offsets == 2 {
+            assert_eq!(result.unwrap_err(), Error::Value("num_entry_point_offsets"));
+        } else {
+            assert!(result.is_ok());
+        }
+    }
+}
+
+#[test]
 fn positive_temporal_ids_obey_nesting() {
     let prefix = Put::default().bits("0000 001 1").profile().u(16, 0);
     let video = Put::default()
@@ -687,6 +714,33 @@ fn references_must_select_distinct_pictures() {
         reject(&sets, &tail(two)),
         Error::Value("duplicate reference picture")
     );
+}
+
+#[test]
+fn the_full_following_poc_can_differ_from_an_implicit_current_reference() {
+    let seq = sequence().ue(0).bits("1").ue(0).bits("0 0 0 0");
+    let sets = parameters(seq, Put::picture(0, 0));
+
+    // At POC 514, a current reference at 1 and a retained picture at
+    // 257 have identical low bits. Only the latter specifies a cycle.
+    for reversed in [false, true] {
+        let prefix = Put::default()
+            .bits("1")
+            .ue(0)
+            .ue(1)
+            .u(8, 2)
+            .bits("0")
+            .ue(0)
+            .ue(0)
+            .ue(2);
+        let data = if reversed {
+            prefix.u(8, 1).bits("0 1").ue(1).u(8, 1).bits("1 0")
+        } else {
+            prefix.u(8, 1).bits("1 0").u(8, 1).bits("0 1").ue(1)
+        };
+        let bytes = segment(data.bits("0").ue(0).se(0), 1);
+        assert!(sets.slice(&Unit::new(&bytes).unwrap()).is_ok());
+    }
 }
 
 #[test]

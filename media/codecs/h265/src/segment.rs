@@ -165,11 +165,11 @@ impl EntryPoint {
         let grid = &sets.grid;
         let sync = sets.picture.entropy_sync;
         let count = if sync || sets.picture.tiles.is_some() {
-            let max = grid.max_offsets(address, sync);
-            bits.limited(
-                u32::try_from(max).map_err(|_| Error::Limit("slice entry points"))?,
-                "num_entry_point_offsets",
-            )?
+            let offsets = bits.ue()?;
+            if !grid.permits_offsets(address, sync, offsets) {
+                return Err(Error::Value("num_entry_point_offsets"));
+            }
+            offsets
         } else {
             0
         };

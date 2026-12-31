@@ -63,18 +63,14 @@ impl References {
         } else {
             Vec::new()
         };
+
         // Compare relative to the current POC cycle. An entry without
         // an explicit high part matches by low bits only (section 8.3.2).
         for (i, entry) in long_term.iter().enumerate() {
             if short_term
                 .iter()
                 .any(|short| entry.matches(poc, seq.poc_bits, short.delta))
-                || long_term[..i].iter().any(|other| {
-                    entry.poc_lsb == other.poc_lsb
-                        && (entry.cycles.is_none()
-                            || other.cycles.is_none()
-                            || entry.cycles == other.cycles)
-                })
+                || long_term[..i].iter().any(|other| entry.conflicts(*other))
             {
                 return Err(Error::Value("duplicate reference picture"));
             }
@@ -95,6 +91,22 @@ impl References {
 }
 
 impl LongReference {
+    /// Within a list both entries constrain the comparison. Across lists
+    /// only the following entry (`LtFoll`) is checked against the current
+    /// one (`LtCurr`). Its explicit cycle cannot be compared to an implicit
+    /// current cycle until the picture order count is known (8.3.2).
+    fn conflicts(self, other: Self) -> bool {
+        if self.poc_lsb != other.poc_lsb {
+            return false;
+        }
+        match (self.cycles, other.cycles) {
+            (Some(a), Some(b)) => a == b,
+            (Some(_), None) => self.used || !other.used,
+            (None, Some(_)) => other.used || !self.used,
+            (None, None) => true,
+        }
+    }
+
     fn matches(self, poc: u16, width: u8, delta: i32) -> bool {
         let relative = i64::from(poc) + i64::from(delta);
         if let Some(cycles) = self.cycles {
