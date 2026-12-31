@@ -5,6 +5,7 @@
 mod convert;
 mod cut;
 mod files;
+mod hls;
 mod inspect;
 mod report;
 mod thumbnail;
@@ -21,6 +22,7 @@ use media::{Action, Plain};
 
 use crate::convert::Convert;
 use crate::cut::{Cut, Extract, Remux};
+use crate::hls::Hls;
 use crate::inspect::Inspect;
 use crate::thumbnail::Thumbnail;
 
@@ -39,6 +41,7 @@ enum Command {
     Cut(Cut),
     Remux(Remux),
     Extract(Extract),
+    Hls(Hls),
     Convert(Convert),
     Thumbnail(Thumbnail),
 }
@@ -62,6 +65,7 @@ impl Command {
             Self::Cut(cut) => cut.run(out),
             Self::Remux(remux) => remux.run(out),
             Self::Extract(extract) => extract.run(out),
+            Self::Hls(hls) => hls.run(out),
             Self::Convert(convert) => convert.run(out),
             Self::Thumbnail(thumbnail) => thumbnail.run(out),
         }

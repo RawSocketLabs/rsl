@@ -2,7 +2,7 @@
 
 Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, Ogg, FLAC,
 WAV, JPEG and PNG files, makes new files from parts of them without coding anything anew, turns FLAC, Opus and WAV into
-WAV, FLAC and Ogg Opus, encodes video as H.264 or AV1 and makes thumbnails of video and images.
+WAV, FLAC and Ogg Opus, encodes video as H.264 or AV1, packages HLS and makes thumbnails of video and images.
 
 ```sh
 cargo install --path media/cli
@@ -172,6 +172,41 @@ rmedia inspect --json talk.mp4 | jq -r '.tracks[].setups[].codec_string'    # av
 It goes into `new MediaSource().addSourceBuffer('video/mp4; codecs="avc1.640015,mp4a.40.2"')`.
 
 To download a file or keep it, use one without fragments: it is what you get if you don't ask.
+
+## Serve a video on demand with HLS
+
+```console
+$ rmedia hls talk.mp4 stream --segment-duration 1
+index.m3u8  HLS on demand, 2 segments in media.mp4
+stream/media.mp4  MP4, fragmented  0:02.002  13.3 kB  53 kb/s
+  0  video  H.264  160x90, 29.97 fps    0:02.002
+  1  audio  AAC    48000 Hz, 1 channel  0:02.000  eng
+copies talk.mp4
+```
+
+Point the player at `stream/index.m3u8`. Serve both files from the same directory with HTTP byte ranges
+enabled. The playlist tells the player which part of `media.mp4` to fetch. Use `application/vnd.apple.mpegurl`
+for the playlist and `video/mp4` for a movie with video.
+
+The directory has to be new. Add `--plan` to see the result before creating it. The command prepares both
+files in a private temporary directory and moves the finished package into place in one operation.
+Choose a parent directory you control on a filesystem that supports renaming without replacement.
+You can pipe the source in with `-`. If that input is damaged, the command refuses to publish it.
+
+```sh
+rmedia hls talk.mp4 excerpt --from 0.7 --to 1.7 --track 0 --plan
+rmedia hls talk.mkv sound --audio
+rmedia hls voices.mkv comments --track 0 --track 2
+```
+
+By default a segment starts at the next usable video keyframe after six seconds. Use
+`--segment-duration 0` to try every keyframe. With audio alone, the boundaries follow audio packets
+and zero asks for a second at a time. A cut can start early, as for `remux` with fragments.
+Choose a single primary video and soundtrack, or either alone. With several soundtracks, repeat `--track`
+to keep the video and the audio you want. A player such as GStreamer can reject two soundtracks in
+a single HLS media playlist as ambiguous. The player has to support the original codecs. MP4, Matroska and WebM
+inputs have the same track restrictions as a copy to fragmented MP4. This makes one on-demand playlist
+without alternate bitrates or a guarantee that every segment decodes independently.
 
 ## Read from a pipe, or write into one
 
@@ -865,6 +900,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.mkv -map 0:v -map 0:a -c copy -movflags +faststart talk.mp4` | `rmedia remux talk.mkv talk.mp4` |
 | `ffmpeg -i talk.mp4 -map 0 -c copy -movflags +frag_keyframe+empty_moov+default_base_moof live.mp4` | `rmedia remux talk.mp4 live.mp4 --fragments 0` |
 | `ffmpeg -i talk.mkv -map 0:v -map 0:a -c copy -f mp4 -movflags +frag_keyframe+empty_moov - \| …` | `rmedia remux talk.mkv - --as mp4 \| …` |
+| `ffmpeg -i talk.mp4 -map 0 -c copy -f hls -hls_playlist_type vod -hls_segment_type fmp4 -hls_flags single_file -hls_time 1 stream/index.m3u8` | `rmedia hls talk.mp4 stream --segment-duration 1` |
 | `ffmpeg -i talk.mp4 -vn -c copy talk.m4a` | `rmedia extract talk.mp4 talk.m4a --audio` |
 | `ffmpeg -i talk.mp4 -map 0:1 -c copy new.mp4` | `rmedia extract talk.mp4 new.mp4 --track 1` |
 | `ffmpeg -i talk.mp4 -map 0:v:0 -map 0:a -c:v libsvtav1 -c:a copy av1.mp4` | `rmedia convert talk.mp4 av1.mp4 --video av1 --audio copy` |

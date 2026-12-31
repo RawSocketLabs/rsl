@@ -161,6 +161,16 @@ impl Place {
         })
     }
 
+    /// Opens a source for a command that needs tracks.
+    pub(crate) fn open_tracks(&self, folder: Option<&Path>) -> Result<Source, Box<dyn Error>> {
+        let source = self.open(folder)?;
+        if source.images().is_empty() {
+            Ok(source)
+        } else {
+            Err("the source is an image: rmedia thumbnail makes PNG and JPEG files of it".into())
+        }
+    }
+
     /// Whether standard output is the source, as after `>>`, so that even a text report would damage it. What can't be
     /// found out is no reason to refuse, and only Unix can tell.
     fn is_into_source(&self) -> bool {
@@ -188,7 +198,7 @@ impl Place {
     }
 
     /// The folder that it is in.
-    fn folder(&self) -> Option<&Path> {
+    pub(crate) fn folder(&self) -> Option<&Path> {
         let Self::Path(path) = self else {
             return None;
         };
@@ -270,12 +280,7 @@ impl Files {
 
     /// The same for a command that needs tracks.
     pub(crate) fn open_tracks(&self) -> Result<Source, Box<dyn Error>> {
-        let source = self.open()?;
-        if source.images().is_empty() {
-            Ok(source)
-        } else {
-            Err("the source is an image: rmedia thumbnail makes PNG and JPEG files of it".into())
-        }
+        self.file.open_tracks(self.new.folder())
     }
 
     /// Whether the source comes through a pipe.

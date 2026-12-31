@@ -1,7 +1,7 @@
 [package]
 name = "media-cli"
 version = "0.1.0"
-description = "The rmedia program: says what is in media files, cuts, splits, remuxes and converts them, and makes thumbnails of video and images"
+description = "The rmedia program: says what is in media files, cuts, splits, remuxes and converts them, packages HLS and makes thumbnails"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

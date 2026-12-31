@@ -86,7 +86,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 38);
+    assert_eq!(count, 39);
 }
 
 #[test]
@@ -1939,4 +1939,115 @@ fn errors_that_can_not_be_printed_are_no_crash() {
     let mut command = rmedia(&["inspect", "absent.mp4"]);
     let output = command.stderr(full).output().expect("it runs");
     assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn hls_plans_and_writes_one_playlist_and_its_mp4() {
+    let folder = folder(&["talk.mp4"]);
+    let mut args = vec![
+        "hls",
+        "talk.mp4",
+        "stream",
+        "--segment-duration",
+        "1",
+        "--plan",
+    ];
+    let plan = run_in(&folder, &args);
+    let dir = folder.path().join("stream");
+    assert!(!dir.exists());
+    assert_eq!((&plan.1[..], plan.2), ("", Some(0)));
+    assert!(plan.0.contains("2 segments in media.mp4"));
+    args.pop();
+    assert_eq!(run_in(&folder, &args), plan);
+
+    let playlist = fs::read_to_string(dir.join("index.m3u8")).unwrap();
+    assert!(playlist.starts_with("#EXTM3U\n#EXT-X-VERSION:6\n"));
+    assert_eq!(playlist.matches("#EXT-X-BYTERANGE:").count(), 2);
+    assert!(playlist.ends_with("#EXT-X-ENDLIST\n"));
+    assert_eq!(run_in(&folder, &["inspect", "stream/media.mp4"]).2, Some(0));
+    let error = run_in(&folder, &args);
+    assert_eq!(
+        (&error.1[..], error.2),
+        ("rmedia: can't write stream: it exists already\n", Some(1))
+    );
+}
+
+#[test]
+fn hls_accepts_pipes_cuts_and_selected_tracks() {
+    let folder = folder(&["talk.mp4", "talk.mkv"]);
+    let input = fs::read(folder.path().join("talk.mp4")).unwrap();
+    let args = [
+        "hls", "-", "excerpt", "--track", "0", "--from", "0.7", "--to", "1.7",
+    ];
+    let (report, err, code) = pipe(&folder, &args, &input);
+    assert_eq!((&err[..], code), ("", Some(0)));
+    let report = String::from_utf8(report).unwrap();
+    assert!(report.contains("wider: starts"), "{report}");
+    let output = media::open(folder.path().join("excerpt/media.mp4")).unwrap();
+    assert_eq!(output.tracks().len(), 1);
+    assert_eq!(output.tracks()[0].kind, media::Kind::Video);
+
+    let (_, err, code) = run_in(&folder, &["hls", "talk.mkv", "sound", "--audio"]);
+    assert_eq!((&err[..], code), ("", Some(0)));
+    let audio = media::open(folder.path().join("sound/media.mp4")).unwrap();
+    assert_eq!(audio.tracks().len(), 1);
+    assert_eq!(audio.tracks()[0].kind, media::Kind::Audio);
+
+    let input = fs::read(folder.path().join("talk.mkv")).unwrap();
+    let (_, err, code) = pipe(&folder, &["hls", "-", "broken"], &input[..9000]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("damaged or ended too early"), "{err}");
+    assert!(!folder.path().join("broken").exists());
+}
+
+#[test]
+fn hls_checks_options_and_the_directory_before_reading() {
+    let folder = folder(&["talk.mp4"]);
+    for (args, error, code) in [
+        (
+            vec!["hls", "-", "-"],
+            "error: HLS needs a new directory for index.m3u8 and media.mp4\n",
+            2,
+        ),
+        (
+            vec!["hls", "-", "talk.mp4"],
+            "rmedia: can't write talk.mp4: it exists already\n",
+            1,
+        ),
+        (
+            vec!["hls", "-", "stream", "--from", "2", "--to", "1"],
+            "error: --to has to be later than --from\n",
+            2,
+        ),
+    ] {
+        rejected_before_reading(&folder, &args, error, code);
+    }
+    let args = ["hls", "talk.mp4", "stream", "--video", "--track", "1"];
+    assert_eq!(run_in(&folder, &args).2, Some(2));
+    assert!(!folder.path().join("stream").exists());
+}
+
+#[test]
+fn hls_names_the_available_soundtracks_without_selecting_one_silently() {
+    let folder = folder(&["voices.mkv"]);
+    let (out, error, code) = run_in(&folder, &["hls", "voices.mkv", "comments"]);
+    assert_eq!(out, "");
+    assert_eq!(code, Some(1));
+    assert!(error.contains("1, 2. Use --track"), "{error}");
+    assert!(!folder.path().join("comments").exists());
+    let args = [
+        "hls",
+        "voices.mkv",
+        "comments",
+        "--track",
+        "0",
+        "--track",
+        "2",
+    ];
+    let (text, error, code) = run_in(&folder, &args);
+    assert_eq!((&error[..], code), ("", Some(0)));
+    assert!(
+        text.contains("copies tracks 0 and 2 of voices.mkv"),
+        "{text}"
+    );
 }
