@@ -15,6 +15,8 @@ and makes thumbnails of video and images.
 - `containers/mpegts/` (`media-mpegts`) — reads transport packets (H.222.0). `Packet` borrows exactly 188
   bytes. Its adaptation field keeps the clock references, splice information and private data. `Continuity`
   checks packet counters per PID and separates retransmissions from gaps. Neither one infers frame boundaries.
+  `Sections` reassembles PAT and PMT sections for one PID. `Section::read` checks the CRC and preserves the
+  original bytes of each section, including unrecognized descriptors.
 - `containers/matroska/` (`media-matroska`) — reads Matroska and WebM, and copies blocks into new
   files. `Reader` takes bytes at known offsets and gives `Event`s; it asks for headers and never for
   frames. `Index` takes the blocks of a new file, all before the first byte of it, and gives a `Plan`: which

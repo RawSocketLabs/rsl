@@ -1,5 +1,7 @@
 //! Transport packets assembled independently of the reader.
 
+mod sections;
+
 use media_mpegts::{ClockReference, Continuity, Error, Packet, Sequence};
 use proptest::prelude::*;
 

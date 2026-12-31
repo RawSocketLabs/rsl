@@ -21,6 +21,29 @@
 //!
 //! A payload unit can span many transport packets and may hold several
 //! coded frames. Its start flag alone cannot locate every frame.
+//!
+//! To find the PID of a program map, follow [`Sections`] on PID zero.
+//! Section bytes include the checksum and exclude the pointer and stuffing.
+//!
+//! ```
+//! use media_mpegts::{Continuity, Packet, Section, Sections};
+//!
+//! let mut bytes = [0xff; Packet::SIZE];
+//! bytes[..5].copy_from_slice(&[0x47, 0x40, 0, 0x10, 0]);
+//! bytes[5..21].copy_from_slice(&[
+//!     0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0, 0x2a, 0xb1, 4, 0xb2,
+//! ]);
+//! let mut history = Continuity::default();
+//! let mut sections = Sections::new(Packet::PAT)?;
+//! let packet = Packet::read(&bytes)?;
+//! let events = sections.push(&packet, history.check(&packet));
+//! let [Ok(Section::Association(pat))] = events.as_slice() else { panic!() };
+//! assert!(pat.current());
+//! let entry = pat.entries().find(|entry| entry.number == 1).unwrap();
+//! assert_eq!(entry.pid, 0x1000);
+//! sections.finish()?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -30,12 +53,18 @@ extern crate alloc;
 
 mod adaptation;
 mod continuity;
+mod section;
+mod sections;
 
 use core::fmt;
 
 pub use adaptation::{Adaptation, ClockReference};
 use bnb::{bitfield, u2, u4, u13};
 pub use continuity::{Continuity, Sequence};
+pub use section::{
+    Association, Descriptor, Descriptors, Program, ProgramMap, Section, SectionError, Stream,
+};
+pub use sections::Sections;
 
 /// The four bytes before the optional adaptation field.
 //~ models itu-t-h222-0#2.4.3.2

@@ -32,9 +32,32 @@ wrong frame count. The reader exposes the original bytes even for damaged and
 scrambled packets. It neither decrypts them nor searches for sync in an
 unaligned input. Remove external prefixes and parity before calling it.
 
+## Find a program's streams
+
+Use `Sections::new(Packet::PAT)` to follow the program association table.
+Give `push` the packet and its result from `Continuity::check`. A single
+packet can yield more than one result. At the end call `finish` to detect
+an incomplete section.
+
+1. Collect all current sections of the same transport ID and version, from
+   zero through `last()`. Keep the previous table until the set is complete.
+2. Look up a program number in `entries()`. Number zero is network
+   information. For each map PID of interest, create another `Sections`.
+3. Match the current map by program number as well as PID. Read the clock
+   PID with `pcr_pid()`, and each element's PID, stream type and descriptors
+   with `streams()`. Private stream types can need a descriptor to identify
+   their codec.
+
+`Section::read` accepts a complete PAT or PMT section of up to 1,024 bytes.
+It checks the CRC and the lengths of unknown descriptors, preserving all
+bytes. Each `Sections` holds at most one unfinished section. It skips
+duplicates, discards partial data on loss and resumes at a known pointer.
+The [crate examples](src/lib.rs) show the packet and section calls.
+
 ## Specification
 
 The workspace pins the open August 2023 edition of ITU-T H.222.0. To read the
 packet and adaptation field definitions locally, use `stds show itu-t-h222-0
-2.4.3.2` through `2.4.3.5`. See the [standards catalog](../../../standards.toml)
+2.4.3.2` through `2.4.3.5`. Program tables are in 2.4.4 and the CRC in
+Annex A. See the [standards catalog](../../../standards.toml)
 for the source and digest.
