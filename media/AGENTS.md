@@ -88,6 +88,8 @@ and images.
   FFmpeg differs from the standard in some places, which `h264pictures.py` names and steers clear of.
 - `codecs/av1/` (`media-av1`) — takes AV1 apart into units (`unit.rs`), and reads the headers of sequences (`sequence.rs`)
   and frames (`frame/`). `Units::new` reads low-overhead streams and `Units::annex_b` reads length-delimited ones.
+  `Setup` reads the AV1 configuration in MP4 or Matroska. `Units::colors` reads through the first header's
+  color range for the codec string. A copy checks the framing of all units, and decoding checks the complete header.
   `Decoder` (`decoder.rs`) makes pictures in display order, by default the best spatial layer at each moment.
   `Decoder::all_layers` gives every shown picture in the first operating point. `tile/grain.rs` adds film grain
   to a separate display picture, leaving the samples used for prediction unchanged. Missing areas stay gray.

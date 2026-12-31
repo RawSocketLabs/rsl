@@ -11,7 +11,6 @@ use media_isobmff::{Code, Entry};
 use media_matroska::{Color, ColorRange, Track as MatroskaTrack};
 
 use crate::Codec;
-use crate::av1::Unit;
 use crate::coding::{Bits, Coding, MpegAudio};
 use crate::look::Look;
 
@@ -174,23 +173,22 @@ impl CodecString<'_> {
     /// what the container leaves open.
     fn av1(&self) -> Option<String> {
         const USUAL: &str = ".0.110.01.01.01.0";
-        // The first byte has a bit that is always set, and the version, which is 1.
-        let (&[0x81, start @ .., _], units) = self.setup.split_first_chunk::<4>()? else {
-            return None;
+        let setup = media_av1::Setup::new(self.setup).ok()?;
+        let (profile, level, depth) = (setup.profile, setup.level, setup.bits);
+        let tier = if setup.is_high_tier { 'H' } else { 'M' };
+        let is_gray = u8::from(setup.is_gray);
+        let (x, y) = setup.subsampling;
+        let (across, down) = (u8::from(x), u8::from(y));
+        let place = if x && y {
+            setup.chroma_sample_position
+        } else {
+            0
         };
-        let mut bits = Bits::new(&start);
-        let (profile, level) = (bits.take(3)?, bits.take(5)?);
-        let tier = if bits.take(1)? == 0 { 'M' } else { 'H' };
-        let (is_deep, is_deepest) = (bits.take(1)? == 1, bits.take(1)? == 1);
-        let depth = match (is_deep, is_deepest) {
-            (false, _) => 8,
-            (true, true) if profile == 2 => 12,
-            (true, _) => 10,
+        let header = match setup.units.colors().ok()? {
+            Some(info) => Colors::new(info.numbers.map(|n| n.map(u32::from)), Some(info.is_full)),
+            None => Colors::default(),
         };
-        let is_gray = bits.take(1)?;
-        let (across, down, place) = (bits.take(1)?, bits.take(1)?, bits.take(2)?);
-        let place = if (across, down) == (1, 1) { place } else { 0 };
-        let colors = self.colors.or(Unit::colors(units)?);
+        let colors = self.colors.or(header);
         let is_full = u8::from(colors.is_full());
         let name = self.name;
         let string = format!(

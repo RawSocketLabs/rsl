@@ -1267,6 +1267,13 @@ fn files_that_can_not_be_converted() {
     let long = [AV1, &[0x0E, 0, 0x82, 0, 1, 2, 0x08, 1]].concat();
     assert!(pictures("V_AV1", &long).is_ok());
     assert!(pictures("V_AV1", &long[..9]).is_err());
+
+    // A copy has to preserve every unit, including those after the first sequence header.
+    for tail in [&[0x0C][..], &[0xAA, 0], &[0x2A, 1]] {
+        let malformed = [&av1[..], tail].concat();
+        let problem = pictures("V_AV1", &malformed).expect_err("broken unit");
+        assert!(is_setup::<()>(&Err(problem)));
+    }
     for (name, setup) in [
         ("V_MPEG4/ISO/AVC", &avc[..]),
         ("V_MPEGH/ISO/HEVC", &hevc),

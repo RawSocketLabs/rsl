@@ -197,6 +197,22 @@ fn av1_with_a_damaged_header_has_none() {
     assert_eq!(of(&av1("000 1 1 00100 0011")), None);
 }
 
+#[test]
+fn av1_needs_only_the_first_sequence_for_its_colors() {
+    let of = |setup: &[u8]| picture(*b"av01", *b"av1C", setup);
+    let mut setup =
+        av1("000 1 1 00100 0011 0001 1111 11 000 000 1 0 1 00000010 00000010 00000010 1");
+    let expected = "av01.0.04M.10.0.112.02.02.02.1";
+    assert_eq!(of(&setup).as_deref(), Some(expected));
+    setup.push(0x0C); // Another unit, missing its extension.
+    assert_eq!(of(&setup).as_deref(), Some(expected));
+
+    // Before the sequence, a missing extension or a forbidden bit makes the record unreadable.
+    assert_eq!(of(&[0x81, 4, 0x4E, 0, 0x0C]), None);
+    setup[4] |= 0x80;
+    assert_eq!(of(&setup), None);
+}
+
 /// Every part of the header that is only sometimes there, by the tables of section 5.5 of the AV1 bitstream
 /// specification.
 #[test]

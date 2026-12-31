@@ -9,7 +9,6 @@ use media_matroska::{Addition, Color, ColorRange, Id, Siting, Track as MatroskaT
 use media_opus::Packet as OpusPacket;
 
 use super::sets::{Avc, Hevc};
-use crate::av1::Unit;
 use crate::coding::{Aac, Bits, Coding, MpegAudio};
 use crate::{Codec, Refusal, Sound};
 
@@ -296,17 +295,7 @@ impl Coded {
 
     /// Whether this is what `av1C` has, up to the end of the last unit in it.
     fn is_av1(setup: &[u8]) -> bool {
-        // The first byte has a bit that is always set, and the version, which is 1.
-        let Some((&[0x81, _, _, _], mut units)) = setup.split_first_chunk() else {
-            return false;
-        };
-        while !units.is_empty() {
-            let Some(unit) = Unit::first(units) else {
-                return false;
-            };
-            units = unit.rest;
-        }
-        true
+        media_av1::Setup::new(setup).is_ok_and(|mut setup| setup.units.all(|unit| unit.is_ok()))
     }
 
     /// An atom that Matroska has the contents of: the setup of Dolby Vision, and that of the layer that improves
