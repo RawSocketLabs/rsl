@@ -130,25 +130,36 @@ fn tiles(stream: &[u8], most: u64, file: &mut dyn Write) -> Result<usize, Box<dy
     let mut decoder = Decoder::new(most / 2).all_layers();
     let mut left = most - most / 2;
     let mut units = Units::annex_b(stream);
-    let mut anchors = Vec::new();
-    let mut counts = None;
-    let (header, expected) = loop {
-        let unit = units.next().ok_or("missing camera header")??;
-        if let Some((30, body)) = unit.metadata()?
-            && counts.replace(tile_counts(body)?).is_some()
-        {
-            return Err("duplicate tile metadata".into());
+    for kind in [Kind::Delimiter, Kind::Sequence] {
+        let unit = units.next().ok_or("missing sequence header")??;
+        if unit.kind != kind {
+            return Err("expected a delimiter and sequence header".into());
         }
-        if unit.kind == Kind::FrameHeader
-            && let Some((count, lists)) = counts
-            && anchors.len() == count
-        {
-            break (unit, lists);
+        decoder.push(&unit, None)?;
+    }
+
+    // Section 9.3.2 puts the only count record immediately after the initial sequence header.
+    let metadata = units.next().ok_or("missing tile metadata")??;
+    let Some((30, body)) = metadata.metadata()? else {
+        return Err("missing tile metadata".into());
+    };
+    let (required, expected) = tile_counts(body)?;
+    let mut units = units.map(|unit| {
+        let unit = unit?;
+        if let Some((30, _)) = unit.metadata()? {
+            return Err(media_av1::Error::Value("duplicate tile metadata"));
+        }
+        Ok(unit)
+    });
+    let mut anchors = Vec::with_capacity(required);
+    let header = loop {
+        let unit = units.next().ok_or("missing camera header")??;
+        if unit.kind == Kind::FrameHeader && anchors.len() == required {
+            break unit;
         }
         decoder.push(&unit, None)?;
         while let Some(shown) = decoder.next_picture() {
-            let (count, _) = counts.ok_or("missing tile metadata")?;
-            if shown.is_damaged || anchors.len() == count {
+            if shown.is_damaged || anchors.len() == required {
                 return Err("invalid anchor picture".into());
             }
             left = left
