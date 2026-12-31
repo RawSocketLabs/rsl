@@ -23,6 +23,13 @@ pub(crate) struct Part {
     /// Whether one has.
     is_settled: bool,
 
+    /// Latest presentation end except for the last sample, whose
+    /// duration can still change. Keep room for a signed correction.
+    settled_end: i128,
+
+    /// Presentation end of the last sample in decode order.
+    last_end: i128,
+
     /// Groups that all its samples are in.
     groups: Vec<Group>,
 
@@ -135,6 +142,8 @@ impl Part {
             place: edited.clone(),
             edited,
             is_settled: false,
+            settled_end: i128::from(i64::MIN),
+            last_end: i128::from(i64::MIN),
             groups,
             left_out,
             open: Open::default(),
@@ -151,6 +160,18 @@ impl Part {
             }
             Some(_) => Some(self.place.clone()),
         }
+    }
+
+    /// The preceding sample now has its final duration. Reordered
+    /// pictures can make it outlast the sample we are adding.
+    pub(crate) fn record(&mut self, end: i128, change: i64) {
+        self.settled_end = self.settled_end.max(self.last_end + i128::from(change));
+        self.last_end = end;
+    }
+
+    /// Latest presentation end of the samples as written in `trun`.
+    pub(crate) fn end(&self) -> Result<i64, WriteError> {
+        i64::try_from(self.settled_end.max(self.last_end)).map_err(|_| WriteError::TimeRange)
     }
 
     /// Ends its part of a fragment.

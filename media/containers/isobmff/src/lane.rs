@@ -260,6 +260,8 @@ impl Lane {
             let place = part.placed(begun, fit.dts, fit.pts);
             let place = place.ok_or(WriteError::TimeRange)?;
             place.check(fit.pts, fit.end, fit.next)?;
+            let change = if fit.stretched.is_some() { fit.gap } else { 0 };
+            part.record(i128::from(fit.next) + i128::from(fit.shift), change);
             part.place = place;
             part.open.setup = packet.setup;
             part.open.stored += packet.payload.stored_len();
@@ -498,11 +500,20 @@ impl Lane {
     }
 
     /// How long it is as presented, in ticks of `clock`.
-    pub(crate) fn duration(&self, timeline: &Timeline, clock: Clock) -> Result<u64, WriteError> {
+    pub(crate) fn duration(
+        &self,
+        timeline: &Timeline,
+        clock: Clock,
+        streaming: bool,
+    ) -> Result<u64, WriteError> {
         if let Some(part) = &self.part {
-            let end = self.is_begun.then_some(self.end);
-            let duration = end.map_or(Some(0), |end| part.place.duration(end, clock));
-            return duration.ok_or(WriteError::TimeRange);
+            if !self.is_begun {
+                // The track still writes its edit list.
+                timeline.duration(clock)?;
+                return Ok(0);
+            }
+            let end = if streaming { part.end()? } else { self.end };
+            return part.place.duration(end, clock).ok_or(WriteError::TimeRange);
         }
         let samples = Length::new(self.ticks(), self.preface.clock);
         let samples = || samples.ticks_of(clock).ok_or(WriteError::TimeRange);
@@ -596,12 +607,12 @@ impl Lane {
     }
 
     /// A fragment boundary in the exact movie clock.
-    pub(crate) fn boundary(&self, at: i64, clock: Clock) -> Option<u64> {
+    pub(crate) fn boundary(&self, at: u64, clock: Clock) -> Option<u64> {
         self.part.as_ref()?.place.boundary(at, clock)
     }
 
     /// When the last thing that is shown ends, in the file's time.
-    pub(crate) fn shown_until(&self) -> i64 {
+    pub(crate) fn shown_until(&self) -> u64 {
         let part = self.part.as_ref();
         part.map_or(0, |part| part.place.shown(self.end))
     }

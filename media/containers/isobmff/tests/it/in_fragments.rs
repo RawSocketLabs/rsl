@@ -1009,3 +1009,58 @@ fn streaming_requires_a_first_sync_sample_and_a_shared_clock() {
     movie.add(1, &packet(1, [0, 0, 1], 1, 1)).unwrap();
     assert_eq!(movie.finish_streaming(), Err(WriteError::Clock));
 }
+
+#[test]
+fn streaming_checks_the_edits_even_of_an_empty_track() {
+    let mut audio = sound(2);
+    audio.edits = vec![play(0, Some(milliseconds(1 << 59)))];
+    let mut movie = index(&[picture(1, 1000), audio]).unwrap();
+    movie.add(0, &packet(0, [0, 0, 10], 0, 1)).unwrap();
+    assert_eq!(movie.finish_streaming(), Err(WriteError::TimeRange));
+}
+
+#[test]
+fn streaming_uses_the_sample_durations_written_in_trun() {
+    for (first, second, split, expected) in [
+        ([0, 0, 100], [50, 50, 10], false, 60),
+        ([50, 0, 10], [20, 20, 10], false, 70),
+        ([0, 0, 100], [120, 50, 60], true, 130),
+    ] {
+        let mut movie = index(&[picture(1, 1000)]).unwrap();
+        movie.add(0, &packet(0, first, 0, 1)).unwrap();
+        if split {
+            movie.start_fragment();
+        }
+        movie.add(0, &packet(0, second, 1, 1)).unwrap();
+        let (_, layout) = movie.finish_streaming().unwrap();
+        assert_eq!(layout.media.last().unwrap().end, milliseconds(expected));
+    }
+}
+
+#[test]
+fn streaming_counts_a_long_empty_edit_without_losing_ticks() {
+    let delay = i64::MAX.unsigned_abs() - 1;
+    let mut video = picture(1, 1000);
+    video.edits = vec![Edit::Empty(milliseconds(delay)), play(1, None)];
+    let mut movie = index(&[video]).unwrap();
+    movie.add(0, &packet(0, [0, 0, 3], 0, 1)).unwrap();
+    movie.start_fragment();
+    movie.add(0, &packet(0, [3, 3, 1], 1, 1)).unwrap();
+    let (_, layout) = movie.finish_streaming().unwrap();
+    assert_eq!(layout.media[0].end, milliseconds(delay + 2));
+    assert_eq!(layout.media[1].end, milliseconds(delay + 3));
+}
+
+#[test]
+fn streaming_keeps_sync_boundaries_beyond_the_sidx_limit() {
+    let mut movie = index(&[picture(1, 1000)]).unwrap();
+    for n in 0..=u32::from(u16::MAX) {
+        let mut sample = packet(0, [n, n, 1], u64::from(n), 1);
+        sample.key = n == 0 || n % 2 == 1;
+        movie.start_fragment();
+        movie.add(0, &sample).unwrap();
+    }
+    let (_, layout) = movie.finish_streaming().unwrap();
+    assert_eq!(layout.media.len(), 32769);
+    assert_eq!(layout.media.last().unwrap().end, milliseconds(65536));
+}

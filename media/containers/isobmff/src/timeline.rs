@@ -192,15 +192,15 @@ impl Place {
     }
 
     /// When a packet time is shown, in whole ticks. It is 0 for what comes before all that is.
-    pub(crate) fn shown(&self, time: i64) -> i64 {
+    pub(crate) fn shown(&self, time: i64) -> u64 {
         let shown = self.of(time) - self.hidden;
-        shown.max(0).saturating_add(self.delay)
+        shown.max(0).unsigned_abs() + self.delay.unsigned_abs()
     }
 
     /// Undo the rounding of the leading empty edit in [`Self::shown`].
     /// A streaming movie clock can count both that edit and every track tick.
-    pub(crate) fn boundary(&self, shown: i64, clock: Clock) -> Option<u64> {
-        let ticks = u64::try_from(shown.checked_sub(self.delay)?).ok()?;
+    pub(crate) fn boundary(&self, shown: u64, clock: Clock) -> Option<u64> {
+        let ticks = shown.checked_sub(self.delay.unsigned_abs())?;
         let from_start = Length::new(ticks, self.clock).ticks_of(clock)?;
         self.empty.ticks_of(clock)?.checked_add(from_start)
     }
@@ -234,7 +234,11 @@ impl Place {
 
     /// How long the track is as presented, in ticks of `clock`, if its last packet is shown until `end`.
     pub(crate) fn duration(&self, end: i64, clock: Clock) -> Option<u64> {
-        let all = (self.of(end) - self.hidden).max(0).unsigned_abs();
+        let all = end
+            .checked_add(self.moved)?
+            .checked_sub(self.hidden)?
+            .max(0)
+            .unsigned_abs();
         let all = Length::new(all, self.clock);
         let shown = self.shown_for().unwrap_or(all).ticks_of(clock)?;
         self.empty.ticks_of(clock)?.checked_add(shown)

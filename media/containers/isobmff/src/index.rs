@@ -347,7 +347,7 @@ impl Index {
         let clock = Timeline::clock(self.preface.clock, &timelines, clocks)?;
         let tracks = self.lanes.iter().zip(&timelines);
         let durations = tracks.clone();
-        let durations = durations.map(|(lane, timeline)| lane.duration(timeline, clock));
+        let durations = durations.map(|(lane, timeline)| lane.duration(timeline, clock, streaming));
         let durations: Vec<_> = durations.collect::<Result<_, _>>()?;
 
         let kept: usize = self.preface.kept.iter().map(Kept::len).sum();

@@ -56,7 +56,7 @@ struct Closed {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Start {
     /// The earliest that anything of it is shown, from 0 on.
-    pub(crate) at: i64,
+    pub(crate) at: u64,
 
     /// Whether decoding can start with the first sample.
     pub(crate) key: bool,
@@ -229,7 +229,7 @@ impl Fragments {
         out.raw(&[1, 0, 0, 0]);
         out.word(main.id());
         out.word(main.clock().ticks_per_second());
-        out.time(first.start.at.unsigned_abs(), true);
+        out.time(first.start.at, true);
         // The first one starts right after this atom.
         out.time(0, true);
         out.count(rows.len());
@@ -239,9 +239,9 @@ impl Fragments {
         out.close(sidx);
     }
 
-    /// Puts fragments together as far as it takes to have a place in `sidx` for all. Each segment but the first starts
-    /// with one that has something of the main track, and none shows anything of it that is due before.
-    fn segments(&self) -> Vec<Segment> {
+    /// Each group after the first starts with a fragment of the main
+    /// track. None shows anything due before the preceding group.
+    fn groups(&self) -> Vec<Segment> {
         let mut segments: Vec<Segment> = Vec::new();
         let mut before = 0;
         for closed in &self.closed {
@@ -262,6 +262,12 @@ impl Fragments {
             }
             segments.push(Segment { size, start });
         }
+        segments
+    }
+
+    /// Only the `sidx` box limits the number of entries to 16 bits.
+    fn segments(&self) -> Vec<Segment> {
+        let segments = self.groups();
         let step = segments.len().div_ceil(Self::MOST_SEGMENTS).max(1);
         let joined = segments.chunks(step).map(|some| Segment {
             size: some.iter().map(|segment| segment.size).sum(),
@@ -281,7 +287,7 @@ impl Fragments {
         end: Span,
     ) -> Result<Vec<crate::Segment>, WriteError> {
         let main = &lanes[self.main];
-        let groups = self.segments();
+        let groups = self.groups();
         let initial = groups.first().ok_or(WriteError::Missing(Code::TRUN))?;
         if main.is_video() && !initial.start.key {
             return Err(WriteError::NonSync);
@@ -290,7 +296,7 @@ impl Fragments {
             return Err(WriteError::TimeRange);
         }
 
-        let mut media = Vec::with_capacity(groups.len());
+        let mut media = Vec::new();
         let mut at = first;
         let mut start = first;
         for group in groups {

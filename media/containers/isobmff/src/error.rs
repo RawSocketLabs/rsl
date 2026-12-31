@@ -130,7 +130,7 @@ pub enum WriteError {
     /// The track has no entry with this index.
     UnknownSetup(u32),
 
-    /// The packet is in another file than its track.
+    /// The sample description refers to another file.
     External,
 
     /// The track is encrypted. What decrypts it is not copied yet.
@@ -198,7 +198,7 @@ impl fmt::Display for WriteError {
             Self::DuplicateTrack(id) => write!(f, "two tracks have ID {id}"),
             Self::UnknownTrack(index) => write!(f, "there is no track {index}"),
             Self::UnknownSetup(index) => write!(f, "the track has no entry {index}"),
-            Self::External => f.write_str("the packet is in another file"),
+            Self::External => f.write_str("the sample description refers to another file"),
             Self::Packed => f.write_str("encrypted tracks can't be copied"),
             Self::Grouped => f.write_str("sound in groups of samples can't be copied"),
             Self::Untimed => f.write_str("the packet lacks a time or its duration"),
