@@ -6,7 +6,7 @@ use media_picture::{Color, Format, Layout, Range, Siting};
 
 use super::EncodeError;
 use super::output::Output;
-use crate::SequenceSet;
+use crate::{SequenceSet, Timing};
 
 /// The track configuration and the limits for each picture.
 pub(super) struct Headers {
@@ -48,8 +48,32 @@ const LEVELS: &[(u8, u32, u32, u32, u32)] = &[
     (62, 16_711_680, 139_264, 800_000, 2),
 ];
 
+impl Timing {
+    /// Two clock ticks per progressive picture (E.2.1).
+    fn fixed((n, d): (u32, u32)) -> Result<Self, EncodeError> {
+        let (mut a, mut b) = (n, d);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let (n, d) = (n / a, d / a);
+
+        // Reduce the ratio of clock ticks to frames as well. Only an
+        // even denominator can cancel the two ticks per frame.
+        let (scale, units) = if d.is_multiple_of(2) {
+            (n, d / 2)
+        } else {
+            (n.checked_mul(2).ok_or(EncodeError::Rate)?, d)
+        };
+        Ok(Self {
+            scale,
+            units,
+            is_fixed: true,
+        })
+    }
+}
+
 impl Headers {
-    pub(super) fn new(format: Format, rate: (u32, u32)) -> Result<Self, EncodeError> {
+    pub(super) fn new(format: Format, rate: (u32, u32), fixed: bool) -> Result<Self, EncodeError> {
         if format.layout != Layout::Yuv420
             || format.luma_bits != 8
             || format.chroma_bits != 8
@@ -69,18 +93,7 @@ impl Headers {
         if n == 0 || d == 0 {
             return Err(EncodeError::Rate);
         }
-        let (mut a, mut b) = (n, d);
-        while b != 0 {
-            (a, b) = (b, a % b);
-        }
-        let (n, d) = (n / a, d / a);
-        // Reduce the ratio of clock ticks to frames as well. Only an
-        // even denominator can cancel the two ticks per frame.
-        let (scale, units) = if d.is_multiple_of(2) {
-            (n, d / 2)
-        } else {
-            (n.checked_mul(2).ok_or(EncodeError::Rate)?, d)
-        };
+        let timing = fixed.then(|| Timing::fixed(rate)).transpose()?;
         let (level, bytes) = Self::level(across, down, n, d)?;
         let mut headers = Self {
             setup: Vec::new(),
@@ -88,7 +101,7 @@ impl Headers {
             down,
             bytes,
         };
-        headers.write(format, level, scale, units)?;
+        headers.write(format, level, timing)?;
 
         // Allow both parameter sets in band (A.3.1 c, d). The avcC
         // wrapper adds six initial bytes, a PPS count and two u16 sizes.
@@ -145,8 +158,7 @@ impl Headers {
         &mut self,
         format: Format,
         level: u8,
-        scale: u32,
-        units: u32,
+        timing: Option<Timing>,
     ) -> Result<(), EncodeError> {
         let [profile, flags] = PROFILE;
         let mut out = Output::default();
@@ -172,7 +184,7 @@ impl Headers {
             }
         }
         out.flag(true);
-        out.usability(format, scale, units);
+        out.usability(format, timing);
         out.finish();
 
         // Four-byte sizes in samples, one sequence set and one picture set.
@@ -203,7 +215,7 @@ impl Headers {
 
 impl Output {
     /// Video usability information (annex E). No picture reordering or extra buffering.
-    fn usability(&mut self, format: Format, scale: u32, units: u32) {
+    fn usability(&mut self, format: Format, timing: Option<Timing>) {
         self.flag(false); // aspect_ratio_info_present_flag
         self.flag(false); // overscan_info_present_flag
         self.flag(true);
@@ -231,10 +243,12 @@ impl Output {
             self.ue(n);
             self.ue(n);
         }
-        self.flag(true);
-        self.put(units, 32);
-        self.put(scale, 32);
-        self.flag(true); // fixed_frame_rate_flag
+        self.flag(timing.is_some());
+        if let Some(timing) = timing {
+            self.put(timing.units, 32);
+            self.put(timing.scale, 32);
+            self.flag(timing.is_fixed);
+        }
         self.put(0, 3); // neither HRD, no pic_struct
         self.flag(true); // bitstream_restriction_flag
         self.flag(true); // edge extension for fractional motion

@@ -140,10 +140,43 @@ impl Encoder {
     /// If the dimensions are zero or odd, the format or rate cannot be
     /// represented, the quantizer is outside 0..=51, or allocation fails.
     pub fn new(format: Format, rate: (u32, u32), quantizer: u8) -> Result<Self, EncodeError> {
+        Self::start(format, rate, quantizer, true)
+    }
+
+    /// Encode pictures with durations supplied by the container.
+    ///
+    /// `peak_rate` is the reciprocal of the shortest interval between
+    /// pictures, in frames per second as a numerator and denominator.
+    /// For example, if the shortest frame lasts 16 ms, use `(1000, 16)`.
+    /// This sets the level and byte budget. No timing is written in
+    /// the sequence parameter set. The caller must store each timestamp
+    /// and duration and respect the peak rate.
+    ///
+    /// Format, quantizer and key interval work as in [`Self::new`].
+    ///
+    /// # Errors
+    ///
+    /// If the format or peak rate exceeds the supported levels, either
+    /// rate component is zero, the quantizer is outside 0..=51, or
+    /// allocation fails.
+    pub fn variable(
+        format: Format,
+        peak_rate: (u32, u32),
+        quantizer: u8,
+    ) -> Result<Self, EncodeError> {
+        Self::start(format, peak_rate, quantizer, false)
+    }
+
+    fn start(
+        format: Format,
+        rate: (u32, u32),
+        quantizer: u8,
+        fixed: bool,
+    ) -> Result<Self, EncodeError> {
         if quantizer > 51 {
             return Err(EncodeError::Quantizer);
         }
-        let headers = Headers::new(format, rate)?;
+        let headers = Headers::new(format, rate, fixed)?;
         let frame = headers.frame(format)?;
         let mut above = Vec::new();
         above.try_reserve_exact(headers.across as usize)?;

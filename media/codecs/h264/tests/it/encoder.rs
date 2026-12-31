@@ -252,6 +252,52 @@ fn a_checkerboard_after_a_solid_picture_fits_the_level() {
 }
 
 #[test]
+fn variable_times_come_only_from_the_caller_but_constrain_the_level() {
+    let f = format(160, 128);
+    let mut encoder = Encoder::variable(f, (1000, 20), 26)
+        .unwrap()
+        .key_interval(60);
+    let (config, width) = sets(&encoder);
+    let sequence = config.sequences().next().unwrap();
+    let vui = sequence.usability.as_ref().unwrap();
+    assert_eq!(vui.timing, None);
+    assert_eq!(vui.buffering.unwrap().reordered, 0);
+    let fixed = Encoder::new(f, (50, 1), 26).unwrap();
+    let slower = Encoder::variable(f, (15, 1), 26).unwrap();
+    assert_eq!(
+        sequence.level,
+        sets(&fixed).0.sequences().next().unwrap().level
+    );
+    assert!(sequence.level > sets(&slower).0.sequences().next().unwrap().level);
+
+    let mut decoder = Decoder::new(config, 1 << 20);
+    let mut sample = Vec::new();
+    let mut at = 0;
+    for duration in [40, 20, 60, 20] {
+        encoder
+            .encode(&ramp(f, Edges::default()), &mut sample)
+            .unwrap();
+        let unit = Units::sized(&sample, width).next().unwrap().unwrap();
+        decoder.push(&unit, Some(at)).unwrap();
+        let shown = decoder.next_picture().unwrap();
+        assert_eq!(shown.time, Some(at));
+        assert!(!shown.is_damaged);
+        at += duration;
+    }
+    for rate in [(0, 1), (1, 0)] {
+        assert_eq!(
+            Encoder::variable(f, rate, 26).err(),
+            Some(EncodeError::Rate)
+        );
+    }
+    assert_eq!(
+        Encoder::variable(f, (301, 1), 26).err(),
+        Some(EncodeError::Level)
+    );
+    assert!(Encoder::variable(f, (u32::MAX, u32::MAX - 2), 26).is_ok());
+}
+
+#[test]
 fn reducing_the_tick_duration_can_make_a_large_rate_fit() {
     for (n, d) in [(3_000_000_001, 100_000_000), (u32::MAX, u32::MAX - 1)] {
         let encoder = Encoder::new(format(16, 16), (n, d), 26).unwrap();

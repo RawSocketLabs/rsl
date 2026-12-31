@@ -33,6 +33,11 @@ NAL unit. Record a duration of 1,001 ticks at 30,000 ticks per second here.
 Presentation and decode times are the same. The [runnable library example](src/encoder/mod.rs)
 also shows how to read the setup and the sample.
 
+If the durations differ, use `Encoder::variable(format, (1000, 20), 26)?` for a
+shortest frame of 20 milliseconds. The peak rate determines the level and byte
+budget. The encoder omits timing from the sequence parameter set. Keep the
+original timestamps and durations in the container, including the final duration.
+
 A `Kind::IdrSlice` starts an independently decodable group. Mark that sample as a
 keyframe. A `Kind::Slice` is a P picture that can depend on the previous picture.
 Call `encoder.request_keyframe()` before encoding a picture that must start a new
