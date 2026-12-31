@@ -43,8 +43,9 @@ A pipe can retain the overlap between requests and read only the new bytes.
 `Step::Skipped` names a malformed packet. Discard any unfinished data on
 that PID, or on all PIDs when the sync byte was damaged. The next readable
 packet on each affected PID starts a new sequence, even if its discontinuity
-flag is set. A second missing sync byte in a row or a truncated final packet
-stops the reader with the offset of the fault.
+flag is set. Recovery requires a full packet after the bad sync byte. With
+375 bytes left the reader stops at the first bad packet. With 376 it checks
+the next sync byte. Two consecutive sync errors always stop the reader.
 
 The reader requests at most 189 bytes. It uses the extra byte to check the
 next sync position after an error. It never scans inside the payload for

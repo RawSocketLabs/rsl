@@ -62,7 +62,8 @@ impl core::error::Error for ReadError {}
 
 /// A forward-only walk of an aligned 188-byte transport stream.
 /// The caller supplies the bytes and can keep a larger window in memory.
-/// A single bad sync byte is recoverable if the next packet is aligned.
+/// A single bad sync byte is recoverable if the declared length includes
+/// another full packet and its first byte is a sync byte.
 /// The reader never searches payloads for a new packet boundary.
 #[derive(Debug)]
 pub struct Reader {

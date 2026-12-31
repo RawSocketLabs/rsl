@@ -248,3 +248,27 @@ proptest! {
         prop_assert_eq!(&whole,&walk(&bytes,Input::Pipe(ahead)));
     }
 }
+
+#[test]
+fn a_partial_last_packet_cannot_confirm_alignment() {
+    let mut bytes = [data(0, 1), data(0, 2)].concat();
+    bytes[0] = 0;
+    for mode in [Input::Whole, Input::Exact, Input::Pipe(0)] {
+        assert_eq!(
+            walk(&bytes[..375], mode),
+            [Err(ReadError {
+                at: 0,
+                reason: Error::Sync(0)
+            })]
+        );
+        let steps = walk(&bytes, mode);
+        assert!(matches!(
+            steps[..],
+            [
+                Ok(Step::Skipped { at: 0, .. }),
+                Ok(Step::Packet { at: 188, .. }),
+                Ok(Step::Done)
+            ]
+        ));
+    }
+}

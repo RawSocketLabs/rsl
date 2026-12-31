@@ -78,6 +78,7 @@ fn out_of_order_announcements_and_repeats_cannot_replace_a_complete_table() {
     assert_eq!(programs.associations()[1].bytes(), last);
     assert_eq!(programs.map(1).unwrap().bytes(), PMT);
     assert_eq!(programs.map(2), None);
+    assert!(!programs.all_mapped());
     assert_eq!(
         feed(&mut programs, PID, &map(2, 31, false)),
         [Ok(Change::Map(Program {
@@ -85,11 +86,20 @@ fn out_of_order_announcements_and_repeats_cannot_replace_a_complete_table() {
             pid: PID
         }))]
     );
+    assert!(programs.all_mapped());
     assert_eq!(
         feed(&mut programs, PID, &map(3, 0, false)),
         [Err(SectionError::Unannounced(3))]
     );
     assert_eq!(programs.finish(), []);
+}
+
+#[test]
+fn network_information_alone_is_not_a_mapped_program() {
+    let mut programs = Programs::default();
+    let network = directory(1, 0, 0, 0, &[(0, 16)]);
+    assert_eq!(feed(&mut programs, 0, &network), [Ok(Change::Association)]);
+    assert!(!programs.all_mapped());
 }
 
 #[test]
