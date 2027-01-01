@@ -235,6 +235,7 @@ For **every supported release**, check both directions for each covered represen
 The new reader must accept the old writer's output and the old reader must accept the
 new writer's output. Check meaning as well as shape, including declared units and
 defaults. Removing a required JSON key such as `id` fails even if its numeric ID survives.
+For resource limits, enforce only explicit guarantees and report gaps in coverage.
 
 For example, v1 omits `source`, v2 accepts its absence but always writes it, and v3
 requires it. A check against v2 alone misses the v1 failure. Block v3 until v1 is
@@ -572,11 +573,13 @@ location. Keep a policy violation distinct from incomplete input, insufficient
 caller scratch and a full transport buffer. Input size alone cannot bound
 heap use by decoded values, allocator overhead or custom conversions.
 
-**Open.** Keep local budgets separate from published guarantees. For example,
-a reader may accept 1 MiB in its published configuration while a particular
-endpoint admits only 64 KiB. If v2 lowers the published maximum to 64 KiB,
-check whether a supported writer can emit a larger message. Decide whether
-limits enter compatibility history only through explicit declarations.
+**Decision.** Only explicitly published resource limits enter compatibility
+history. Decoder defaults and local endpoint overrides remain operational
+settings. If v2 lowers its default from 1 MiB to 64 KiB and rejects a 96 KiB
+v1 message, CI reports `byte limit uncovered` without blocking on size when
+no byte limit was declared. If a supported contract promised acceptance
+through 1 MiB, CI blocks a published reader that rejects the same message
+on size. Other compatibility checks still apply in both directions.
 
 ### JSON objects and arrays
 
