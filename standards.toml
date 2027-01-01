@@ -21,6 +21,7 @@ etsi-ts-103-285 = "1.4.1"
 etsi-ts-126-244 = "19.1.0"
 icc-1 = "2022"
 ietf-cellar-codec = "22"
+ietf-sharabayko-srt = "01"
 iso-iec-11172-3 = "1993"
 iso-iec-13818-3 = "1998"
 iso-iec-13818-7 = "2006"
@@ -218,6 +219,13 @@ access = "open"
 url = "https://www.ietf.org/archive/id/draft-ietf-cellar-codec-22.txt"
 sha256 = "8facb059bedbaf2cb96be65d2255b3f7d347e3c44cb62c10e540271610c20eb1"
 note = "An Internet-Draft of December 2026, so its section numbers may still change"
+
+[document.ietf-sharabayko-srt]
+title = "The SRT Protocol"
+access = "open"
+url = "https://www.ietf.org/archive/id/draft-sharabayko-srt-01.txt"
+sha256 = "5a8dd79821c44c33b8292b5753213715b1b4293338f74684a01a8ccc57933e3b"
+note = "Expired individual Internet-Draft of September 2021. Check negotiated features against the peer implementation."
 
 [document.rfc9639]
 title = "Free Lossless Audio Codec (FLAC)"
