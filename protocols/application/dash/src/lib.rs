@@ -92,7 +92,7 @@ pub enum Error {
     /// A picture dimension or the number of ticks per picture is zero.
     Video,
 
-    /// The clock is stopped or the presentation does not fit its timeline.
+    /// The clock is stopped or a sample time exceeds the exact integer range of JavaScript.
     Timeline,
 
     /// The presentation needs at least one segment.
@@ -134,7 +134,8 @@ impl<'a> Vod<'a> {
     /// # Errors
     /// Returns [`Error`] for invalid dimensions or frame duration, an empty
     /// presentation, zero bytes, partial pictures, unrepresentable times
-    /// or an excessive bit rate. The media bytes are not inspected.
+    /// or an excessive bit rate. Endpoints including the offset must be
+    /// below 2⁵³ for browser players. The media bytes are not inspected.
     //~ models dash-if-iop#3.2.8
     pub fn new(
         video: Avc,
@@ -161,7 +162,12 @@ impl<'a> Vod<'a> {
             {
                 return Err(Error::Segment(i));
             }
-            end = end.checked_add(part.duration).ok_or(Error::Timeline)?;
+            // DASH-IF restricted timing model §19. This also bounds each
+            // individual duration and the first presentation timestamp.
+            end = end
+                .checked_add(part.duration)
+                .filter(|&tick| tick < 1 << 53)
+                .ok_or(Error::Timeline)?;
             longest = longest.max(part.duration);
             let bits = u128::from(part.bytes) * 8 * u128::from(timescale);
             peak = peak.max(bits.div_ceil(u128::from(part.duration)));
@@ -257,7 +263,13 @@ impl fmt::Display for Vod<'_> {
             Seconds(self.duration),
             Seconds(self.min_buffer_time)
         )?;
-        writeln!(f, r#"  <Period start="PT0S">"#)?;
+        // The first and last Period coincide in this static presentation.
+        // DASH-IF restricted timing model §8.1.
+        writeln!(
+            f,
+            r#"  <Period start="PT0S" duration="{}">"#,
+            Seconds(self.duration)
+        )?;
         writeln!(
             f,
             r#"    <AdaptationSet contentType="video" mimeType="video/mp4" segmentAlignment="true"

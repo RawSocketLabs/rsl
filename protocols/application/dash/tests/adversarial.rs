@@ -45,19 +45,26 @@ fn the_offset_and_the_last_interval_must_fit_together() {
         Vod::new(VIDEO, 1, u64::MAX - 1, &[ONE, ONE]),
         Err(Error::Timeline)
     );
-    let vod = Vod::new(VIDEO, 1, u64::MAX - 1, &[ONE]).unwrap();
+    let last = (1_u64 << 53) - 1;
+    let mut vod = Vod::new(VIDEO, 1, last - 1, &[ONE]).unwrap();
     assert_eq!(vod.duration, Duration::from_secs(1));
+    assert_eq!(Vod::new(VIDEO, 1, last, &[ONE]), Err(Error::Timeline));
+    assert_eq!(
+        Vod::new(VIDEO, 1, last - 1, &[ONE, ONE]),
+        Err(Error::Timeline)
+    );
+    let long = [Segment {
+        duration: 1 << 53,
+        bytes: 1,
+    }];
+    assert_eq!(Vod::new(VIDEO, 1, 0, &long), Err(Error::Timeline));
+
+    // The raw path can exercise a client's 64-bit parser.
+    vod.presentation_time_offset = u64::MAX - 1;
     assert!(
         vod.to_string()
             .contains(r#"<S t="18446744073709551614" d="1"/>"#)
     );
-    let long = [Segment {
-        duration: u64::MAX,
-        bytes: u64::MAX,
-    }];
-    let vod = Vod::new(VIDEO, 1, 0, &long).unwrap();
-    assert_eq!(vod.duration, Duration::from_secs(u64::MAX));
-    assert_eq!(vod.bandwidth, 8);
 }
 
 #[test]

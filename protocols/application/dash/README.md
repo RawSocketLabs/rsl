@@ -42,6 +42,8 @@ file before playing the media.
 - Pass the first presentation time **after** any MP4 edits as the third
   argument. If an edit removes a 2,002-tick lead for B pictures, pass
   zero. A second subtraction would lose the first pictures.
+- All sample times, including the final endpoint, must be less than 2⁵³
+  ticks to stay exact in JavaScript players.
 - The writer checks arithmetic. It never opens the files. Its public
   fields also let callers format deliberately inconsistent descriptions.
 

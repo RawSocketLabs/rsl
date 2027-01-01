@@ -60,6 +60,10 @@ fn numbered_segments_use_the_post_edit_timeline() {
     assert_eq!(root.attribute("minBufferTime").unwrap(), "PT1.001000000S");
     let period = root.child((NS, "Period")).unwrap();
     assert_eq!(period.attribute("start").unwrap(), "PT0S");
+    assert_eq!(
+        period.attribute("duration").unwrap(),
+        root.attribute("mediaPresentationDuration").unwrap()
+    );
     let set = period.child((NS, "AdaptationSet")).unwrap();
     for (key, value) in [
         ("mimeType", "video/mp4"),
