@@ -6,7 +6,9 @@ a crate, changes a wire format or authorizes migrating a consumer.
 
 ## First result to demonstrate
 
-A publisher depends directly on `codec` with JSON enabled and `contract`.
+Use an in-repo test publisher and disposable Git history for the first
+milestone. No downstream integration or production release is required.
+The publisher depends directly on `codec` with JSON enabled and `contract`.
 The following is the intended source for the first release of a test contract.
 
 ```rust,ignore
@@ -88,7 +90,8 @@ checker or report it as unsupported. Logical-only contracts report zero wire cov
 
 ### First implementation change
 
-Start with `schema` and `schema-macros` and one downstream compile fixture.
+Start with `schema`, `schema-macros` and a separate in-repo fixture crate
+that compiles against the public API.
 Use `#[derive(Schema)]` on the Event above without the contract or JSON
 attributes. Provide `Event::schema()`, `root()`, field lookup, the declared
 field ID, logical type and an empty representation list. Keep graph-local

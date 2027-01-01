@@ -6,6 +6,9 @@ Living design record · 2026-12-31
 design sketches. This work has not introduced a framework or migrated any consumers.
 When revising a decision, keep the example that explains the change and record why.
 
+**Current scope.** The proposed crates have no downstream consumers yet.
+Existing projects supply examples for design and testing.
+
 **Start here for implementation.** The [build brief](BUILD.md) gives the
 proposed work order, first end-to-end test and release workflow. Its new
 recommendations remain pending review. This record owns accepted decisions.
