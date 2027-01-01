@@ -714,7 +714,6 @@ fn video_and_audio_options_cannot_be_ignored() {
     );
     for args in [
         &["--video", "h264"][..],
-        &["--width", "80"],
         &["--video-only", "av1", "--width", "0"],
         &["--video-only", "h264", "--bitrate", "96k"],
         &["--video", "h264", "--audio", "copy", "--bitrate", "96k"],
@@ -757,9 +756,10 @@ fn video_and_audio_options_cannot_be_ignored() {
 
 #[test]
 fn video_options_need_a_video_track_and_a_supported_encoder() {
-    let folder = folder(&["talk.mp4", "badge.webm"]);
+    let folder = folder(&["talk.mp4", "badge.webm", "talk.flac"]);
     for arguments in [
-        &["talk.mp4", "out.wav", "--quantizer", "23"][..],
+        &["talk.flac", "out.wav", "--width", "80"][..],
+        &["talk.mp4", "out.wav", "--quantizer", "23"],
         &["talk.mp4", "out.wav", "--key-interval", "4"],
         &["talk.mp4", "out.wav", "--fragments", "0"],
         &["talk.mp4", "out.mp4", "--video-only", "hevc"],

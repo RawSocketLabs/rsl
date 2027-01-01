@@ -125,7 +125,7 @@ fn the_requested_width_and_the_encoded_width_can_differ() {
     let picture = &original["expected"]["result"]["tracks"][0]["setups"][0];
     assert_eq!(picture["width"], 80);
     assert_eq!(picture["height"], 46);
-    for width in [json!(null), json!(0), json!(1), json!(62), json!("81")] {
+    for width in [json!(0), json!(1), json!(62), json!("81")] {
         let mut edited = original.clone();
         edited["request"]["task"]["width"] = width;
         let (out, error, status) = check(&folder, &edited, false);
@@ -134,6 +134,31 @@ fn the_requested_width_and_the_encoded_width_can_differ() {
         assert_ne!(error, "");
         assert!(!folder.path().join("small.mp4").exists());
     }
+}
+
+#[test]
+fn omitting_a_width_is_distinct_from_serializing_null() {
+    let folder = folder(&["talk.mp4"]);
+    let mut plan = save(
+        &folder,
+        &[
+            "convert",
+            "talk.mp4",
+            "original.mp4",
+            "--video-only",
+            "h264",
+            "--to",
+            "0.1",
+        ],
+    );
+    assert!(plan["request"]["task"].get("width").is_none());
+    assert_eq!(check(&folder, &plan, true).2, Some(0));
+    plan["request"]["task"]["width"] = Value::Null;
+    let (out, error, status) = check(&folder, &plan, false);
+    assert_ne!(status, Some(0));
+    assert_eq!(out, "");
+    assert!(error.contains("incomplete plan options"), "{error}");
+    assert!(!folder.path().join("original.mp4").exists());
 }
 
 #[test]
