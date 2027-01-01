@@ -451,6 +451,7 @@ fn a_later_error_cannot_discard_an_already_named_source() {
         large,
         format!(r#"{{"request":{{"input":{input},"destination":2}}}}"#),
         format!(r#"{{"request":{{"destination":2,"input":{input}}}}}"#),
+        format!(r#"{{"request":{{"destination":1e400,"input":{input}}}}}"#),
         format!(r#"{{"request":{{"input":{input},"task":"#),
     ] {
         fs::write(folder.path().join("job.json"), json).unwrap();
@@ -528,4 +529,51 @@ fn reject_wide_objects_and_excessive_options_before_building_the_job() {
         assert!(error.contains("too many fields"), "{error}");
         assert!(!folder.path().join("out.mkv").exists());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn diagnostics_to_files_require_identifiable_independent_paths() {
+    let folder = folder(&["talk.mp4"]);
+    let mut plan = save(&folder, &["remux", "talk.mp4", "new.mkv"]);
+    let destination = folder.path().join("new.mkv");
+    fs::write(&destination, b"keep").unwrap();
+    let path = folder.path().join("job.json");
+    let log = folder.path().join("log");
+    let run_with_errors = |errors: &Path| {
+        let output = super::rmedia(&["run", "job.json"])
+            .current_dir(folder.path())
+            .stderr(
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(errors)
+                    .unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout, b"");
+    };
+    let name = &plan["request"]["destination"];
+    fs::write(
+        &path,
+        format!(r#"{{"request":{{"input":1e400,"destination":{name}}}}}"#),
+    )
+    .unwrap();
+    run_with_errors(&destination);
+    assert_eq!(fs::read(&destination).unwrap(), b"keep");
+    run_with_errors(&log);
+    assert_eq!(fs::read(&log).unwrap(), b"");
+    assert!(
+        run_in(&folder, &["run", "job.json"])
+            .1
+            .contains("invalid JSON plan")
+    );
+
+    // Identifiable but rejected plans can still be diagnosed to a log.
+    plan["source"]["sha256"] = json!("short");
+    fs::write(&path, plan.to_string()).unwrap();
+    run_with_errors(&log);
+    assert!(fs::read_to_string(log).unwrap().contains("SHA-256"));
 }

@@ -1,7 +1,6 @@
 //! Save the options the user chose and the plan actually built for those bytes.
 
 mod compare;
-mod names;
 mod outcome;
 mod request;
 mod run;

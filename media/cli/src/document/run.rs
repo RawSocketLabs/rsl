@@ -85,19 +85,34 @@ impl Run {
     }
 }
 
-/// Check every name found in the bounded prefix, including before a
-/// syntax error. An ambiguous request cannot be safely diagnosed to a file.
+/// A rejected request may still name files that diagnostics must leave
+/// untouched. Require both names before writing an error to a regular
+/// file. A truncated object, duplicate key or invalid name is ambiguous.
 fn redirects_error(bytes: &[u8]) -> bool {
+    /// Skip the rest of the document without materializing any lists.
+    #[derive(Deserialize)]
+    struct Envelope {
+        /// Names from the saved command.
+        request: Names,
+    }
+
+    /// Both values must be unambiguous.
+    #[derive(Deserialize)]
+    struct Names {
+        /// Media to leave intact.
+        input: PathBuf,
+
+        /// Output that might already exist.
+        destination: PathBuf,
+    }
+
     if !Place::stderr_is_file() {
         return false;
     }
-    let names = super::names::read(bytes);
-    names.ambiguous
-        || names
-            .paths
-            .into_iter()
-            .flatten()
-            .any(|name| Place::Path(name).is_stderr())
+    let Ok(Envelope { request }) = serde_json::from_slice(bytes) else {
+        return true;
+    };
+    Place::Path(request.input).is_stderr() || Place::Path(request.destination).is_stderr()
 }
 
 fn read_plan(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {

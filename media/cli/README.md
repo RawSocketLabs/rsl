@@ -60,9 +60,10 @@ second repeats those checks and creates the output. Both use the absolute
 paths in the plan, so you can run them from another directory.
 
 Keep both output streams separate from the plan, source and destination.
-On Unix, replay exits with status 1 without a diagnostic if it recognizes
-that standard error points at one of those files. It cannot undo shell
-truncation or recover names from arbitrary broken JSON.
+On Unix, replay exits with status 1 without writing to standard error if
+it points at one of those files. If a broken plan leaves either path
+unclear, replay also withholds the diagnostic from any regular file.
+Use a terminal or pipe to see it. Shell truncation cannot be undone.
 
 Only run plans you trust. Read `request.input`, `request.destination` and
 `request.task` first. The SHA-256 digest identifies the input bytes. It cannot
