@@ -1,10 +1,10 @@
-//! Blocking UDP driver. The media plan owns the source and packetization.
+//! Paced UDP driver. The media plan owns the source and packetization.
 
 use std::error::Error;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::thread;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use crypto::RandomSource;
@@ -13,7 +13,7 @@ use media::{Container, Plan};
 use os_random::OsRandom;
 
 use super::Pair;
-use super::schedule::{Action, MAX_LATE, Schedule};
+use super::schedule::{Action, Schedule};
 
 /// One outbound flow. Keep errors on the two UDP sockets separate.
 struct Flow {
@@ -30,7 +30,9 @@ impl Flow {
             SocketAddr::V4(_) => UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?,
             SocketAddr::V6(_) => UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))?,
         };
-        socket.set_write_timeout(Some(MAX_LATE))?;
+        // Once the scheduler permits a write, never queue behind a full
+        // local send buffer. Backpressure ends this attempt unconfirmed.
+        socket.set_nonblocking(true)?;
         Ok(Self {
             socket,
             destination,
@@ -51,9 +53,6 @@ impl Flow {
 
 /// One reporting source and the media clock its reports describe.
 struct Control<'a> {
-    /// Odd destination port of this session.
-    flow: Flow,
-
     /// A fresh Base64 name for this session, independent of its SSRC.
     cname: &'a str,
 
@@ -65,18 +64,30 @@ struct Control<'a> {
 }
 
 impl Control<'_> {
-    fn report(&mut self, sender: &Sender, start: Instant, last: bool) -> io::Result<()> {
+    fn encode(
+        &mut self,
+        sender: &Sender,
+        unix: Duration,
+        elapsed: Duration,
+        last: bool,
+    ) -> Result<&[u8], media::rtp::Error> {
+        let timestamp = SenderReport::rtp_at(self.initial, Mp2t::CLOCK_RATE, elapsed);
+        let report = sender.report(SenderReport::ntp_from_unix(unix), timestamp, self.cname)?;
+        let compound = if last { report.goodbye() } else { report };
+        compound.write(&mut self.bytes)?;
+        Ok(&self.bytes)
+    }
+
+    fn send(&mut self, flow: &Flow, sender: &Sender, start: Instant, last: bool) -> io::Result<()> {
         let now = SystemTime::now();
-        let timestamp = SenderReport::rtp_at(self.initial, Mp2t::CLOCK_RATE, start.elapsed());
+        let elapsed = start.elapsed();
         let unix = now
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(io::Error::other)?;
-        let report = sender
-            .report(SenderReport::ntp_from_unix(unix), timestamp, self.cname)
-            .map_err(io::Error::other)?;
-        let compound = if last { report.goodbye() } else { report };
-        compound.write(&mut self.bytes).map_err(io::Error::other)?;
-        self.flow.send(&self.bytes)
+        flow.send(
+            self.encode(sender, unix, elapsed, last)
+                .map_err(io::Error::other)?,
+        )
     }
 }
 
@@ -101,8 +112,8 @@ pub(super) fn send(plan: &Plan<Container>, pair: Pair, budget: u16) -> Result<()
         .encode_slice(random::<12>()?, &mut name)
         .map_err(|_| "could not encode the RTCP canonical name")?;
     let media = Flow::open(pair.media)?;
+    let reports = Flow::open(pair.control)?;
     let mut control = Control {
-        flow: Flow::open(pair.control)?,
         cname: str::from_utf8(&name)?,
         initial,
         bytes: Vec::new(),
@@ -116,7 +127,7 @@ pub(super) fn send(plan: &Plan<Container>, pair: Pair, budget: u16) -> Result<()
             match schedule.action(start.elapsed(), due) {
                 Action::Wait(delay) => thread::sleep(delay),
                 Action::Report => {
-                    control.report(pending.sender(), start, false)?;
+                    control.send(&reports, pending.sender(), start, false)?;
                     schedule.reported(start.elapsed(), jitter()?);
                 }
                 Action::Media => return media.send(pending.bytes()),
@@ -131,8 +142,46 @@ pub(super) fn send(plan: &Plan<Container>, pair: Pair, budget: u16) -> Result<()
     })?;
     if let Some(start) = origin {
         control
-            .report(&sender, start, true)
+            .send(&reports, &sender, start, true)
             .map_err(|error| format!("media sent, final RTCP report failed: {error}"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_periodic_report_excludes_the_packet_waiting_at_its_deadline() {
+        let mut sender = Sender::new(7, 123);
+        let mut data = Vec::new();
+        let first = Mp2t::new(42, &[0x47; 188]).unwrap();
+        first.prepare(&mut sender, &mut data).unwrap().sent();
+        let second = Mp2t::new(225_042, &[0x47; 376]).unwrap();
+        let pending = second.prepare(&mut sender, &mut data).unwrap();
+        let mut control = Control {
+            cname: "abcdefghijklmnop",
+            initial: 42,
+            bytes: Vec::new(),
+        };
+        let mut schedule = Schedule::new(1 << 31);
+        let due = Duration::from_millis(2500);
+        assert_eq!(schedule.action(due, due), Action::Report);
+        let report = control.encode(pending.sender(), due, due, false).unwrap();
+        assert_eq!(report.len(), 56);
+        assert_eq!(&report[16..20], &225_042_u32.to_be_bytes());
+        assert_eq!(&report[20..28], &[0, 0, 0, 1, 0, 0, 0, 188]);
+        assert_eq!(&report[38..54], b"abcdefghijklmnop");
+        schedule.reported(due, 0);
+        assert_eq!(schedule.action(due, due), Action::Media);
+        pending.sent();
+
+        let end = Duration::from_secs(3);
+        let last = control.encode(&sender, end, end, true).unwrap();
+        assert_eq!(&last[16..20], &270_042_u32.to_be_bytes());
+        assert_eq!(&last[20..28], &[0, 0, 0, 2, 0, 0, 2, 52]);
+        assert_eq!(&last[38..54], b"abcdefghijklmnop");
+        assert_eq!(&last[56..], &[0x81, 203, 0, 1, 0, 0, 0, 7]);
+    }
 }

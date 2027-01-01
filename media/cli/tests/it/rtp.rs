@@ -2,6 +2,9 @@
 
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, UdpSocket};
+use std::process::Stdio;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use media::rtp::{Mp2t, Packet};
 
@@ -32,6 +35,32 @@ fn receive(socket: &UdpSocket) -> Option<Vec<u8>> {
     }
 }
 
+/// A stuck sender must not keep this test process alive indefinitely.
+/// Both outputs here are short text summaries of one video track.
+fn with_watchdog(args: &[&str]) -> (String, String, Option<i32>) {
+    let mut child = rmedia(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > Duration::from_secs(15) {
+            child.kill().ok();
+            let output = child.wait_with_output().unwrap();
+            panic!("sender timed out for {args:?}: {output:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    (
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+        output.status.code(),
+    )
+}
+
 #[test]
 fn the_plan_is_silent_and_the_receiver_gets_the_same_transport_as_extract() {
     let (media, control) = ports();
@@ -44,7 +73,7 @@ fn the_plan_is_silent_and_the_receiver_gets_the_same_transport_as_extract() {
         "--datagram-bytes",
         "400",
     ];
-    let preview = run(&[args.as_slice(), &["--plan"]].concat());
+    let preview = with_watchdog(&[args.as_slice(), &["--plan"]].concat());
     assert_eq!(preview.2, Some(0), "{preview:?}");
     assert!(preview.0.contains("up to 2 transport packets"));
     assert!(
@@ -55,7 +84,7 @@ fn the_plan_is_silent_and_the_receiver_gets_the_same_transport_as_extract() {
     assert!(receive(&media).is_none());
     assert!(receive(&control).is_none());
 
-    let actual = run(&args);
+    let actual = with_watchdog(&args);
     assert_eq!(actual, preview);
     let expected = rmedia(&["extract", "x264.mp4", "-", "--track", "0", "--as", "ts"])
         .output()

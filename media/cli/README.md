@@ -475,9 +475,9 @@ rmedia rtp talk.mp4 127.0.0.1:5004 --video
   A program clock reference starts a new datagram, so many packets are smaller.
 - Use loopback or a provisioned link with capacity for the stream. This is cleartext
   RTP/AVP without receiver feedback, congestion control, collision handling or retries.
-  The sender stops if it falls more than 100 ms behind the program clock. A successful
-  send means the local socket accepted the data. Earlier datagrams can arrive even if a
-  later send fails.
+  Before each send, the scheduler stops if the datagram is more than 100 ms late.
+  A full local socket buffer also stops the stream. A successful send means the local
+  socket accepted the data. Earlier datagrams can arrive even if a later send fails.
 
 ## Read from a pipe, or write into one
 

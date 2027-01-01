@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 /// Abort a stalled stream instead of catching up indefinitely at line rate.
-pub(super) const MAX_LATE: Duration = Duration::from_millis(100);
+const MAX_LATE: Duration = Duration::from_millis(100);
 
 /// Sender bandwidth in bits per second. The receiver has no RTCP bandwidth.
 /// With a 16-byte CNAME, a report takes 56 bytes plus at most 48 for UDP

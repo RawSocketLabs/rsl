@@ -300,7 +300,7 @@ and makes thumbnails of video and images.
   publish a playlist for a damaged pipe. `files.rs` has what they share: opening the source and
   making the new file, either of which can be a pipe.
   `rtp` sends a prepared MP2T plan to one unicast listener over UDP. The pure schedule
-  in `cli/src/rtp/schedule.rs` drives a blocking sender in `udp.rs`. The odd port carries
+  in `cli/src/rtp/schedule.rs` drives nonblocking sends in `udp.rs`. The odd port carries
   RTCP sender reports and the final BYE. Preview opens no sockets.
   For named paths, `--plan --json` in `document.rs` records the request and planned outcome,
   with a SHA-256 digest of every original byte from `Source::write_original`. `run` takes a saved
