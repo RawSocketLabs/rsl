@@ -105,7 +105,8 @@ assert_eq!(retry.payload, Packet::decode(&bytes)?.payload);
 Pass replies from the selected listener to `caller.receive(&packet)`.
 On `Ok(true)`, send the next request or take the negotiated parameters
 from `caller.connection()`. On `Ok(false)`, keep waiting with the same
-deadline. A rejection carries the listener's reason code. Use a finite
+deadline, including after a truncated reply. A live listener must allow
+timestamped messages, late drop and periodic loss reports. A rejection carries the listener's reason code. Use a finite
 connection timeout and keep the same monotonic clock for data and control.
 Encrypted sessions, file transfers and rendezvous are outside this caller.
 

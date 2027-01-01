@@ -50,7 +50,12 @@ for data and reject a zero final ID.
 Advertise the 1.5.0 live message format, sender timestamps, late drop and
 the two required legacy bits. The key selector bit means the sender
 understands that field. The caller never offers key material or accepts
-encrypted settings. It takes the greater of the sender and receiver delays
+encrypted settings. Require the listener to confirm timestamped delivery,
+late drop and periodic loss reports as specified for live mode in section 7.1.
+A truncated reply leaves the outstanding request unchanged. An incompatible
+reply or an explicit rejection ends the attempt.
+
+The caller takes the greater of the sender and receiver delays
 and limits flow and payload size to the smaller offer. Header sizes assume
 base IPv4 or IPv6 without options. A driver can choose a smaller payload.
 

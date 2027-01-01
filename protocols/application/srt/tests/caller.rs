@@ -135,7 +135,7 @@ fn use_announced_id_for_conclusion_and_tighter_limits_for_data() {
         cookie: 0,
         ..answer()
     };
-    assert!(accept(&mut caller, ack, &response(0x26, 75)).unwrap());
+    assert!(accept(&mut caller, ack, &response(0x3e, 75)).unwrap());
     let c = caller.connection().unwrap();
     assert_eq!(c.window(), 60);
     assert_eq!(c.payload_limit(), 1216);
@@ -147,6 +147,12 @@ fn use_announced_id_for_conclusion_and_tighter_limits_for_data() {
 fn ignore_reordering_wrong_destination_and_duplicates_without_reset() {
     let mut c = start();
     let payload = challenge(HERE).to_bytes().unwrap();
+    let pending = request(&c).payload.to_vec();
+    for n in 0..payload.len() {
+        let short = Packet::control(control::HANDSHAKE, 0, 0, HERE, &payload[..n]);
+        assert!(!c.receive(&short).unwrap());
+        assert_eq!(request(&c).payload, pending);
+    }
     assert!(
         !c.receive(&Packet::control(control::HANDSHAKE, 0, 0, 1, &payload))
             .unwrap()
@@ -246,10 +252,15 @@ fn require_exactly_one_complete_response_for_live_delivery() {
     let mut c = start();
     assert!(accept(&mut c, challenge(HERE), &[]).unwrap());
     let tail = response(0xbf, 120);
+    let pending = request(&c).payload.to_vec();
     for n in 0..tail.len() {
-        assert!(accept(&mut c, answer(), &tail[..n]).is_err());
+        assert!(!accept(&mut c, answer(), &tail[..n]).unwrap());
+        assert_eq!(request(&c).payload, pending);
     }
-    for flags in [0xff, 0xbd, 0xbb, 0x9f] {
+    let mut malformed = tail.clone();
+    malformed.push(0);
+    assert!(!accept(&mut c, answer(), &malformed).unwrap());
+    for flags in [0xff, 0xbd, 0xbb, 0xb7, 0xaf, 0x9f] {
         assert!(accept(&mut c, answer(), &response(flags, 120)).is_err());
     }
     let extra = tail.repeat(2);

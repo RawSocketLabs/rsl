@@ -13,6 +13,7 @@ const TSBPD_SEND: u32 = 1;
 const TSBPD_RECEIVE: u32 = 2;
 const KEY_SELECTOR: u32 = 4;
 const LATE_DROP: u32 = 8;
+const PERIODIC_NAK: u32 = 16;
 const RETRANSMIT_BIT: u32 = 32;
 const BYTE_STREAM: u32 = 64;
 const LEGACY: u32 = KEY_SELECTOR | RETRANSMIT_BIT;
@@ -237,11 +238,11 @@ impl Caller {
     }
 
     /// Accept a packet from the selected listener. Returns true on each
-    /// transition. Ignore unrelated packets, out-of-order replies and repeats.
+    /// transition. Ignore truncated, unrelated, out-of-order and duplicate replies.
     /// Keep the driver's retry deadline running on ignored packets.
     ///
     /// # Errors
-    /// On a rejection, malformed reply or incompatible session, the current
+    /// On a rejection or incompatible session, the current
     /// request is unchanged. Report the error and abandon this call.
     //~ models ietf-sharabayko-srt#4.3.1
     pub fn receive(&mut self, reply: &Packet<'_>) -> Result<bool, Error> {
@@ -258,7 +259,9 @@ impl Caller {
         {
             return Ok(false);
         }
-        let (field, tail) = Handshake::read(reply.payload)?;
+        let Ok((field, tail)) = Handshake::read(reply.payload) else {
+            return Ok(false);
+        };
         if (1000..=0x7fff_ffff).contains(&field.kind) {
             return Err(Error::Rejected(field.kind));
         }
@@ -289,7 +292,11 @@ impl Caller {
                 self.phase = Phase::Conclusion { destination };
             }
             (Phase::Conclusion { .. }, CONCLUSION) => {
-                self.phase = Phase::Connected(self.establish(field, tail)?);
+                let connection = match self.establish(field, tail) {
+                    Err(Error::Extension) => return Ok(false),
+                    result => result?,
+                };
+                self.phase = Phase::Connected(connection);
             }
             _ => return Ok(false),
         }
@@ -298,6 +305,7 @@ impl Caller {
 
     /// Accept just a single HSRSP. No keys, byte stream, filter or group.
     //~ models ietf-sharabayko-srt#4.3.1.2
+    //~ models ietf-sharabayko-srt#7.1
     fn establish(&self, field: Handshake, tail: &[u8]) -> Result<Connection, Error> {
         if field.version != 5 || field.encryption != 0 || field.extension != 1 {
             return Err(Error::Negotiation("expected a cleartext HSv5 conclusion"));
@@ -312,14 +320,14 @@ impl Caller {
         }
         let mut extensions = Extension::read(tail);
         let response = extensions.next().ok_or(Error::Extension)??;
-        if response.kind != HSRSP || extensions.next().is_some() {
+        if response.kind != HSRSP || extensions.next().transpose()?.is_some() {
             return Err(Error::Negotiation("expected only a handshake response"));
         }
         let params = Parameters::decode_exact(response.data).map_err(|_| Error::Extension)?;
-        let required = TSBPD_RECEIVE | LEGACY;
+        let required = TSBPD_RECEIVE | LATE_DROP | PERIODIC_NAK | LEGACY;
         if params.flags & (required | BYTE_STREAM) != required {
             return Err(Error::Negotiation(
-                "listener must accept timed messages and retransmissions",
+                "expected timed messages, late drop, periodic NAKs and retransmission flags",
             ));
         }
         let latency_ms = self.latency_ms.max(params.receive_ms);
