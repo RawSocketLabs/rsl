@@ -1,0 +1,19 @@
+[package]
+name = "codec"
+version = "0.1.0"
+description = "Format-specific value encoders and decoders"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+json = []
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

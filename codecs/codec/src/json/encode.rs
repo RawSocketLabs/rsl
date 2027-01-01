@@ -1,0 +1,337 @@
+//! Append-only JSON writer with a transaction at the message boundary.
+use super::MAX_DEPTH;
+use alloc::{
+    borrow::Cow,
+    collections::BTreeSet,
+    string::{String, ToString},
+    vec::Vec,
+};
+use core::fmt;
+
+/// Failure while producing a JSON message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EncodeError {
+    /// A handwritten implementation did not write a value.
+    Incomplete,
+
+    /// An object field was written twice.
+    DuplicateKey,
+
+    /// More than 64 containers were nested.
+    Depth,
+
+    /// The value cannot be represented by this handwritten encoding.
+    Invalid(&'static str),
+}
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "JSON encoding failed: {self:?}")
+    }
+}
+impl core::error::Error for EncodeError {}
+
+/// Write a single JSON value.
+pub trait Encode {
+    /// Consume the supplied slot exactly once.
+    ///
+    /// # Errors
+    /// Returns an error for failed writes or incomplete values.
+    fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError>;
+}
+
+/// Encode one value into a fresh vector.
+///
+/// # Errors
+/// Returns an error for failed writes or incomplete values.
+pub fn encode(value: &(impl Encode + ?Sized)) -> Result<Vec<u8>, EncodeError> {
+    let mut out = Vec::new();
+    encode_into(value, &mut out)?;
+    Ok(out)
+}
+
+/// Append one value. On error the original bytes and length are unchanged.
+///
+/// # Errors
+/// Returns an encoding error after restoring the original length.
+pub fn encode_into(value: &(impl Encode + ?Sized), out: &mut Vec<u8>) -> Result<(), EncodeError> {
+    let start = out.len();
+    let result = write_value(value, out, 0);
+    if result.is_err() {
+        out.truncate(start);
+    }
+    result
+}
+
+/// Check for a dropped or failed handle even when the caller returns success.
+fn write_value(
+    value: &(impl Encode + ?Sized),
+    out: &mut Vec<u8>,
+    depth: usize,
+) -> Result<(), EncodeError> {
+    let mut status = Err(EncodeError::Incomplete);
+    value.encode(Encoder {
+        out,
+        depth,
+        status: &mut status,
+    })?;
+    status
+}
+
+/// A single writable value, consumed by each operation.
+pub struct Encoder<'a> {
+    /// Message destination.
+    out: &'a mut Vec<u8>,
+
+    /// Number of enclosing containers.
+    depth: usize,
+
+    /// Result observed by the parent when the implementation returns.
+    status: &'a mut Result<(), EncodeError>,
+}
+
+impl Encoder<'_> {
+    /// Write an escaped string.
+    ///
+    /// # Errors
+    /// Infallible for a vector destination.
+    pub fn string(self, value: &str) -> Result<(), EncodeError> {
+        quoted(self.out, value);
+        *self.status = Ok(());
+        Ok(())
+    }
+
+    /// Write a JSON boolean.
+    ///
+    /// # Errors
+    /// Infallible for a vector destination.
+    pub fn boolean(self, value: bool) -> Result<(), EncodeError> {
+        self.literal(if value { b"true" } else { b"false" });
+        Ok(())
+    }
+
+    /// Write JSON null.
+    ///
+    /// # Errors
+    /// Infallible for a vector destination.
+    pub fn null(self) -> Result<(), EncodeError> {
+        self.literal(b"null");
+        Ok(())
+    }
+
+    /// Write an unsigned integer.
+    ///
+    /// # Errors
+    /// Infallible for a vector destination.
+    pub fn unsigned(self, value: u128) -> Result<(), EncodeError> {
+        self.literal(value.to_string().as_bytes());
+        Ok(())
+    }
+
+    /// Append a validated scalar token.
+    fn literal(self, value: &[u8]) {
+        self.out.extend_from_slice(value);
+        *self.status = Ok(());
+    }
+
+    /// Emit an object in field call order.
+    ///
+    /// # Errors
+    /// Rejects excessive depth, duplicate keys and failed field operations.
+    pub fn object(
+        self,
+        f: impl FnOnce(&mut ObjectEncoder<'_>) -> Result<(), EncodeError>,
+    ) -> Result<(), EncodeError> {
+        self.container(b'{', b'}', |scope| {
+            f(&mut ObjectEncoder {
+                scope,
+                keys: BTreeSet::new(),
+            })
+        })
+    }
+
+    /// Emit an array in element call order.
+    ///
+    /// # Errors
+    /// Rejects excessive depth and failed element operations.
+    pub fn array(
+        self,
+        f: impl FnOnce(&mut ArrayEncoder<'_>) -> Result<(), EncodeError>,
+    ) -> Result<(), EncodeError> {
+        self.container(b'[', b']', |scope| f(&mut ArrayEncoder { scope }))
+    }
+
+    /// Complete a scope only after the callback and all child writes succeed.
+    fn container(
+        self,
+        open: u8,
+        close: u8,
+        f: impl FnOnce(Scope<'_>) -> Result<(), EncodeError>,
+    ) -> Result<(), EncodeError> {
+        if self.depth >= MAX_DEPTH {
+            *self.status = Err(EncodeError::Depth);
+            return *self.status;
+        }
+        self.out.push(open);
+        let mut result = Ok(());
+        let callback = f(Scope {
+            out: self.out,
+            depth: self.depth + 1,
+            first: true,
+            result: &mut result,
+        });
+        *self.status = callback.and(result);
+        if self.status.is_ok() {
+            self.out.push(close);
+        }
+        *self.status
+    }
+}
+
+/// Shared punctuation and first child failure for a container.
+struct Scope<'a> {
+    /// Destination borrowed from the parent.
+    out: &'a mut Vec<u8>,
+
+    /// Depth of this container.
+    depth: usize,
+
+    /// Whether to omit the next comma.
+    first: bool,
+
+    /// Sticky child error.
+    result: &'a mut Result<(), EncodeError>,
+}
+
+impl Scope<'_> {
+    /// Begin the next child, refusing to continue after an error.
+    fn separator(&mut self) -> Result<(), EncodeError> {
+        (*self.result)?;
+        if !self.first {
+            self.out.push(b',');
+        }
+        self.first = false;
+        Ok(())
+    }
+
+    /// Keep the result even if the caller discards it.
+    fn child(&mut self, value: &(impl Encode + ?Sized)) -> Result<(), EncodeError> {
+        *self.result = write_value(value, self.out, self.depth);
+        *self.result
+    }
+}
+
+/// Writable object scope.
+pub struct ObjectEncoder<'a> {
+    /// Enclosing writer.
+    scope: Scope<'a>,
+
+    /// Names already emitted.
+    keys: BTreeSet<String>,
+}
+
+impl ObjectEncoder<'_> {
+    /// Write a named field, rejecting duplicate names.
+    ///
+    /// # Errors
+    /// Rejects duplicate keys and propagates child errors.
+    pub fn field(&mut self, name: &str, value: &(impl Encode + ?Sized)) -> Result<(), EncodeError> {
+        self.scope.separator()?;
+        if !self.keys.insert(name.into()) {
+            *self.scope.result = Err(EncodeError::DuplicateKey);
+            return Err(EncodeError::DuplicateKey);
+        }
+        quoted(self.scope.out, name);
+        self.scope.out.push(b':');
+        self.scope.child(value)
+    }
+}
+
+/// Writable array scope.
+pub struct ArrayEncoder<'a> {
+    /// Enclosing writer.
+    scope: Scope<'a>,
+}
+
+impl ArrayEncoder<'_> {
+    /// Append a single element.
+    ///
+    /// # Errors
+    /// Propagates child errors.
+    pub fn element(&mut self, value: &(impl Encode + ?Sized)) -> Result<(), EncodeError> {
+        self.scope.separator()?;
+        self.scope.child(value)
+    }
+}
+
+/// Write one UTF-8 string with mandatory JSON escapes.
+fn quoted(out: &mut Vec<u8>, value: &str) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push(b'"');
+    for byte in value.bytes() {
+        match byte {
+            b'"' | b'\\' => out.extend_from_slice(&[b'\\', byte]),
+            0..=31 => out.extend_from_slice(&[
+                b'\\',
+                b'u',
+                b'0',
+                b'0',
+                HEX[usize::from(byte >> 4)],
+                HEX[usize::from(byte & 15)],
+            ]),
+            _ => out.push(byte),
+        }
+    }
+    out.push(b'"');
+}
+
+macro_rules! unsigned {
+    ($($ty:ty),*)=>{$(
+        impl Encode for $ty {
+            fn encode(&self,out:Encoder<'_>)->Result<(),EncodeError>{out.unsigned(u128::from(*self))}
+        }
+    )*};
+}
+unsigned!(u8, u16, u32, u64, u128);
+
+impl Encode for bool {
+    fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {
+        out.boolean(*self)
+    }
+}
+impl Encode for () {
+    fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {
+        out.null()
+    }
+}
+impl Encode for str {
+    fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {
+        out.string(self)
+    }
+}
+impl Encode for String {
+    fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {
+        out.string(self)
+    }
+}
+impl Encode for Cow<'_, str> {
+    fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {
+        out.string(self)
+    }
+}
+impl<T: Encode + ?Sized> Encode for &T {
+    fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {
+        T::encode(*self, out)
+    }
+}
+impl<T: Encode> Encode for [T] {
+    fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {
+        out.array(|a| self.iter().try_for_each(|item| a.element(item)))
+    }
+}
+impl<T: Encode> Encode for Vec<T> {
+    fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {
+        self.as_slice().encode(out)
+    }
+}
