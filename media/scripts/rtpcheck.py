@@ -3,9 +3,9 @@
 # requires-python = ">=3.11"
 # dependencies = ["av>=14", "numpy"]
 # ///
-"""Receive rmedia's MP2T or H.264 RTP and RTCP on a pair of loopback UDP ports.
+"""Receive rmedia's MP2T, H.264 or Opus RTP and RTCP on a pair of loopback UDP ports.
 
-Compare transport bytes or reassembled pictures with extract and decoded pixels with the source.
+Compare transport bytes, reassembled pictures or complete Opus packets and decoded media.
 Optionally feed the collected RTP datagrams through GStreamer's depayloader.
 """
 
@@ -21,8 +21,10 @@ import struct
 import subprocess
 import tempfile
 import time
+import wave
 
 import av
+import numpy as np
 
 
 CLIPS = Path(__file__).resolve().parents[1] / "media/tests/clips"
@@ -48,15 +50,13 @@ def listen(ip):
     raise RuntimeError(f"no adjacent ports available on {ip}")
 
 
-def receive(rmedia, source, ip, limit, direct=False):
+def receive(rmedia, source, ip, limit, *flags):
     packets, reports = [], []
     with listen(ip) as (data, control):
         port = data.getsockname()[1]
         host = f"[{ip}]" if ":" in ip else ip
-        command = [rmedia, "rtp", source, f"{host}:{port}", "--video",
+        command = [rmedia, "rtp", source, f"{host}:{port}", *flags,
                    "--datagram-bytes", str(limit)]
-        if direct:
-            command.append("--h264")
         with subprocess.Popen(command, stdout=subprocess.DEVNULL) as sender:
             deadline = time.monotonic() + 30
             try:
@@ -96,11 +96,11 @@ def transport(packets, reports, limit):
         previous = elapsed
         result.extend(packet[12:])
 
-    check_reports(packets, reports, zero)
+    check_reports(packets, reports, zero, 90_000)
     return bytes(result)
 
 
-def check_reports(packets, reports, zero):
+def check_reports(packets, reports, zero, rate):
     """Check the active sender's clock, cumulative counts and final BYE."""
     first, initial = packets[0]
     ssrc, = struct.unpack_from("!I", initial, 8)
@@ -115,11 +115,11 @@ def check_reports(packets, reports, zero):
         assert len(packet) == (64 if last else 56)
         flags, kind, words, who, ntp, stamp, count, octets = struct.unpack_from("!BBHIQIII", packet)
         assert (flags, kind, words, who) == (0x80, 200, 6, ssrc)
-        assert ntp and abs((when - first) - ((stamp - zero) % 2**32) / 90_000) < 0.15
+        assert ntp and abs((when - first) - ((stamp - zero) % 2**32) / rate) < 0.15
         if previous is not None:
             last_ntp, last_stamp = previous
             wall = ((ntp - last_ntp) % 2**64) / 2**32
-            media = ((stamp - last_stamp) % 2**32) / 90_000
+            media = ((stamp - last_stamp) % 2**32) / rate
             assert wall > 0 and media > 0 and abs(wall - media) < 0.15, (wall, media)
         previous = ntp, stamp
 
@@ -187,14 +187,19 @@ def h264(packets, reports, limit, reference):
             units.clear()
             index += 1
     assert index == len(pictures) and not units and fragment is None
-    check_reports(packets, reports, zero)
+    check_reports(packets, reports, zero, 90_000)
     return bytes(result)
 
 
-def gstreamer(packets, direct):
+def gstreamer(packets, encoding):
     # Frame datagrams with 16-bit lengths to preserve boundaries over stdin.
     stream = b"".join(struct.pack("!H", len(p)) + p for _, p in packets)
-    if direct:
+    media = "video,clock-rate=90000"
+    if encoding == "OPUS":
+        media = "audio,clock-rate=48000"
+        mapping = "encoding-name=OPUS,payload=111"
+        depay = ["rtpopusdepay"]
+    elif encoding == "H264":
         mapping = "encoding-name=H264,payload=96,packetization-mode=(string)1"
         depay = ["rtph264depay", "!", "video/x-h264,stream-format=byte-stream,alignment=au"]
     else:
@@ -202,7 +207,7 @@ def gstreamer(packets, direct):
         depay = ["rtpmp2tdepay"]
     return subprocess.run([
         "gst-launch-1.0", "-q", "fdsrc", "fd=0", "!",
-        f"application/x-rtp-stream,media=video,clock-rate=90000,{mapping}",
+        f"application/x-rtp-stream,media={media},{mapping}",
         "!", "rtpstreamdepay", "!", *depay, "!", "fdsink", "fd=1", "sync=false",
     ], check=True, input=stream, stdout=subprocess.PIPE, timeout=15).stdout
 
@@ -231,17 +236,128 @@ def slower(path):
                 writer.mux(packet)
 
 
+def variable_opus(path):
+    """Alternate 20 ms and 40 ms packets without either file trim."""
+    with av.open(CLIPS / "talk.opus") as reader, av.open(path, "w", format="ogg") as writer:
+        audio = reader.streams.audio[0]
+        first = next(packet for packet in reader.demux(audio) if packet.size)
+        data = bytes(first)
+        assert first.duration == 960 and data[0] & 3 == 0
+        stream = writer.add_stream_from_template(audio)
+        head = audio.codec_context.extradata
+        stream.codec_context.extradata = head[:10] + b"\0\0" + head[12:]
+        offset = 0
+        for frames in [1, 2] * 6:
+            # Opus framing code 1 carries two equal-sized frames.
+            packet = av.Packet(bytes([data[0] | (frames - 1)]) + data[1:] * frames)
+            packet.stream = stream
+            packet.time_base = audio.time_base
+            packet.pts = packet.dts = offset
+            packet.duration = frames * 960
+            writer.mux(packet)
+            offset += frames * 960
+
+
+def stereo_opus(rmedia, path):
+    """Encode independent channels and run long enough for periodic RTCP."""
+    wav = path.with_suffix(".wav")
+    samples = np.random.default_rng(12).integers(-6000, 6000, (4 * 48_000 + 317, 2), dtype="<i2")
+    with wave.open(str(wav), "wb") as output:
+        output.setparams((2, 2, 48_000, 0, "NONE", ""))
+        output.writeframes(samples.tobytes())
+    subprocess.run([rmedia, "convert", wav, path, "--bitrate", "96k"], check=True,
+                   stdout=subprocess.DEVNULL, timeout=30)
+
+
+def channels(frame):
+    """One row per channel, regardless of the decoder's storage layout."""
+    assert frame.sample_rate == 48_000
+    data = frame.to_ndarray()
+    return data if frame.format.is_planar else data.reshape(frame.samples, -1).T
+
+
+def opus(packets, reports, limit, expected, head, heard):
+    """Check every encoded sample interval and compare audible PCM with file decoding."""
+    first, initial = packets[0]
+    seq, zero, ssrc = struct.unpack_from("!HII", initial, 2)
+    decoder = av.CodecContext.create("opus", "r")
+    decoder.extradata = head[:10] + b"\0\0" + head[12:]
+    decoder.sample_rate = 48_000
+    decoder.layout = "mono" if head[9] == 1 else "stereo"
+    decoded = []
+    samples = 0
+    for i, ((when, packet), payload) in enumerate(zip(packets, expected, strict=True)):
+        fields = struct.unpack_from("!BBHII", packet)
+        assert fields == (0x80, 111, (seq + i) % 65536, (zero + samples) % 2**32, ssrc)
+        assert len(packet) <= limit and packet[12:] == payload
+        assert abs(when - first - samples / 48_000) < 0.15
+        frame, = decoder.decode(av.Packet(packet[12:]))
+        decoded.append(channels(frame))
+        samples += frame.samples
+    check_reports(packets, reports, zero, 48_000)
+    skip, = struct.unpack_from("<H", head, 10)
+    end = skip + heard.shape[1]
+    assert samples >= end
+    assert np.array_equal(np.concatenate(decoded, axis=1)[:, skip:end], heard)
+    return skip, samples - end
+
+
+def check_opus(rmedia, folder, addresses, gst):
+    variable = folder / "variable.opus"
+    stereo = folder / "stereo.opus"
+    variable_opus(variable)
+    stereo_opus(rmedia, stereo)
+    for source, audible in [(CLIPS / "talk.opus", 96_000), (variable, 17_280), (stereo, 192_317)]:
+        with av.open(source) as reader:
+            head = reader.streams.audio[0].codec_context.extradata
+            expected = [bytes(p) for p in reader.demux(audio=0) if p.size]
+        with av.open(source) as reader:
+            heard = np.concatenate([channels(f) for f in reader.decode(audio=0)], axis=1)
+        assert heard.shape == (head[9], audible)
+        limit = 12 + max(map(len, expected))
+        flags = ["--opus"] if source == variable else ["--opus", "--include-trimmed"]
+        for ip in addresses:
+            destination = f"[{ip}]:5004" if ":" in ip else f"{ip}:5004"
+            description = subprocess.check_output([
+                rmedia, "rtp", source, destination, "--opus", "--plan", "--sdp",
+                "--datagram-bytes", str(limit),
+            ], timeout=15).decode().split("\r\n")
+            assert "m=audio 5004 RTP/AVP 111" in description
+            assert "a=rtpmap:111 opus/48000/2" in description
+            coded = int(any(payload[0] & 4 for payload in expected))
+            assert f"a=fmtp:111 sprop-stereo={coded};stereo={coded}" in description
+            packets, reports = receive(rmedia, source, ip, limit, *flags)
+            skip, tail = opus(packets, reports, limit, expected, head, heard)
+            if source == variable:
+                assert (skip, tail) == (0, 0)
+            else:
+                assert skip and tail
+            if source == stereo:
+                assert len(reports) >= 2 and heard.shape[0] == 2
+            if gst:
+                assert gstreamer(packets, "OPUS") == b"".join(expected)
+            print(f"{ip} {source.name} {len(packets)} RTP packets, {len(reports)} reports,"
+                  f" {skip}+{tail} hidden, {heard.shape[1]} audible samples per channel", flush=True)
+
+
 def main():
     if not __debug__:
         raise SystemExit("RTP checks require assertions. Run without -O or PYTHONOPTIMIZE.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rmedia", type=Path)
-    parser.add_argument("--h264", action="store_true", help="check direct H.264 instead of MP2T")
+    encoding = parser.add_mutually_exclusive_group()
+    encoding.add_argument("--h264", action="store_true", help="check direct H.264 instead of MP2T")
+    encoding.add_argument("--opus", action="store_true", help="check Opus audio instead of video")
     parser.add_argument("--gstreamer", action="store_true", help="also check GStreamer depayloading")
     parser.add_argument("--ipv6", action="store_true", help="repeat over IPv6 loopback")
     options = parser.parse_args()
     rmedia = options.rmedia.resolve()
+    addresses = ["127.0.0.1", "::1"] if options.ipv6 else ["127.0.0.1"]
     with tempfile.TemporaryDirectory() as folder:
+        if options.opus:
+            check_opus(rmedia, Path(folder), addresses, options.gstreamer)
+            return
+        flags = ["--video", "--h264"] if options.h264 else ["--video"]
         native, slow = Path(folder) / "native.mp4", Path(folder) / "slow.mp4"
         subprocess.run([rmedia, "convert", CLIPS / "talk.mp4", native, "--video-only",
                         "h264", "--key-interval", "7"], check=True, stdout=subprocess.DEVNULL,
@@ -256,8 +372,8 @@ def main():
                 check=True, capture_output=True, timeout=30,
             ).stdout
             original = pictures(source)
-            for ip in (["127.0.0.1", "::1"] if options.ipv6 else ["127.0.0.1"]):
-                packets, reports = receive(rmedia, source, ip, limit, options.h264)
+            for ip in addresses:
+                packets, reports = receive(rmedia, source, ip, limit, *flags)
                 if options.h264:
                     movie = h264(packets, reports, limit, expected)
                     kind = "Annex B"
@@ -267,7 +383,7 @@ def main():
                     kind = "transport"
                 assert source != slow or len(reports) >= 2
                 if options.gstreamer:
-                    assert gstreamer(packets, options.h264) == movie
+                    assert gstreamer(packets, "H264" if options.h264 else "MP2T") == movie
                 assert pictures(io.BytesIO(movie)) == original
                 print(f"{ip} {source.name} {len(packets)} RTP packets, {len(reports)} reports,"
                       f" {len(movie)} {kind} bytes, {len(original)} pictures", flush=True)
