@@ -547,8 +547,8 @@ that writes one `a.element(&value)?` at a time. The scope owns punctuation.
 
 **Decision.** For handwritten object reads, use `o.each(|key, value| …)?`.
 The object scope drives iteration. Each callback must consume its value or
-explicitly skip it before returning success. Skipping must validate syntax
-and respect limits. Duplicate and unknown key policies remain open.
+explicitly skip it before returning success. Skipping must validate syntax,
+check for duplicate keys and respect limits.
 
 For arrays, keep `while let Some(n) = a.next_element::<u32>()?`. A callback
 handling the `items` field can sum its elements without building a vector.
@@ -567,17 +567,17 @@ causes were outside the probe.
 
 ### Duplicate JSON keys and unknown fields
 
-**Recommendation.** Reject repeated decoded names within each object,
+**Decision.** Reject repeated decoded names within each object,
 including unknown names and objects inside skipped values. Compare names
 after escape decoding. For example, `"id"` and `"\u0069d"` collide, while
 `{"id":7,"extra":{"id":9}}` has two separate scopes. Report the second
 key's location before delivering its value to a handwritten callback.
+Even when skipping `extra`, reject `{"extra":{"x":1,"x":2}}` at the second `x`.
 
 This makes duplicate detection independent of which fields a release knows.
-Checking only known fields can use a bit per field in generated readers.
-Checking every name also requires tracking arbitrary keys in open objects.
-Bound that storage and report a limit error on exhaustion. No performance
-comparison has been made.
+Bound key tracking per object. On exhaustion, report a limit error and
+stop decoding. The storage strategy and limit values remain open. No
+performance comparison has been made.
 
 **Separate recommendation.** For ordinary generated readers, skip unknown
 fields after validating their contents. Offer explicit rejection or retention.
