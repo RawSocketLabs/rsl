@@ -28,8 +28,25 @@ struct Stored {
     /// What the unit had after its first byte.
     payload: Vec<u8>,
 
-    /// What that is, or what is wrong with it, once a slice has needed it.
+    /// What that is, or what is wrong with it, once it has been read.
     read: Option<Result<Arc<PictureSet>, Error>>,
+}
+
+impl Stored {
+    /// Parse once for the current sequence, whether requested by a slice
+    /// or by a caller that must export the entire configuration.
+    fn resolve<'a>(
+        &'a mut self,
+        sequences: &'a BTreeMap<u8, Arc<SequenceSet>>,
+    ) -> Result<(&'a Arc<SequenceSet>, &'a Arc<PictureSet>), Error> {
+        let sequence = sequences
+            .get(&self.sequence)
+            .ok_or(Error::NoSequence(self.sequence))?;
+        let picture = self
+            .read
+            .get_or_insert_with(|| PictureSet::read(&self.payload, sequence).map(Arc::new));
+        Ok((sequence, picture.as_ref().map_err(|e| *e)?))
+    }
 }
 
 impl Sets {
@@ -53,7 +70,7 @@ impl Sets {
     /// they are refused until another one comes. Only if not even the number can be read, all are kept.
     ///
     /// Of a picture parameter set, only the numbers are read here, so whatever else is wrong with it comes up with each
-    /// slice that needs it.
+    /// slice that needs it. Use [`Self::check_pictures`] to check even unused ones.
     pub fn add(&mut self, unit: &Unit<'_>) -> Result<(), Error> {
         match unit.kind {
             Kind::SequenceSet => self.add_sequence(&unit.payload()),
@@ -115,6 +132,21 @@ impl Sets {
         self.sequences.values().map(AsRef::as_ref)
     }
 
+    /// Read every stored picture parameter set against its current sequence
+    /// and return the number of distinct picture set IDs. Call after loading
+    /// a complete configuration when even sets unused by slices will be sent
+    /// to another decoder. [`Self::add`] still permits a picture set to arrive
+    /// before its sequence and replaces earlier sets with the same ID.
+    ///
+    /// # Errors
+    /// The first missing sequence or invalid picture set, in picture ID order.
+    pub fn check_pictures(&mut self) -> Result<usize, Error> {
+        for stored in self.pictures.values_mut() {
+            stored.resolve(&self.sequences)?;
+        }
+        Ok(self.pictures.len())
+    }
+
     /// Reads what a slice says before its macroblocks.
     ///
     /// # Errors
@@ -138,12 +170,7 @@ impl Sets {
         }
         let id = Slice::picture_id(payload)?;
         let stored = self.pictures.get_mut(&id).ok_or(Error::NoPicture(id))?;
-        let sequence = self.sequences.get(&stored.sequence);
-        let sequence = sequence.ok_or(Error::NoSequence(stored.sequence))?;
-        let picture = stored
-            .read
-            .get_or_insert_with(|| PictureSet::read(&stored.payload, sequence).map(Arc::new));
-        let picture = picture.as_ref().map_err(|error| *error)?;
+        let (sequence, picture) = stored.resolve(&self.sequences)?;
         Slice::read(unit, payload, sequence, picture)
     }
 }

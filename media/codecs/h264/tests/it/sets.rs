@@ -619,6 +619,33 @@ fn a_picture_set_with_forbidden_numbers_is_refused() {
 }
 
 #[test]
+fn checking_a_complete_configuration_includes_unused_picture_sets() {
+    let mut sets = Sets::new();
+    let add = |sets: &mut Sets, put: Put| sets.add(&Unit::new(&put.unit()).unwrap()).unwrap();
+    assert_eq!(sets.check_pictures(), Ok(0));
+    add(&mut sets, picture_start());
+    assert_eq!(sets.check_pictures(), Err(Error::NoSequence(0)));
+    add(&mut sets, rest(main()));
+    assert_eq!(sets.check_pictures(), Ok(1));
+    add(&mut sets, picture_start());
+    assert_eq!(sets.check_pictures(), Ok(1));
+
+    // PPS 1 has only its identifiers. Reading slice 0 never requests it.
+    add(&mut sets, Put::new(0x68).ue([1, 0]));
+    let slice = idr_slice().unit();
+    let slice = Unit::new(&slice).unwrap();
+    let first = sets.slice(&slice).unwrap();
+    assert_eq!(sets.check_pictures(), Err(Error::Short));
+    assert_eq!(sets.check_pictures(), Err(Error::Short));
+    let second = sets.slice(&slice).unwrap();
+    assert!(Arc::ptr_eq(&first.picture, &second.picture));
+
+    let valid = Put::new(0x68).ue([1, 0]).bits("0 0").ue([0, 0, 0]);
+    add(&mut sets, valid.bits("0 00").se([0, 0, 3]).bits("0 0 0"));
+    assert_eq!(sets.check_pictures(), Ok(2));
+}
+
+#[test]
 fn a_picture_set_is_read_again_if_its_sequence_changes() {
     let mut sets = Sets::new();
     let add = |sets: &mut Sets, put: &Put| sets.add(&Unit::new(&put.unit()).unwrap());
@@ -632,6 +659,7 @@ fn a_picture_set_is_read_again_if_its_sequence_changes() {
     assert_eq!(sets.slice(&slice), Err(Error::NoSequence(0)));
     let plain = rest(high(1).ue([0, 0]).bits("0 0").ue([0]));
     add(&mut sets, &plain).unwrap();
+    assert_eq!(sets.check_pictures(), Ok(1));
     let first = sets.slice(&slice).unwrap();
     assert_eq!(first.picture.chroma_offsets, [3, -5]);
 
