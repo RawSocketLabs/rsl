@@ -4,19 +4,20 @@ mod schedule;
 mod udp;
 
 use std::error::Error;
+use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
 use clap::Args;
 use crypto::RandomSource;
-use media::rtp::{H264, Mp2t};
-use media::{AvcStream, Container, Kind, OpusStream, Plain, Plan};
+use media::rtp::{AacHbr, H264, Mp2t};
+use media::{AacStream, AvcStream, Container, Kind, OpusStream, Plain, Plan};
 use os_random::OsRandom;
 
 use crate::files::{Files, Place};
 
-/// Send H.264 video (MPEG-TS by default) or Opus audio over RTP and UDP
+/// Send H.264 video, AAC-LC or Opus over RTP and UDP
 ///
 /// For loopback or a provisioned one-way unicast link. RTP is sent in
 /// the clear, with sender reports on the next port and no feedback or
@@ -24,7 +25,7 @@ use crate::files::{Files, Place};
 /// the complete stream needs temporary disk space even with --plan.
 #[derive(Args)]
 pub(crate) struct Rtp {
-    /// MP4 or MOV with avc1 video, Ogg Opus with --opus, or - for a pipe
+    /// MP4 or MOV with avc1 video or AAC-LC, Ogg Opus with --opus, or - for a pipe
     #[arg(value_parser = Place::parser())]
     file: Place,
 
@@ -36,6 +37,10 @@ pub(crate) struct Rtp {
 
     #[command(flatten)]
     payload: Payload,
+
+    /// Allow --opus or --aac to send audio hidden by the file's start and end trims
+    #[arg(long, requires = "rtp_audio", conflicts_with_all = ["video", "h264"])]
+    include_trimmed: bool,
 
     /// Maximum RTP bytes per datagram, including the RTP header but excluding UDP and IP
     #[arg(long, default_value_t = 1328, value_name = "BYTES")]
@@ -58,19 +63,19 @@ struct Payload {
     h264: bool,
 
     /// Send one Ogg Opus audio track directly with payload type 111
-    #[arg(long, conflicts_with_all = ["video", "h264"])]
+    #[arg(long, group = "rtp_audio", conflicts_with_all = ["video", "h264"])]
     opus: bool,
 
-    /// Allow --opus to send audio hidden by the file's start and end trims
-    #[arg(long, requires = "opus", conflicts_with_all = ["video", "h264"])]
-    include_trimmed: bool,
+    /// Send one MP4 or MOV AAC-LC audio track directly with payload type 97
+    #[arg(long, group = "rtp_audio", conflicts_with_all = ["video", "h264"])]
+    aac: bool,
 }
 
 /// Exactly one source track, chosen by kind or index.
 #[derive(Args)]
 struct Tracks {
-    /// Use the only video track
-    #[arg(long, conflicts_with = "track", required_unless_present_any = ["track", "opus", "include_trimmed"])]
+    /// Use the only video track, in MPEG-TS unless --h264 is given
+    #[arg(long, conflicts_with = "track", required_unless_present_any = ["track", "opus", "aac", "include_trimmed"])]
     video: bool,
 
     /// Select the track by its number from inspect
@@ -92,6 +97,9 @@ enum Stream {
     /// Direct video with parameter sets repeated in-band.
     H264(AvcStream),
 
+    /// One complete AAC-LC access unit per MPEG4-GENERIC packet.
+    Aac(AacStream),
+
     /// One complete audio packet per datagram on the encoded clock.
     Opus(OpusStream),
 }
@@ -102,8 +110,20 @@ impl Stream {
         match self {
             Self::Transport { .. } => ("MP2T", Mp2t::PAYLOAD_TYPE, Mp2t::CLOCK_RATE),
             Self::H264(_) => ("H264", 96, H264::CLOCK_RATE),
+            Self::Aac(audio) => ("MPEG4-GENERIC", 97, audio.sample_rate()),
             Self::Opus(_) => ("opus", 111, OpusStream::CLOCK_RATE),
         }
+    }
+
+    fn trims(&self) -> Option<String> {
+        let (file, before, after) = match self {
+            Self::Opus(audio) => ("Ogg", u64::from(audio.pre_skip()), audio.end_trim()),
+            Self::Aac(audio) => ("MP4", audio.start_trim(), audio.end_trim()),
+            _ => return None,
+        };
+        (before != 0 || after != 0).then(|| {
+            format!("{file} hides {before} leading and {after} trailing samples per channel")
+        })
     }
 }
 
@@ -162,6 +182,25 @@ impl Pair {
                 ("video", "", parameters)
             }
 
+            // MPEG-4 Systems audio profile indication 0x29 (AAC Profile
+            // Level 2) for mono/stereo AAC-LC at 44.1 or 48 kHz. The SDP
+            // profile-level-id field uses decimal, unlike config.
+            //~ models rfc3640#4.1
+            //~ models rfc3640#3.3.6
+            Stream::Aac(audio) => {
+                let mut config = String::new();
+                for byte in audio.audio_specific_config() {
+                    write!(config, "{byte:02X}").expect("writing to a string");
+                }
+                let parameters = format!(
+                    "a=fmtp:{payload} streamtype=5;profile-level-id=41;mode=AAC-hbr;config={config};\
+                     sizeLength=13;indexLength=3;indexDeltaLength=3;constantDuration={}\r\n",
+                    AacStream::FRAME_SAMPLES,
+                );
+                let channels = if audio.channels() == 1 { "/1" } else { "/2" };
+                ("audio", channels, parameters)
+            }
+
             // Even a mono stream uses a two-channel rtpmap. Describe
             // the actual signal separately for this fixed session.
             //~ models rfc7587#7
@@ -191,31 +230,32 @@ impl Pair {
 impl Rtp {
     /// Check the largest packet even for a preview. A preview never needs
     /// permission to transmit, and the sender must check it before binding.
-    fn audio(&self, audio: OpusStream) -> Result<Stream, Box<dyn Error>> {
-        let needed = audio.minimum_datagram_bytes();
+    fn audio(&self, stream: Stream) -> Result<Stream, Box<dyn Error>> {
+        let (codec, needed) = match &stream {
+            Stream::Aac(audio) => ("AAC", audio.minimum_datagram_bytes()),
+            Stream::Opus(audio) => ("Opus", audio.minimum_datagram_bytes()),
+            _ => return Ok(stream),
+        };
         if self.datagram_bytes < needed {
             return Err(Files::wrong(&format!(
-                "an Opus packet must fit in one datagram. Use --datagram-bytes {needed} or larger"
+                "an {codec} packet must fit in one datagram. Use --datagram-bytes {needed} or larger"
             )));
         }
-        if self.payload.include_trimmed {
-            return Ok(Stream::Opus(audio.include_trimmed()));
+        if self.include_trimmed {
+            return Ok(match stream {
+                Stream::Aac(audio) => Stream::Aac(audio.include_trimmed()),
+                Stream::Opus(audio) => Stream::Opus(audio.include_trimmed()),
+                _ => stream,
+            });
         }
         if !self.plan
-            && let Some(warning) = Self::trims(&audio)
+            && let Some(warning) = stream.trims()
         {
             return Err(Files::wrong(&format!(
                 "{warning}. Use --include-trimmed only if the receiver may hear them"
             )));
         }
-        Ok(Stream::Opus(audio))
-    }
-
-    fn trims(audio: &OpusStream) -> Option<String> {
-        let before = audio.pre_skip();
-        let after = audio.end_trim();
-        (before != 0 || after != 0)
-            .then(|| format!("Ogg hides {before} leading and {after} trailing samples per channel"))
+        Ok(stream)
     }
 
     pub(crate) fn run(&self, out: &mut impl Write) -> Result<ExitCode, Box<dyn Error>> {
@@ -229,6 +269,8 @@ impl Rtp {
         let minimum = if self.payload.opus {
             // Fixed header, TOC byte and at least one byte of frame data.
             14
+        } else if self.payload.aac {
+            u16::try_from(AacHbr::datagram_len(1)?)?
         } else if self.payload.h264 {
             H264::MIN_DATAGRAM_BYTES
         } else {
@@ -243,13 +285,15 @@ impl Rtp {
         let source = self.file.open_tracks(None)?;
         let selected = if self.tracks.video {
             source.only(Kind::Video)
-        } else if self.payload.opus && self.tracks.track.is_none() {
+        } else if (self.payload.opus || self.payload.aac) && self.tracks.track.is_none() {
             source.only(Kind::Audio)
         } else {
             source.keep(self.tracks.track)
         };
         let stream = if self.payload.opus {
-            self.audio(selected.prepare_opus()?)?
+            self.audio(Stream::Opus(selected.prepare_opus()?))?
+        } else if self.payload.aac {
+            self.audio(Stream::Aac(selected.prepare_aac()?))?
         } else if self.payload.h264 {
             Stream::H264(selected.prepare_h264()?)
         } else {
@@ -331,6 +375,22 @@ impl Rtp {
                 )?;
                 video.caveats()
             }
+            Stream::Aac(audio) => {
+                writeln!(
+                    out,
+                    "one AAC-LC frame per datagram ({} bytes needed, {limit}-byte limit)",
+                    audio.minimum_datagram_bytes()
+                )?;
+                writeln!(
+                    out,
+                    "copies AAC-LC track {} of {} directly, {} packets in {}/{rate} s",
+                    audio.track(),
+                    Plain(name),
+                    audio.packets(),
+                    audio.encoded_samples()
+                )?;
+                &[]
+            }
             Stream::Opus(audio) => {
                 writeln!(
                     out,
@@ -345,17 +405,17 @@ impl Rtp {
                     audio.packets(),
                     audio.encoded_samples()
                 )?;
-                if let Some(warning) = Self::trims(audio) {
-                    writeln!(out, "{warning}")?;
-                    if self.payload.include_trimmed {
-                        writeln!(out, "sends those samples too (--include-trimmed)")?;
-                    } else {
-                        writeln!(out, "sending requires --include-trimmed")?;
-                    }
-                }
                 &[]
             }
         };
+        if let Some(warning) = stream.trims() {
+            writeln!(out, "{warning}")?;
+            if self.include_trimmed {
+                writeln!(out, "sends those samples too (--include-trimmed)")?;
+            } else {
+                writeln!(out, "sending requires --include-trimmed")?;
+            }
+        }
         for caveat in caveats {
             writeln!(out, "{caveat}")?;
         }

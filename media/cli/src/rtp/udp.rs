@@ -143,6 +143,7 @@ pub(super) fn send(stream: &Stream, pair: Pair, budget: u16) -> Result<(), Box<d
     match stream {
         Stream::Transport { plan, .. } => plan.send_mp2t(&mut sender, initial, budget, transmit)?,
         Stream::H264(video) => video.send_h264(&mut sender, payload, initial, budget, transmit)?,
+        Stream::Aac(audio) => audio.send_aac(&mut sender, payload, initial, budget, transmit)?,
         Stream::Opus(audio) => audio.send_opus(&mut sender, payload, initial, budget, transmit)?,
     }
     if let Some(start) = origin {

@@ -24,6 +24,7 @@ destination. Some plans encode or copy to temporary storage to get the exact res
 | [Package HLS](#serve-a-video-on-demand-with-hls) | `rmedia hls talk.mp4 stream --segment-duration 1` |
 | [Package DASH](#serve-a-video-on-demand-with-dash) | `rmedia dash talk.mp4 video --video --segment-duration 1` |
 | [Send video over RTP](#send-video-over-rtp) | `rmedia rtp talk.mp4 127.0.0.1:5004 --video --plan` |
+| [Send AAC over RTP](#send-aac-over-rtp) | `rmedia rtp talk.mp4 127.0.0.1:5004 --aac --plan` |
 | [Send Opus over RTP](#send-opus-over-rtp) | `rmedia rtp talk.opus 127.0.0.1:5004 --opus --plan` |
 
 For another workflow, see the [FFmpeg and ffprobe equivalents](#instead-of-ffmpeg-and-ffprobe)
@@ -596,6 +597,53 @@ For this mode `--datagram-bytes` accepts 15 to 65507 bytes. A larger NAL is spli
 across datagrams. Packets are paced by position within the picture over at most
 50 ms. The same one-way network and timing limits apply to both modes.
 
+### Send AAC over RTP
+
+Use `--aac` to copy one MP4 or MOV AAC-LC track to a receiver that accepts
+MPEG4-GENERIC in AAC-hbr mode. Select by number with `--track 1` if the file
+has several audio tracks. Check the preview before sending.
+
+```console
+$ rmedia rtp talk.mp4 127.0.0.1:5004 --aac --plan
+RTP  127.0.0.1:5004  MPEG4-GENERIC/48000  payload type 97
+RTCP  127.0.0.1:5005  sender 800 bit/s  receiver 0 bit/s
+one AAC-LC frame per datagram (90 bytes needed, 1328-byte limit)
+copies AAC-LC track 1 of talk.mp4 directly, 95 packets in 97280/48000 s
+MP4 hides 1024 leading and 256 trailing samples per channel
+sending requires --include-trimmed
+```
+
+RTP sends whole AAC frames. A player can hear samples the MP4 skips, including
+audio outside an edit. Use `--include-trimmed` only if the receiver may hear
+**all** encoded samples. The preview and SDP export never send them.
+
+Write the receiver description and start a player on the same host.
+
+```sh
+rmedia rtp talk.mp4 127.0.0.1:5004 --aac --plan --sdp > audio.sdp
+gst-launch-1.0 filesrc location=audio.sdp ! application/sdp ! sdpdemux rtcp-mode=1 \
+  ! rtpmp4gdepay ! aacparse ! decodebin ! audioconvert ! audioresample ! autoaudiosink
+```
+
+If you accept the trims shown above, send from a second terminal.
+
+```sh
+rmedia rtp talk.mp4 127.0.0.1:5004 --aac --include-trimmed
+```
+
+The input must have one continuous, enabled mono or stereo track at 44.1 or
+48 kHz with one AAC-LC configuration. Each frame contains 1024 samples per
+channel. A single sample-aligned playback edit and a short final duration
+are counted together. The sender refuses conflicting durations and any
+`iTunSMPB` marker in the movie metadata, even if unrelated to the selected
+track. It checks that every frame fits inside one media data box, up to
+65,536 nonempty boxes. It checks the setup and timing without decoding audio.
+
+The payload contains one raw frame without ADTS. Each frame must fit the
+8191-byte size field and the datagram budget after 16 bytes of headers.
+The default budget leaves 1312 bytes for audio. The SDP carries the complete
+`AudioSpecificConfig` in hex and uses the sample rate as the RTP clock.
+
 ### Send Opus over RTP
 
 Preview the only audio track in an Ogg Opus file. Add `--track 0` to choose a track
@@ -661,7 +709,7 @@ says whether any packet carries stereo. A description alone never sends audio.
 Use the same address, port and track when sending from a second terminal. The file
 describes the receiving endpoint with `a=recvonly`, 800 bit/s for sender reports and
 zero receiver bandwidth. MPEG-TS uses payload type 33. Both video modes use a 90 kHz
-clock and Opus uses 48 kHz. The port pair is implicit.
+clock. AAC uses its sample rate and Opus uses 48 kHz. The port pair is implicit.
 There is no scheduled start or stop. Each export uses a fresh session ID and a private
 placeholder origin to keep the sending host and username out of the description.
 IPv6 zone identifiers cannot be represented.
@@ -1393,6 +1441,7 @@ what the file only says from what was worked out from its frames.
 |---|---|
 | `ffprobe -show_programs -of json news.ts` | `rmedia inspect news.ts --json` |
 | `ffmpeg -i talk.mp4 -map 0:v:0 -c copy -f mpegts video.ts` | `rmedia extract talk.mp4 video.ts --track 0` |
+| `ffmpeg -re -i talk.mp4 -map 0:a:0 -c copy -f rtp rtp://127.0.0.1:5004` | [Check hidden samples first](#send-aac-over-rtp) with `rmedia rtp talk.mp4 127.0.0.1:5004 --aac --plan` |
 | `ffmpeg -re -i talk.opus -map 0:a:0 -c copy -f rtp rtp://127.0.0.1:5004` | [Check hidden samples first](#send-opus-over-rtp) with `rmedia rtp talk.opus 127.0.0.1:5004 --opus --plan` |
 | `ffmpeg -re -i talk.mp4 -map 0:v:0 -c copy -f rtp rtp://127.0.0.1:5004` | `rmedia rtp talk.mp4 127.0.0.1:5004 --video --h264` |
 | `ffmpeg -re -i talk.mp4 -map 0:v:0 -c copy -f rtp_mpegts rtp://127.0.0.1:5004` | `rmedia rtp talk.mp4 127.0.0.1:5004 --video` |

@@ -331,10 +331,11 @@ and makes thumbnails of video and images.
   AVC video. Both check the name before reading a pipe. DASH refuses damaged sources.
   HLS refuses to publish from a damaged pipe and can report damage on a named input.
   `files.rs` handles opening a source and making a new file, either of which can be a pipe.
-  `rtp` sends one prepared MP2T plan, `AvcStream` (`--h264`) or `OpusStream` (`--opus`)
+  `rtp` sends one prepared MP2T plan, `AvcStream` (`--h264`), `AacStream` (`--aac`) or `OpusStream` (`--opus`)
   to one unicast listener over UDP. `Stream::mapping` supplies the same encoding, payload type
   and clock for live sends, the preview and SDP. H.264 uses dynamic type 96 and in-band
-  parameter sets. Opus uses type 111, a 48 kHz clock and one packet per datagram. The CLI
+  parameter sets. AAC-hbr uses type 97, the codec sample rate and the full configuration
+  in hex. Opus uses type 111, a 48 kHz clock and one packet per datagram. The CLI
   checks the largest packet and any permission to send trimmed audio before binding.
   The pure schedule
   in `cli/src/rtp/schedule.rs` drives nonblocking sends in `udp.rs`. The odd port carries

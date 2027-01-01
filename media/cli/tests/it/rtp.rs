@@ -191,6 +191,14 @@ fn a_bad_destination_or_datagram_limit_leaves_stdin_unread() {
             2,
         );
     }
+    for limit in ["0", "16", "65508"] {
+        rejected_before_reading(
+            &folder,
+            &["rtp", "-", "[::1]:5004", "--aac", "--datagram-bytes", limit],
+            "error: use --datagram-bytes from 17 through 65507\n",
+            2,
+        );
+    }
     for limit in ["0", "199", "65508"] {
         rejected_before_reading(
             &folder,
@@ -470,17 +478,21 @@ fn opus_previews_both_trims_and_requires_consent_before_sending() {
 }
 
 #[test]
-fn opus_and_video_options_cannot_be_mixed() {
+fn audio_and_video_options_cannot_be_mixed() {
     let args = ["rtp", "talk.mp4", "[::1]:5004", "--plan"];
     let error = run(&[args.as_slice(), &["--include-trimmed"]].concat());
     assert_eq!(error.2, Some(2));
     assert!(
-        error.1.contains("--opus") && !error.1.contains("--video"),
+        error.1.contains("--opus") && error.1.contains("--aac") && !error.1.contains("--video"),
         "{error:?}"
     );
     for flags in [
         &["--opus", "--h264"][..],
         &["--opus", "--video"],
+        &["--aac", "--video"],
+        &["--aac", "--h264"],
+        &["--aac", "--opus"],
+        &["--aac", "--json"],
         &["--video", "--include-trimmed"],
         &["--track", "0", "--include-trimmed"],
         &["--track", "0", "--h264", "--include-trimmed"],
@@ -571,4 +583,142 @@ fn opus_keeps_the_encoded_packets_and_uses_the_48_khz_clock() {
     assert_eq!(&report[24..28], &480_u32.to_be_bytes());
     assert_eq!(&report[56..60], &[0x81, 203, 0, 1]);
     assert!(receive(&control).is_none());
+}
+
+#[test]
+fn aac_signals_the_original_setup_and_preflights_before_sending() {
+    let (media, control) = ports();
+    let destination = media.local_addr().unwrap().to_string();
+    let args = ["rtp", "talk.mp4", &destination, "--aac"];
+    let preview = with_watchdog(&[args.as_slice(), &["--plan"]].concat());
+    assert_eq!(preview.2, Some(0), "{preview:?}");
+    assert!(preview.0.contains("90 bytes needed"));
+    assert!(preview.0.contains("95 packets in 97280/48000 s"));
+    let warning = "MP4 hides 1024 leading and 256 trailing samples per channel";
+    assert!(preview.0.contains(warning));
+    assert!(preview.0.ends_with("sending requires --include-trimmed\n"));
+    let refused = with_watchdog(&args);
+    assert_eq!(refused.2, Some(2), "{refused:?}");
+    assert!(refused.1.contains(warning) && refused.1.contains("--include-trimmed"));
+    for flags in [
+        &["--plan"][..],
+        &["--plan", "--sdp"],
+        &["--include-trimmed"],
+    ] {
+        let small = [args.as_slice(), &["--datagram-bytes", "89"], flags].concat();
+        let error = with_watchdog(&small);
+        assert_eq!(error.2, Some(2), "{error:?}");
+        assert!(error.1.contains("--datagram-bytes 90"));
+    }
+    let sdp = with_watchdog(
+        &[
+            args.as_slice(),
+            &["--track", "1", "--plan", "--sdp", "--datagram-bytes", "90"],
+        ]
+        .concat(),
+    );
+    assert_eq!(sdp.2, Some(0), "{sdp:?}");
+    let expected = [
+        &format!("m=audio {} RTP/AVP 97", media.local_addr().unwrap().port()),
+        "b=RS:800",
+        "b=RR:0",
+        "a=rtpmap:97 MPEG4-GENERIC/48000/1",
+        "a=fmtp:97 streamtype=5;profile-level-id=41;mode=AAC-hbr;config=118856E500;sizeLength=13;indexLength=3;indexDeltaLength=3;constantDuration=1024",
+        "a=recvonly",
+        "",
+    ].join("\r\n");
+    assert!(sdp.0.ends_with(&expected), "{sdp:?}");
+    for (file, track) in [
+        ("talk.mp4", "0"),
+        ("talk.frag.mp4", "1"),
+        ("talk.opus", "0"),
+    ] {
+        let failed = with_watchdog(&[
+            "rtp",
+            file,
+            &destination,
+            "--aac",
+            "--track",
+            track,
+            "--include-trimmed",
+        ]);
+        assert_eq!(failed.2, Some(1), "{failed:?}");
+        assert_eq!(failed.0, "");
+    }
+    let place = folder(&["talk.mp4"]);
+    let bytes = std::fs::read(place.path().join("talk.mp4")).unwrap();
+    let piped = pipe(
+        &place,
+        &["rtp", "-", &destination, "--aac", "--plan"],
+        &bytes,
+    );
+    assert_eq!(piped.2, Some(0), "{piped:?}");
+    assert_eq!(
+        piped.0,
+        preview.0.replace("talk.mp4", "piped input").as_bytes()
+    );
+    assert!(receive(&media).is_none());
+    assert!(receive(&control).is_none());
+}
+
+#[test]
+fn aac_udp_preserves_access_units_and_counts_both_au_headers_in_reports() {
+    let (media, control) = ports();
+    let destination = media.local_addr().unwrap().to_string();
+    let args = [
+        "rtp",
+        "talk.mp4",
+        &destination,
+        "--aac",
+        "--include-trimmed",
+        "--datagram-bytes",
+        "90",
+    ];
+    let preview = with_watchdog(&[args.as_slice(), &["--plan"]].concat());
+    assert_eq!(preview.2, Some(0), "{preview:?}");
+    assert!(preview.0.contains("sends those samples too"));
+    assert_eq!(with_watchdog(&args), preview);
+
+    let place = folder(&["talk.mp4"]);
+    let path = place.path().join("talk.mp4");
+    let bytes = std::fs::read(&path).unwrap();
+    let source = media::open(path).unwrap();
+    let media::Stored::Mp4(stored) = source.stored() else {
+        panic!()
+    };
+    let frames = stored
+        .samples
+        .iter()
+        .filter(|s| s.track == 1)
+        .flat_map(|s| s.packets());
+    let mut first = None;
+    let mut octets = 0_u32;
+    for (i, sample) in (0_u16..).zip(frames) {
+        let data = receive(&media).unwrap();
+        assert!(data.len() <= 90);
+        let packet = Packet::decode(&data).unwrap();
+        let head = packet.header;
+        let start = first.get_or_insert(head);
+        assert_eq!(head.ssrc, start.ssrc);
+        assert_eq!(head.sequence, start.sequence.wrapping_add(i));
+        assert_eq!(
+            head.timestamp,
+            start.timestamp.wrapping_add(u32::from(i) * 1024)
+        );
+        let frame = media::rtp::AacHbr::read_single(&packet, 97).unwrap();
+        let pos = sample.payload.ranges().next().unwrap();
+        let begin = usize::try_from(pos.start).unwrap();
+        let end = usize::try_from(pos.end).unwrap();
+        assert_eq!(frame.bytes(), &bytes[begin..end]);
+        octets += u32::try_from(end - begin + 4).unwrap();
+    }
+    assert!(receive(&media).is_none());
+    let report = std::iter::from_fn(|| receive(&control)).last().unwrap();
+    let start = first.unwrap();
+    assert_eq!(&report[4..8], &start.ssrc.to_be_bytes());
+    let stamp = u32::from_be_bytes(report[16..20].try_into().unwrap());
+    assert!(stamp.wrapping_sub(start.timestamp) >= 94 * 1024 + 2399);
+    assert_eq!(&report[20..24], &95_u32.to_be_bytes());
+    assert_eq!(&report[24..28], &octets.to_be_bytes());
+    assert_eq!(&report[56..60], &[0x81, 203, 0, 1]);
 }
