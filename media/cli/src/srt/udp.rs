@@ -31,6 +31,15 @@ pub(super) struct Delivery {
     pub(super) repairs: u64,
 }
 
+/// Check the same deadline before sending and after receiving.
+fn connecting(elapsed: Duration) -> Result<(), &'static str> {
+    if elapsed >= CONNECT {
+        Err("SRT listener did not complete the handshake within 3 seconds")
+    } else {
+        Ok(())
+    }
+}
+
 /// All datagrams share the local caller port and one monotonic origin.
 struct Flow {
     /// Connected to filter feedback by the listener's endpoint.
@@ -87,9 +96,11 @@ impl Flow {
         Ok(())
     }
 
-    fn read(&mut self) -> io::Result<Option<Packet<'_>>> {
+    /// Timestamp after the socket read. A short datagram still consumes one
+    /// slot in a read batch, so it cannot masquerade as an empty queue.
+    fn read(&mut self) -> io::Result<Option<(Duration, &[u8])>> {
         match self.socket.recv(&mut self.incoming) {
-            Ok(len) => Ok(Packet::decode(&self.incoming[..len]).ok()),
+            Ok(len) => Ok(Some((self.start.elapsed(), &self.incoming[..len]))),
             Err(error)
                 if matches!(
                     error.kind(),
@@ -116,9 +127,7 @@ impl Flow {
         let mut retry = Duration::ZERO;
         loop {
             let now = self.start.elapsed();
-            if now >= CONNECT {
-                return Err("SRT listener did not complete the handshake within 3 seconds".into());
-            }
+            connecting(now)?;
             if now >= retry {
                 let Some(request) = caller.request(now) else {
                     return Err("missing SRT handshake request".into());
@@ -126,7 +135,11 @@ impl Flow {
                 self.write(&request)?;
                 retry = now + RETRY;
             }
-            if let Some(packet) = self.read()? {
+            if let Some((received, bytes)) = self.read()? {
+                connecting(received)?;
+                let Ok(packet) = Packet::decode(bytes) else {
+                    continue;
+                };
                 if caller.receive(&packet)? {
                     if let Some(connection) = caller.connection() {
                         return Ok(connection);
@@ -152,10 +165,19 @@ impl Flow {
     /// Limit each turn's reads so feedback cannot starve timers or media.
     fn service(&mut self, sender: &mut Sender, goal: Goal) -> io::Result<()> {
         loop {
+            let mut empty = false;
             for _ in 0..16 {
-                let now = self.start.elapsed();
-                let Some(packet) = self.read()? else { break };
-                if let Some(reply) = sender.receive(now, &packet).map_err(io::Error::other)? {
+                let Some((received, bytes)) = self.read()? else {
+                    empty = true;
+                    break;
+                };
+                let Ok(packet) = Packet::decode(bytes) else {
+                    continue;
+                };
+                if let Some(reply) = sender
+                    .receive(received, &packet)
+                    .map_err(io::Error::other)?
+                {
                     self.write(&reply)?;
                 }
             }
@@ -168,7 +190,8 @@ impl Flow {
                         "SRT delivery fell behind the media clock",
                     ));
                 }
-                Action::Wait(until) => self.wait_until(until),
+                Action::Wait(until) if empty => self.wait_until(until),
+                Action::Wait(_) => (),
                 Action::Poll => {
                     if let Some(packet) = sender.poll(now).map_err(io::Error::other)? {
                         self.write(&packet)?;
@@ -280,4 +303,34 @@ pub(super) fn send(
         messages,
         repairs: flow.repairs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_at_the_deadline_is_already_late() {
+        assert!(connecting(CONNECT.saturating_sub(Duration::from_nanos(1))).is_ok());
+        assert!(connecting(CONNECT).is_err());
+        assert!(connecting(CONNECT + RETRY).is_err());
+    }
+
+    #[test]
+    fn short_datagrams_are_distinct_from_an_empty_socket() {
+        let listener = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut flow = Flow::open(listener.local_addr().unwrap()).unwrap();
+        let destination = flow.socket.local_addr().unwrap();
+        assert_eq!(flow.read().unwrap(), None);
+        listener.send_to(&[0; 8], destination).unwrap();
+        let limit = Instant::now() + Duration::from_secs(3);
+        loop {
+            assert!(Instant::now() < limit);
+            if let Some((_, bytes)) = flow.read().unwrap() {
+                assert_eq!(bytes, [0; 8]);
+                break;
+            }
+            thread::yield_now();
+        }
+    }
 }

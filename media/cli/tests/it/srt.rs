@@ -49,7 +49,29 @@ fn induction(socket: &UdpSocket) -> Handshake {
     hello
 }
 
-fn establish(socket: &UdpSocket) -> Handshake {
+fn repeated(packet: &Packet<'_>, previous: &[u8]) -> bool {
+    matches!(
+        packet.header,
+        Header::Control {
+            kind: control::HANDSHAKE,
+            ..
+        }
+    ) && packet.destination == 0
+        && packet.payload == previous
+}
+
+fn after_retries(socket: &UdpSocket, previous: &[u8]) -> Vec<u8> {
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let data = read(socket);
+        if !repeated(&Packet::decode(&data).unwrap(), previous) {
+            return data;
+        }
+    }
+}
+
+fn establish(socket: &UdpSocket, window: u32) -> (Handshake, Vec<u8>) {
     let hello = induction(socket);
     let challenge = Handshake {
         version: 5,
@@ -68,7 +90,7 @@ fn establish(socket: &UdpSocket) -> Handshake {
         socket,
         Packet::control(control::HANDSHAKE, 0, 1, hello.socket, &bytes),
     );
-    let data = read(socket);
+    let data = after_retries(socket, &hello.to_bytes().unwrap());
     let conclusion = Packet::decode(&data).unwrap();
     assert_eq!(conclusion.destination, 0);
     let (field, tail) = Handshake::read(conclusion.payload).unwrap();
@@ -90,6 +112,7 @@ fn establish(socket: &UdpSocket) -> Handshake {
         extension: 1,
         socket: LISTENER,
         mtu: 500,
+        window,
         ..field
     }
     .to_bytes()
@@ -110,7 +133,7 @@ fn establish(socket: &UdpSocket) -> Handshake {
         socket,
         Packet::control(control::HANDSHAKE, 0, 2, hello.socket, &reply),
     );
-    hello
+    (hello, conclusion.payload.to_vec())
 }
 
 fn acknowledge(socket: &UdpSocket, id: u32, next: u32, serial: u32) {
@@ -157,7 +180,7 @@ fn live_transport_recovers_the_last_packet_before_shutdown() {
             "150",
         ])
     });
-    let hello = establish(&socket);
+    let (hello, conclusion) = establish(&socket, 8192);
     let mut stream = Vec::new();
     let mut next = hello.initial;
     let mut index = 0;
@@ -166,7 +189,7 @@ fn live_transport_recovers_the_last_packet_before_shutdown() {
     let start = Instant::now();
     loop {
         assert!(start.elapsed() < Duration::from_secs(10));
-        let data = read(&socket);
+        let data = after_retries(&socket, &conclusion);
         let packet = Packet::decode(&data).unwrap();
         assert_eq!(packet.destination, LISTENER);
         match packet.header {
@@ -249,10 +272,15 @@ fn explicit_rejection_ends_the_handshake_without_sending_media() {
     assert_eq!(out, "");
     assert!(err.contains("rejected the call with code 1002"), "{err}");
     socket.set_nonblocking(true).unwrap();
-    assert_eq!(
-        socket.recv(&mut [0; 1500]).unwrap_err().kind(),
-        ErrorKind::WouldBlock
-    );
+    let original = hello.to_bytes().unwrap();
+    let mut buf = [0; 1500];
+    loop {
+        match socket.recv(&mut buf) {
+            Ok(n) => assert!(repeated(&Packet::decode(&buf[..n]).unwrap(), &original)),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+            Err(error) => panic!("{error}"),
+        }
+    }
 }
 
 #[test]
@@ -384,10 +412,14 @@ fn closed_window_is_bounded_even_after_the_first_message_was_acknowledged() {
             "150",
         ])
     });
-    let hello = establish(&socket);
-    let data = read(&socket);
+    let (hello, conclusion) = establish(&socket, 1);
+    let data = after_retries(&socket, &conclusion);
     let first = Packet::decode(&data).unwrap();
     assert!(matches!(first.header, Header::Data { .. }));
+    // A batch of short datagrams must not delay the valid feedback.
+    for _ in 0..32 {
+        socket.send(&[0; 12]).unwrap();
+    }
     let body = Measurements {
         next: (hello.initial + 1) & 0x7fff_ffff,
         rtt: 100,
