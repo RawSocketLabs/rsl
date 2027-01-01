@@ -62,9 +62,9 @@ impl Cli {
 }
 
 impl Command {
-    fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
+    fn run(&self, out: &mut impl Write) -> Result<ExitCode, Box<dyn Error>> {
         let request = match self {
-            Self::Inspect(inspect) => return inspect.run(out),
+            Self::Inspect(inspect) => return inspect.run(out).map(|()| ExitCode::SUCCESS),
             Self::Run(run) => return run.run(out),
             Self::Cut(cut) => cut.request(),
             Self::Remux(remux) => remux.request(),
@@ -73,7 +73,8 @@ impl Command {
             Self::Convert(convert) => convert.request(),
             Self::Thumbnail(thumbnail) => thumbnail.request(),
         }?;
-        self.execute(&mut Output::new(out, request))
+        self.execute(&mut Output::new(out, request))?;
+        Ok(ExitCode::SUCCESS)
     }
 
     fn execute(&self, out: &mut Output<'_>) -> Result<(), Box<dyn Error>> {
@@ -100,8 +101,12 @@ fn main() -> ExitCode {
     let cli = Cli::read();
     let mut out = io::stdout().lock();
     let done = cli.command.run(&mut out);
-    let Err(error) = done.and_then(|()| Ok(out.flush()?)) else {
-        return ExitCode::SUCCESS;
+    let error = match done.and_then(|status| {
+        out.flush()?;
+        Ok(status)
+    }) {
+        Ok(status) => return status,
+        Err(error) => error,
     };
     // Whoever read the output has seen enough, as `head` does. Faults of files are `media::Error`s.
     let output = error.downcast_ref::<io::Error>();

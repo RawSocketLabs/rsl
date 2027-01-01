@@ -102,6 +102,9 @@ pub(crate) enum Selection {
 }
 
 impl Selection {
+    /// Maximum explicit list length on both save and replay.
+    pub(super) const LIMIT: usize = 4096;
+
     pub(crate) fn new(audio: bool, video: bool, subtitles: bool, tracks: &[u32]) -> Self {
         if audio {
             Self::Audio
@@ -142,7 +145,8 @@ impl Request {
             Task::Video { copy_audio, .. } => copy_audio.as_ref(),
             _ => None,
         };
-        if matches!(selection, Some(Selection::Numbers(numbers)) if numbers.len() > 4096) {
+        if matches!(selection, Some(Selection::Numbers(numbers)) if numbers.len() > Selection::LIMIT)
+        {
             return Err(Files::wrong(
                 "a saved plan accepts at most 4096 track numbers",
             ));

@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use super::Selection;
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
 /// A map must have unique keys even when deserializing into a free-form
@@ -17,6 +18,9 @@ enum Shape {
 
     /// The outcome can have a segment list.
     Expected,
+
+    /// An explicit list of track indexes. Limit its length before allocation.
+    Tracks,
 
     /// An array of segment objects, never null.
     Segments,
@@ -42,7 +46,7 @@ impl<'de> DeserializeSeed<'de> for Shape {
 
     fn deserialize<D: Deserializer<'de>>(self, input: D) -> Result<(), D::Error> {
         match self {
-            Self::Segments => input.deserialize_seq(self),
+            Self::Segments | Self::Tracks => input.deserialize_seq(self),
             Self::Any => input.deserialize_any(self),
             _ => input.deserialize_map(self),
         }
@@ -55,6 +59,7 @@ impl<'de> Visitor<'de> for Shape {
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Segments => "an array of segments",
+            Self::Tracks => "an array of track numbers",
             Self::Any => "a JSON value",
             _ => "a JSON object",
         })
@@ -66,6 +71,7 @@ impl<'de> Visitor<'de> for Shape {
             let shape = match (self, key.as_str()) {
                 (Self::Document, "expected") => Self::Expected,
                 (Self::Expected, "segments") => Self::Segments,
+                (_, "numbers") => Self::Tracks,
                 (Self::Document, "source") | (Self::Segment, "bytes" | "end") => Self::Object,
                 _ => Self::Any,
             };
@@ -83,7 +89,20 @@ impl<'de> Visitor<'de> for Shape {
         } else {
             Self::Any
         };
-        while items.next_element_seed(element)?.is_some() {}
+        if matches!(self, Self::Tracks) {
+            for _ in 0..Selection::LIMIT {
+                if items.next_element::<u32>()?.is_none() {
+                    return Ok(());
+                }
+            }
+            if items.next_element::<u32>()?.is_some() {
+                return Err(S::Error::custom(
+                    "a saved plan accepts at most 4096 track numbers",
+                ));
+            }
+        } else {
+            while items.next_element_seed(element)?.is_some() {}
+        }
         Ok(())
     }
 

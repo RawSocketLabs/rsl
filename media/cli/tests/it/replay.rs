@@ -302,7 +302,7 @@ fn replay_needs_file_names_and_rejects_excessive_track_lists() {
     let mut plan = original;
     plan["request"]["task"]["tracks"]["numbers"] = json!(vec![0; 4097]);
     let (out, error, status) = check(&folder, &plan, false);
-    assert_eq!(status, Some(2));
+    assert_eq!(status, Some(1));
     assert_eq!(out, "");
     assert!(error.contains("4096"), "{error}");
     assert!(!folder.path().join("video.mp4").exists());
@@ -331,4 +331,51 @@ fn positional_arrays_cannot_replace_named_fields() {
         *pair = json!([pair[a], pair[b]]);
         assert_eq!(check(&folder, &wrong, true).2, Some(1), "{key}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn errors_must_not_be_appended_to_the_source_or_the_plan() {
+    let folder = folder(&["talk.mp4"]);
+    let saved = save(&folder, &["remux", "talk.mp4", "new.mkv"]);
+    let path = folder.path().join("job.json");
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    for name in ["job.json", "talk.mp4"] {
+        let original = folder.path().join(name);
+        let bytes = fs::read(&original).unwrap();
+        let alias = original.with_extension("alias");
+        fs::hard_link(original, &alias).unwrap();
+        for flags in [&[][..], &["--plan"][..]] {
+            for both in [true, false] {
+                let file = fs::OpenOptions::new().append(true).open(&alias).unwrap();
+                let mut command = super::rmedia(&["run", "job.json"]);
+                if both {
+                    command.stdout(file.try_clone().unwrap());
+                }
+                let output = command
+                    .current_dir(folder.path())
+                    .args(flags)
+                    .stderr(file)
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(1));
+                assert_eq!(output.stdout, b"");
+                assert_eq!(fs::read(&alias).unwrap(), bytes);
+                assert!(!folder.path().join("new.mkv").exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn excessive_track_counts_stop_before_parsing_the_rest_of_the_document() {
+    let folder = folder(&[]);
+    let mut text = String::from(r#"{"request":{"task":{"tracks":{"numbers":["#);
+    text.push_str(&"0,".repeat(4097));
+    text.push_str("bad input");
+    fs::write(folder.path().join("job.json"), text).unwrap();
+    let (out, error, code) = run_in(&folder, &["run", "job.json"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(out, "");
+    assert!(error.contains("4096"), "{error}");
 }

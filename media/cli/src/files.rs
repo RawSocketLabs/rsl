@@ -196,7 +196,22 @@ impl Place {
     /// Whether standard output is the source, as after `>>`, so that even a text report would damage it. What can't be
     /// found out is no reason to refuse, and only Unix can tell.
     pub(crate) fn is_into_source(&self) -> bool {
-        let out = Files::out().and_then(|out| out.metadata());
+        self.same_file(Files::out())
+    }
+
+    /// A refusal must not be appended to a protected file through stderr.
+    pub(crate) fn is_stderr(&self) -> bool {
+        #[cfg(unix)]
+        {
+            let stderr = io::stderr();
+            self.same_file(stderr.as_fd().try_clone_to_owned().map(File::from))
+        }
+        #[cfg(not(unix))]
+        false
+    }
+
+    fn same_file(&self, stream: io::Result<File>) -> bool {
+        let out = stream.and_then(|out| out.metadata());
         let (Ok(out), Ok(source)) = (out, self.metadata()) else {
             return false;
         };

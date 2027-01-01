@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Parser};
@@ -47,17 +48,28 @@ struct Header {
 }
 
 impl Run {
-    pub(crate) fn run(&self, text: &mut impl Write) -> Result<(), Box<dyn Error>> {
-        if Place::Path(self.file.clone()).is_into_source() {
-            return Err("standard output would be written into the saved plan".into());
+    pub(crate) fn run(&self, text: &mut impl Write) -> Result<ExitCode, Box<dyn Error>> {
+        let plan = Place::Path(self.file.clone());
+        if plan.is_stderr() {
+            return Ok(ExitCode::FAILURE);
         }
         let document = Document::read(&self.file)?;
+
+        // Check stderr before reporting even a conflicting stdout. Both
+        // streams can have been redirected to the same file.
+        if Place::Path(PathBuf::from(&document.request.input)).is_stderr() {
+            return Ok(ExitCode::FAILURE);
+        }
+        if plan.is_into_source() {
+            return Err("standard output would be written into the saved plan".into());
+        }
         let command = document.request.command(self.plan)?;
         let mut out = Output {
             text,
             mode: Mode::Replay(&document),
         };
-        command.execute(&mut out)
+        command.execute(&mut out)?;
+        Ok(ExitCode::SUCCESS)
     }
 }
 
