@@ -48,6 +48,15 @@ pub enum Error {
     /// Extension byte count is not a whole number of words fitting in 16 bits.
     ExtensionSize(usize),
 
+    /// Missing or inconsistent framing for a single complete AAC-hbr frame.
+    AacHeader,
+
+    /// A raw AAC access unit is empty or too long for the 13-bit AU-size.
+    AacLength(usize),
+
+    /// The RTP datagram budget cannot carry the complete AAC frame.
+    AacBudget(u16),
+
     /// Missing NAL header or fragment header.
     H264Header,
 
@@ -102,6 +111,9 @@ impl fmt::Display for Error {
             Self::ExtensionSize(n) => {
                 write!(f, "{n} bytes do not fit the RTP extension word count")
             }
+            Self::AacHeader => f.write_str("expected one complete marked AAC-hbr frame"),
+            Self::AacLength(n) => write!(f, "AAC-hbr needs 1 to 8191 frame bytes, got {n}"),
+            Self::AacBudget(n) => write!(f, "{n} bytes cannot carry the complete AAC-hbr packet"),
             Self::H264Header => f.write_str("incomplete H.264 payload header"),
             Self::H264Type(kind) => {
                 write!(f, "unexpected H.264 type {kind} in non-interleaved mode")

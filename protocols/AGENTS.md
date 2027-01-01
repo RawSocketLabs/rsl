@@ -140,7 +140,7 @@ corpus name once compliance tracking is wired.
 | `application/rtltcp` | application | functional (greeting + command codec, blocking client) | — (no RFC) |
 | `application/dash` | application | dev (static MPD with numbered fragmented MP4 segments) | `dash` (ISO/IEC 23009-1) |
 | `application/hls` | application | dev (VOD byte ranges in fragmented MP4 or MPEG-TS) | `hls` (RFC 8216) |
-| `application/rtp` | application | dev (borrowed media packets, MP2T, H.264 mode 1 and compound sender reports) | `rtp` (RFC 3550, 3551, 2250, 6184) |
+| `application/rtp` | application | dev (borrowed media packets, MP2T, H.264 mode 1, single-frame AAC-hbr and compound sender reports) | `rtp` (RFC 3550, 3551, 2250, 6184, 3640) |
 | `application/http1` | application | dev (request encoding, a sans-I/O response decoder for `Content-Length`, chunked and read-to-close framing, and a blocking exchange; hand-rolled, not on bnb) | `http1` (RFC 9112) |
 | `application/soap` | application | functional (SOAP 1.2 document/literal reply receiver, mandatory headers and typed faults over the XML codec) | `soap12-part1` (W3C, second edition) |
 | `application/cookie` | application | dev (`Set-Cookie` parsing and a one-host jar with path matching and expiry; no `Domain` handling; hand-rolled, not on bnb) | `cookie` (RFC 6265) |

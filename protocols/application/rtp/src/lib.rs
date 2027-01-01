@@ -5,6 +5,7 @@
 
 extern crate alloc;
 
+mod aac;
 mod error;
 mod h264;
 mod mp2t;
@@ -14,6 +15,7 @@ mod wire;
 
 use alloc::vec::Vec;
 
+pub use aac::AacHbr;
 pub use error::Error;
 pub use h264::{H264, H264Assembler, H264Packets, H264Units, StapA};
 pub use mp2t::Mp2t;

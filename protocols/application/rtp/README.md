@@ -59,6 +59,34 @@ assert_eq!(sender.octet_count(), 3);
 Check the codec framing and datagram limit before sending. This method adds
 a twelve-byte header and leaves the payload intact. It never splits a packet.
 
+## Send raw AAC from MP4
+
+Use one complete access unit per packet in
+[RFC 3640 AAC-hbr mode](https://www.rfc-editor.org/rfc/rfc3640#section-3.3.6).
+Negotiate MPEG4-GENERIC, the sample rate, channel count and `AudioSpecificConfig`
+with the receiver. The size, index and index delta fields have 13, 3 and 3 bits.
+For AAC-LC with 1024 samples per frame, advance the timestamp by 1024
+per packet at the sample rate. Supply raw access units without ADTS.
+
+```rust
+use rtp::{AacHbr, Packet, Sender};
+
+let mut sender = Sender::new(42, 1800);
+let mut out = Vec::new();
+let sample = [0x01, 0x18, 0x20, 0x07]; // Example bytes for framing only.
+let frame = AacHbr::new(7200, &sample)?;
+let packet = frame.prepare(&mut sender, 97, 1200, &mut out)?;
+let received = Packet::decode(packet.bytes())?;
+assert_eq!(AacHbr::read_single(&received, 97)?, frame);
+packet.sent();
+# Ok::<(), rtp::Error>(())
+```
+
+Check `AacHbr::datagram_len` on the largest frame before transmission.
+Each frame must fit its 13-bit byte count and the datagram budget.
+`read_single` checks this sender's subset. A general receiver must also
+handle interleaving, aggregation and fragments.
+
 ## Send MPEG-TS with RTP/AVP
 
 Use `Mp2t` for [payload type 33](https://www.rfc-editor.org/rfc/rfc3551#section-6).
