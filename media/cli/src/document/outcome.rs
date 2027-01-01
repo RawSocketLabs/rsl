@@ -37,6 +37,19 @@ impl<To> Forecast for Plan<To> {
     }
 }
 
+impl Forecast for media::SubtitlePlan {
+    fn forecast(&self) -> impl Serialize {
+        json!({
+            "track": self.track(),
+            "format": self.format().to_string(),
+            "bytes": self.size(),
+            "cues": self.cues(),
+            "first": self.first(),
+            "end": self.end(),
+        })
+    }
+}
+
 impl Forecast for ElementaryPlan {
     fn forecast(&self) -> impl Serialize {
         json!({

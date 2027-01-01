@@ -39,9 +39,18 @@ pub(crate) enum Task {
 
     /// Copy selected tracks, optionally stripping the transport container.
     Extract {
+        /// Which tracks supply the output.
         tracks: Selection,
+
+        /// Write only the transport stream's elementary payload.
         elementary: bool,
+
+        /// Shortest requested MP4 fragment duration.
         fragments: Option<Duration>,
+
+        /// Optional cut on a standalone subtitle export.
+        #[serde(default, skip_serializing_if = "Time::is_empty")]
+        time: Time,
     },
 
     /// Write one playlist and its media.

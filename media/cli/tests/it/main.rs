@@ -16,6 +16,7 @@ mod replay;
 mod rtp;
 mod rtsp;
 mod srt;
+mod subtitle;
 
 /// The program, in the folder with the clips of `media`.
 fn rmedia(arguments: &[&str]) -> Command {
@@ -107,6 +108,7 @@ fn the_readme_shows_what_is_printed() {
         "photo.jpg",
     ];
     let folder = folder(&clips);
+    fs::write(folder.path().join("lecture.mkv"), subtitle::sample()).unwrap();
     let readme = include_str!("../../README.md");
     let examples = readme.split("```console\n$ rmedia ").skip(1);
     let mut count = 0;
@@ -129,7 +131,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 51);
+    assert_eq!(count, 53);
 }
 
 #[test]
@@ -1777,6 +1779,12 @@ fn elementary_extraction_preserves_framing_through_files_and_pipes() {
     assert!(!path.exists());
     assert_eq!(run_in(&folder, &command), planned);
     assert_eq!(fs::read(&path).unwrap(), want);
+
+    // The elementary mode still ignores the name, even a subtitle extension.
+    let mut renamed = command;
+    renamed[2] = "video.srt";
+    assert_eq!(run_in(&folder, &renamed).2, Some(0));
+    assert_eq!(fs::read(folder.path().join("video.srt")).unwrap(), want);
 
     let command = ["extract", "-", "-", "--elementary", "--track", "0"];
     let (out, report, code) = pipe(&folder, &command, &bytes);

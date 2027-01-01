@@ -215,8 +215,10 @@ impl Task {
                 tracks,
                 elementary,
                 fragments,
+                time,
             } => {
                 args.push("extract".into());
+                bounds(args, *time);
                 tracks.arguments(args, false)?;
                 if *elementary {
                     args.push("--elementary".into());

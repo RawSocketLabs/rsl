@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{Args, ValueEnum};
-use media::{Container, Conversion, ElementaryPlan, Image, Plan, Source, Thumbnail};
+use media::{
+    Container, Conversion, ElementaryPlan, Image, Plan, Source, SubtitleFormat, SubtitlePlan,
+    Thumbnail,
+};
 
 use crate::document::{Forecast, Output, Request, Task};
 use crate::with_causes;
@@ -64,6 +67,8 @@ pub(crate) enum FileKind {
     Mkv,
     Webm,
     Ts,
+    Srt,
+    Vtt,
     Wav,
     Flac,
     #[value(alias = "ogg")]
@@ -115,6 +120,22 @@ impl Unnamed for ElementaryPlan<()> {
     }
 
     fn run(named: &ElementaryPlan) -> Result<(), media::Error> {
+        named.run()
+    }
+
+    fn write(&self, out: File) -> Result<(), media::Error> {
+        self.write(out)
+    }
+}
+
+impl Unnamed for SubtitlePlan<()> {
+    type Named = SubtitlePlan;
+
+    fn named(self, path: &Path) -> Result<SubtitlePlan, media::Error> {
+        self.named(path)
+    }
+
+    fn run(named: &SubtitlePlan) -> Result<(), media::Error> {
         named.run()
     }
 
@@ -260,9 +281,11 @@ impl Place {
     }
 }
 
-impl From<FileKind> for Container {
-    fn from(kind: FileKind) -> Self {
-        match kind {
+impl TryFrom<FileKind> for Container {
+    type Error = Box<dyn Error>;
+
+    fn try_from(kind: FileKind) -> Result<Self, Self::Error> {
+        Ok(match kind {
             FileKind::Mp4 => Self::Mp4 { fragments: None },
             FileKind::Mov => Self::QuickTime,
             FileKind::Mkv => Self::Matroska,
@@ -271,7 +294,12 @@ impl From<FileKind> for Container {
             FileKind::Wav => Self::Wav,
             FileKind::Flac => Self::Flac,
             FileKind::Opus => Self::OggOpus { bitrate: None },
-        }
+            FileKind::Srt | FileKind::Vtt => {
+                return Err(Files::wrong(
+                    "use rmedia extract for SubRip or WebVTT output",
+                ));
+            }
+        })
     }
 }
 
@@ -320,7 +348,21 @@ impl Files {
                 }
                 container => Ok(Some(container?)),
             },
-            None => Ok(kind.map(Container::from)),
+            None => kind.map(Container::try_from).transpose(),
+        }
+    }
+
+    /// Extract uses the destination extension for files, and --as only on pipes.
+    pub(crate) fn subtitle_format(
+        &self,
+        kind: Option<FileKind>,
+    ) -> Result<Option<SubtitleFormat>, Box<dyn Error>> {
+        match (self.path()?, kind) {
+            (Some(_), Some(_)) => Err(Self::named_and_as()),
+            (Some(path), None) => Ok(SubtitleFormat::of_name(path)),
+            (None, Some(FileKind::Srt)) => Ok(Some(SubtitleFormat::SubRip)),
+            (None, Some(FileKind::Vtt)) => Ok(Some(SubtitleFormat::WebVtt)),
+            (None, _) => Ok(None),
         }
     }
 

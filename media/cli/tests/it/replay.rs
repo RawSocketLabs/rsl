@@ -805,3 +805,57 @@ fn dash_replays_audio_alone_or_paired_with_exact_coded_and_audible_times() {
         }
     }
 }
+
+#[test]
+fn subtitle_export_replays_only_the_requested_clock_and_byte_count() {
+    let dir = folder(&[]);
+    fs::write(dir.path().join("lecture.mkv"), super::subtitle::sample()).unwrap();
+    let whole = save(
+        &dir,
+        &["extract", "lecture.mkv", "notes.srt", "--subtitles"],
+    );
+    assert!(whole["request"]["task"].get("time").is_none());
+    assert_eq!(whole["expected"]["cues"], 3);
+    assert_eq!(check(&dir, &whole, true).2, Some(0));
+    let saved = save(
+        &dir,
+        &[
+            "extract",
+            "lecture.mkv",
+            "notes.vtt",
+            "--track",
+            "0",
+            "--from",
+            "0.5",
+            "--to",
+            "1.75",
+        ],
+    );
+    let file = dir.path().join("notes.vtt");
+    assert_eq!(
+        saved["request"]["task"]["time"]["from"],
+        json!({"secs": 0,"nanos": 500_000_000})
+    );
+    assert_eq!(
+        saved["expected"],
+        json!({
+            "track":0, "format":"WebVTT", "bytes":105, "cues":2,
+            "first":{"secs":0, "nanos":0}, "end":{"secs":1, "nanos":250_000_000},
+        })
+    );
+    for (path, changed) in [
+        ("/expected/bytes", json!(104)),
+        ("/request/task/time", Value::Null),
+        ("/request/task/time/from", Value::Null),
+    ] {
+        let mut wrong = saved.clone();
+        *wrong.pointer_mut(path).unwrap() = changed;
+        assert_ne!(check(&dir, &wrong, false).2, Some(0), "{path}");
+        assert!(!file.exists());
+    }
+    let dry = check(&dir, &saved, true);
+    assert_eq!(dry.2, Some(0), "{dry:?}");
+    assert!(!file.exists());
+    assert_eq!(check(&dir, &saved, false), dry);
+    assert_eq!(fs::read_to_string(file).unwrap(), super::subtitle::CLIPPED);
+}

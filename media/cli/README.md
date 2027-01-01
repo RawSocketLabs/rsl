@@ -18,6 +18,7 @@ destination. Some plans encode or copy to temporary storage to get the exact res
 | [Copy a time range](#cut-out-a-part) | `rmedia cut talk.mp4 clip.mp4 --from 0.7 --to 1.7` |
 | [Save a plan as JSON](#save-a-plan-as-json) | `rmedia cut talk.mp4 clip.mp4 --from 1 --plan --json > cut.json` |
 | [Check and run a plan](#run-a-saved-plan) | `rmedia run cut.json --plan` then `rmedia run cut.json` |
+| [Export subtitles](#export-subtitles) | `rmedia extract lecture.mkv notes.srt --subtitles` |
 | [Save a frame](#make-a-picture-of-a-video) | `rmedia thumbnail talk.mp4 cover.png --at 1.2 --width 100` |
 | [Resize a video](#resize-a-video) | `rmedia convert talk.mp4 small.mp4 --video h264 --audio copy --width 128` |
 | [Encode AV1 and keep the audio](#convert-video-to-av1) | `rmedia convert talk.mp4 av1.mp4 --video av1 --audio copy` |
@@ -105,7 +106,7 @@ serial number each time it is written.
 | --- | --- | --- |
 | `cut` | `time`, `fragments` | Source `tracks`, actual `range`, `hidden` durations before, between and after visible samples and hidden `bytes` per track, `result` and `caveats` |
 | `remux` | `fragments` | Same as a cut, with `range: null` for the whole source |
-| `extract` | `tracks`, `elementary`, `fragments` | Same as a cut, or `track`, `pid`, PES `packets`, `bytes` and `ends_at_input` for an elementary stream |
+| `extract` | `tracks`, `elementary`, `fragments`, optional subtitle `time` | Same as a cut. Elementary streams have `track`, `pid`, PES `packets`, `bytes` and `ends_at_input`. Text files have `track`, `format`, `cues`, `bytes`, `first` and `end` |
 | `hls` | `time`, `tracks`, `segment_duration`, `mpeg_ts` | `media_name`, a copy plan under `media`, `playlist` text, the `initialization` byte range and each segment's `bytes` and cumulative `end` under `segments` |
 | `dash` | `tracks`, `segment_duration` | `manifest` XML. Video has `media`, `bandwidth`, `presentation_time_offset`, `initialization` and `segments`. Sound has the same fields under `audio`, plus `first_timestamp` and `playback_span` |
 | `video` | `time`, `track`, `codec`, `copy_audio`, optional `width`, `quantizer`, `key_interval`, `fragments` | Same fields as a cut, with the encoded video in `result` |
@@ -252,6 +253,42 @@ copies track 1 of talk.mp4
 
 `--video` and `--subtitles` do the same for those, and `--track 1` takes the one that `rmedia inspect` lists
 under that number. It can be given more than once.
+
+### Export subtitles
+
+Use `rmedia inspect` to find a Matroska `S_TEXT/UTF8` track. If there is only one
+subtitle track, select it with `--subtitles`. Here `lecture.mkv` has three cues.
+Remove `--plan` to write the SubRip file.
+
+```console
+$ rmedia extract lecture.mkv notes.srt --subtitles --plan
+notes.srt  SubRip  3 cues  141 bytes
+subtitles from track 0 of lecture.mkv, first cue at 0:00.125, last end at 0:04.500
+```
+
+To pick a language by track number and write WebVTT for a clip, use `--track`.
+The cue already on screen at 0.5 seconds starts at zero in the new file.
+Both cues stop at the end of the clip. Omit either bound to keep that end open.
+
+```console
+$ rmedia extract lecture.mkv captions.vtt --track 0 --from 0.5 --to 1.75
+captions.vtt  WebVTT  2 cues  105 bytes
+subtitles from track 0 of lecture.mkv, first cue at 0:00.000, last end at 0:01.250
+```
+
+```sh
+rmedia extract lecture.mkv - --track 0 --as vtt > captions.vtt
+```
+
+For a pipe, choose `--as vtt` or `--as srt`. Here `srt` means SubRip.
+The [`srt` command](#send-video-over-srt) sends media over the network.
+
+Both text formats use UTF-8 and LF and preserve gaps and overlaps. SubRip keeps the
+text and rejects a line that could start a new cue. WebVTT escapes `&`, `<` and `>`
+so markup appears as literal text. Each cue needs an explicit positive duration.
+Times must fall on whole milliseconds. The plan checks the entire track, even outside
+the range, before writing. It rejects blank lines within a cue, invalid UTF-8,
+cues over 1 MiB and unsupported tracks such as ASS and bitmap subtitles.
 
 ### Copy H.264 video into a transport stream
 
@@ -1044,7 +1081,7 @@ more than about two milliseconds.
 ## What it can't do yet
 
 - Remux another container into QuickTime, QuickTime into MP4 or Matroska into WebM.
-- Copy tags, chapters or subtitles into another kind of file.
+- Copy tags, chapters or subtitle tracks between different media containers.
 - Convert sound other than FLAC, Opus and integer PCM, or into anything but WAV, FLAC and Ogg Opus.
 - Encode a video with subtitles, or with sound outside an unfragmented MP4. Use `remux` or `cut` to
   keep those tracks with the original video.
@@ -1716,6 +1753,7 @@ what the file only says from what was worked out from its frames.
 | | |
 |---|---|
 | `ffprobe -show_programs -of json news.ts` | `rmedia inspect news.ts --json` |
+| `ffmpeg -i lecture.mkv -map 0:s:0 notes.srt` | `rmedia extract lecture.mkv notes.srt --subtitles` for a single SubRip track |
 | `ffmpeg -i talk.mp4 -map 0:v:0 -c copy -f mpegts video.ts` | `rmedia extract talk.mp4 video.ts --track 0` |
 | `ffmpeg -re -i talk.mp4 -map 0:a:0 -c copy -f rtp rtp://127.0.0.1:5004` | [Check hidden samples first](#send-aac-over-rtp) with `rmedia rtp talk.mp4 127.0.0.1:5004 --aac --plan` |
 | `ffmpeg -re -i talk.opus -map 0:a:0 -c copy -f rtp rtp://127.0.0.1:5004` | [Check hidden samples first](#send-opus-over-rtp) with `rmedia rtp talk.opus 127.0.0.1:5004 --opus --plan` |

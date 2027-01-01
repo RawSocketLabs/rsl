@@ -6,7 +6,9 @@ use std::ops::Bound;
 use std::time::Duration;
 
 use clap::{ArgGroup, Args};
-use media::{Caveat, Container, ElementaryPlan, Kind, Selection, Source};
+use media::{
+    Caveat, Container, ElementaryPlan, Kind, Selection, Source, SubtitleFormat, SubtitlePlan,
+};
 
 use crate::document::{Output, Request, Selection as TracksToSave, Task};
 use crate::files::{FileKind, Files};
@@ -46,6 +48,11 @@ pub(crate) struct Remux {
 /// select one H.264 (avc1) video track and use .ts or --as ts. Planning needs
 /// temporary space for the output.
 ///
+/// For a Matroska `S_TEXT/UTF8` subtitle track, choose .srt or .vtt, or
+/// --as srt or --as vtt on a pipe. Select --subtitles for a single subtitle
+/// track or --track NUMBER. Only these text outputs take --from and --to.
+/// They clip overlapping cues and count times from the start of the range.
+///
 /// For MPEG-TS input, use --elementary with one --track number to copy the
 /// stream without transport headers or timestamps. The destination extension
 /// has no effect in this mode.
@@ -57,8 +64,11 @@ pub(crate) struct Extract {
     #[command(flatten)]
     selection: Tracks,
 
+    #[command(flatten)]
+    time: Time,
+
     /// Extract one MPEG-TS audio or video track in its original elementary framing
-    #[arg(long, conflicts_with_all = ["kind", "fragments"])]
+    #[arg(long, conflicts_with_all = ["kind", "fragments", "from", "to"])]
     elementary: bool,
 }
 
@@ -99,7 +109,7 @@ struct CopyFiles {
 }
 
 /// What time of the source to take.
-#[derive(Args, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Args, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Time {
     /// When to start, as in 1:02:03.5, 1:30 or 90
@@ -158,6 +168,7 @@ impl Extract {
         self.files.files.request(|| Task::Extract {
             tracks: TracksToSave::new(tracks.audio, tracks.video, tracks.subtitles, &tracks.track),
             elementary: self.elementary,
+            time: self.time,
             fragments: self.files.fragments,
         })
     }
@@ -174,6 +185,14 @@ impl Extract {
             let source = files.open_tracks()?;
             let plan = source.elementary(*track)?;
             return files.finish(plan, &source, None, out);
+        }
+        if let Some(format) = self.files.files.subtitle_format(self.files.kind)? {
+            return self.subtitles(format, out);
+        }
+        if !self.time.is_empty() {
+            return Err(Files::wrong(
+                "extract takes --from and --to only for subtitles in .srt or .vtt. Use rmedia cut for a container",
+            ));
         }
         let target = self.files.target()?;
         if target == Some(Container::MpegTs)
@@ -194,6 +213,44 @@ impl Extract {
             job.source.keep(self.selection.track.iter().copied())
         };
         job.finish(&part, out)
+    }
+
+    fn subtitles(
+        &self,
+        format: SubtitleFormat,
+        out: &mut Output<'_>,
+    ) -> Result<(), Box<dyn Error>> {
+        if self.files.fragments.is_some() {
+            return Err(Files::wrong("subtitle files cannot have --fragments"));
+        }
+        let selected = &self.selection;
+        if !selected.subtitles && selected.track.len() != 1 {
+            return Err(Files::wrong(
+                "subtitle files need --subtitles or one --track",
+            ));
+        }
+        let range = self.time.range()?;
+        if self
+            .time
+            .from
+            .into_iter()
+            .chain(self.time.to)
+            .any(|t| !t.subsec_nanos().is_multiple_of(1_000_000))
+        {
+            return Err(Files::wrong("subtitle times need whole milliseconds"));
+        }
+        let files = &self.files.files;
+        if let Some(path) = files.path()? {
+            SubtitlePlan::check_destination(path)?;
+        }
+        let source = files.open_tracks()?;
+        let part = if selected.subtitles {
+            source.only(Kind::Subtitle)
+        } else {
+            source.keep(selected.track.iter().copied())
+        };
+        let plan = part.range(range).subtitles_as(format)?;
+        files.finish(plan, &source, None, out)
     }
 }
 
@@ -234,6 +291,10 @@ impl CopyFiles {
 }
 
 impl Time {
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.from.is_none() && self.to.is_none()
+    }
+
     /// From when to when, where either can be left open.
     pub(crate) fn range(&self) -> Result<(Bound<Duration>, Bound<Duration>), Box<dyn Error>> {
         let from = self.from.unwrap_or_default();
