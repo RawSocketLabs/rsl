@@ -31,32 +31,59 @@ pub(super) enum Action {
 
 /// One active source with a fixed report size and no membership changes.
 pub(super) struct Schedule {
-    /// Deadline of the next compound sender report.
-    next: Duration,
+    /// Start of the current reporting interval.
+    base: Duration,
+
+    /// Randomized delay after the last report or resumption of media.
+    delay: Duration,
+
+    /// How many reports can still include the most recent RTP send.
+    remaining: u8,
 }
 
 impl Schedule {
     pub(super) fn new(random: u32) -> Self {
         Self {
-            next: interval(true, random),
+            base: Duration::ZERO,
+            delay: interval(true, random),
+            remaining: 0,
         }
     }
 
+    /// A sender report may cover media since the previous report or the
+    /// one before it. After both, RR has zero bandwidth in this session.
+    /// Count only datagrams that the socket accepted.
+    //~ models rfc3550#6.4
+    pub(super) fn sent(&mut self, elapsed: Duration) {
+        if self.remaining == 0 {
+            self.base = elapsed;
+        }
+        self.remaining = 2;
+    }
+
     pub(super) fn action(&self, elapsed: Duration, due: Duration) -> Action {
+        let next = self.base.saturating_add(self.delay);
         if elapsed.saturating_sub(due) > MAX_LATE {
             Action::Late
-        } else if elapsed >= self.next {
+        } else if self.remaining > 0 && elapsed >= next {
             Action::Report
         } else if elapsed >= due {
             Action::Media
         } else {
-            Action::Wait(due.min(self.next).saturating_sub(elapsed))
+            let wake = if self.remaining > 0 {
+                due.min(next)
+            } else {
+                due
+            };
+            Action::Wait(wake.saturating_sub(elapsed))
         }
     }
 
     /// Reschedule from the actual send, coalescing missed reports.
     pub(super) fn reported(&mut self, elapsed: Duration, random: u32) {
-        self.next = elapsed.saturating_add(interval(false, random));
+        self.remaining -= 1;
+        self.base = elapsed;
+        self.delay = interval(false, random);
     }
 }
 
@@ -86,9 +113,40 @@ mod tests {
     }
 
     #[test]
+    fn two_reports_exhaust_the_last_send_until_media_resumes() {
+        let middle = 1 << 31;
+        let mut schedule = Schedule::new(middle);
+        let due = Duration::from_secs(20);
+        assert_eq!(schedule.action(Duration::ZERO, due), Action::Wait(due));
+
+        schedule.sent(Duration::ZERO);
+        for ms in [2500, 7500] {
+            let now = Duration::from_millis(ms);
+            assert_eq!(schedule.action(now, due), Action::Report);
+            schedule.reported(now, middle);
+        }
+        for ms in [7500, 12_500, 17_500] {
+            let now = Duration::from_millis(ms);
+            assert_eq!(
+                schedule.action(now, due),
+                Action::Wait(due.checked_sub(now).unwrap())
+            );
+        }
+        assert_eq!(schedule.action(due, due), Action::Media);
+
+        // Only confirmation starts a new regular interval. Another packet
+        // during that interval must leave its deadline in place.
+        schedule.sent(due);
+        schedule.sent(Duration::from_secs(23));
+        let next = Duration::from_secs(25);
+        assert_eq!(schedule.action(next, next), Action::Report);
+    }
+
+    #[test]
     fn a_report_precedes_simultaneous_media_and_late_wakeups_do_not_burst() {
         let middle = 1 << 31;
         let mut schedule = Schedule::new(middle);
+        schedule.sent(Duration::ZERO);
         let due = Duration::from_millis(2500);
         assert_eq!(schedule.action(Duration::ZERO, due), Action::Wait(due));
         assert_eq!(schedule.action(due, due), Action::Report);
@@ -100,6 +158,7 @@ mod tests {
             Action::Late
         );
 
+        schedule.sent(due);
         let late = Duration::from_secs(50);
         assert_eq!(schedule.action(late, due), Action::Late);
         assert_eq!(schedule.action(late, late), Action::Report);

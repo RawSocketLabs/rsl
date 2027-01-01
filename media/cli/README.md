@@ -470,7 +470,8 @@ rmedia rtp talk.mp4 127.0.0.1:5004 --video
 
 - Supply a numeric unicast address and an even RTP port from 2 through 65534. IPv6 uses
   brackets, as in `[::1]:5004`. The next port carries RTCP sender reports, a random
-  per-session canonical name and a final BYE. Both source ports are ephemeral.
+  per-session canonical name and a final BYE. After two reports without fresh media,
+  periodic reports pause until media resumes. Both source ports are ephemeral.
 - Set `--datagram-bytes` to fit the path after IP and UDP headers. MPEG-TS accepts 200 to
   65507 bytes. The default fits a 12-byte RTP header and seven whole 188-byte transport packets.
   A program clock reference starts a new datagram, so many packets are smaller.

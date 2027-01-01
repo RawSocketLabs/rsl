@@ -126,7 +126,11 @@ pub(super) fn send(stream: &Stream, pair: Pair, budget: u16) -> Result<(), Box<d
                     control.send(&reports, pending.sender(), start, false)?;
                     schedule.reported(start.elapsed(), jitter()?);
                 }
-                Action::Media => return media.send(pending.bytes()),
+                Action::Media => {
+                    media.send(pending.bytes())?;
+                    schedule.sent(start.elapsed());
+                    return Ok(());
+                }
                 Action::Late => {
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
@@ -169,6 +173,7 @@ mod tests {
             bytes: Vec::new(),
         };
         let mut schedule = Schedule::new(1 << 31);
+        schedule.sent(Duration::ZERO);
         let due = Duration::from_millis(2500);
         assert_eq!(schedule.action(due, due), Action::Report);
         let report = control.encode(pending.sender(), due, due, false).unwrap();
