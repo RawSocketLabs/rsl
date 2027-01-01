@@ -3,9 +3,9 @@
 # requires-python = ">=3.11"
 # dependencies = ["av>=14", "numpy"]
 # ///
-"""Receive rmedia's MP2T and RTCP on a pair of loopback UDP ports.
+"""Receive rmedia's MP2T or H.264 RTP and RTCP on a pair of loopback UDP ports.
 
-Compare the full transport with extract and decoded pictures with the source.
+Compare transport bytes or reassembled pictures with extract and decoded pixels with the source.
 Optionally feed the collected RTP datagrams through GStreamer's depayloader.
 """
 
@@ -48,13 +48,15 @@ def listen(ip):
     raise RuntimeError(f"no adjacent ports available on {ip}")
 
 
-def receive(rmedia, source, ip, limit):
+def receive(rmedia, source, ip, limit, direct=False):
     packets, reports = [], []
     with listen(ip) as (data, control):
         port = data.getsockname()[1]
         host = f"[{ip}]" if ":" in ip else ip
         command = [rmedia, "rtp", source, f"{host}:{port}", "--video",
                    "--datagram-bytes", str(limit)]
+        if direct:
+            command.append("--h264")
         with subprocess.Popen(command, stdout=subprocess.DEVNULL) as sender:
             deadline = time.monotonic() + 30
             try:
@@ -82,7 +84,6 @@ def transport(packets, reports, limit):
     """Check RTP and the corresponding active sender's compound RTCP."""
     first, initial = packets[0]
     seq, zero, ssrc = struct.unpack_from("!HII", initial, 2)
-    sizes = [0]
     result = bytearray()
     previous = 0
     for i, (when, packet) in enumerate(packets):
@@ -94,17 +95,30 @@ def transport(packets, reports, limit):
         assert abs((when - first) - elapsed) < 0.15, (when - first, elapsed)
         previous = elapsed
         result.extend(packet[12:])
-        sizes.append(len(result))
 
+    check_reports(packets, reports, zero)
+    return bytes(result)
+
+
+def check_reports(packets, reports, zero):
+    """Check the active sender's clock, cumulative counts and final BYE."""
+    first, initial = packets[0]
+    ssrc, = struct.unpack_from("!I", initial, 8)
+    sizes = [0]
+    for _, packet in packets:
+        sizes.append(sizes[-1] + len(packet) - 12)
     names = set()
     last_count = 0
+    idle = 0
     for index, (when, packet) in enumerate(reports):
         last = index + 1 == len(reports)
         assert len(packet) == (64 if last else 56)
         flags, kind, words, who, ntp, stamp, count, octets = struct.unpack_from("!BBHIQIII", packet)
         assert (flags, kind, words, who) == (0x80, 200, 6, ssrc)
         assert ntp and abs((when - first) - ((stamp - zero) % 2**32) / 90_000) < 0.15
-        assert last_count < count <= len(packets) and octets == sizes[count]
+        assert 0 < count <= len(packets) and last_count <= count and octets == sizes[count]
+        idle = idle + 1 if count == last_count else 0
+        assert idle < 2  # At most two sender reports between packets.
         last_count = count
         assert struct.unpack_from("!BBHIBB", packet, 28) == (0x81, 202, 6, ssrc, 1, 16)
         names.add(base64.b64decode(packet[38:54], validate=True))
@@ -113,16 +127,69 @@ def transport(packets, reports, limit):
             assert count == len(packets)
             assert struct.unpack_from("!BBHI", packet, 56) == (0x81, 203, 1, ssrc)
     assert len(names) == 1 and len(names.pop()) == 12
+
+
+def h264(packets, reports, limit, reference):
+    """Compare every marker, sampling instant and reconstructed access unit with FFmpeg's PES output."""
+    with av.open(io.BytesIO(reference), format="mpegts") as reader:
+        pictures = [(p.pts, p.dts, bytes(p)) for p in reader.demux(video=0) if p.size]
+    first, initial = packets[0]
+    seq, stamp, ssrc = struct.unpack_from("!HII", initial, 2)
+    origin = pictures[0][1]
+    zero = (stamp - (pictures[0][0] - origin)) % 2**32
+    result = bytearray()
+    current = bytearray()
+    fragment = None
+    index = 0
+    for i, (when, packet) in enumerate(packets):
+        flags, payload, number, stamp, who = struct.unpack_from("!BBHII", packet)
+        assert (flags, payload & 127, number, who) == (0x80, 96, (seq + i) % 65536, ssrc)
+        assert 13 <= len(packet) <= limit
+        pts, dts, expected = pictures[index]
+        assert stamp == (zero + pts - origin) % 2**32
+        assert abs((when - first) - (dts - origin) / 90_000) < 0.15
+        nal = packet[12:]
+        kind = nal[0] & 31
+        if kind == 28:
+            assert len(nal) >= 3 and not nal[1] & 32
+            assert 1 <= nal[1] & 31 <= 23
+            header = (nal[0] & 224) | (nal[1] & 31)
+            if nal[1] & 128:
+                assert fragment is None and not nal[1] & 64
+                fragment = header
+                current.extend(b"\0\0\0\1")
+                current.append(header)
+            assert header == fragment
+            current.extend(nal[2:])
+            if nal[1] & 64:
+                fragment = None
+        else:
+            assert 1 <= kind <= 23 and fragment is None
+            current.extend(b"\0\0\0\1")
+            current.extend(nal)
+        if payload & 128:
+            assert fragment is None and current == expected, (index, len(current), len(expected))
+            result.extend(current)
+            current.clear()
+            index += 1
+    assert index == len(pictures) and not current and fragment is None
+    check_reports(packets, reports, zero)
     return bytes(result)
 
 
-def gstreamer(packets):
+def gstreamer(packets, direct):
     # Frame datagrams with 16-bit lengths to preserve boundaries over stdin.
     stream = b"".join(struct.pack("!H", len(p)) + p for _, p in packets)
+    if direct:
+        mapping = "encoding-name=H264,payload=96,packetization-mode=(string)1"
+        depay = ["rtph264depay", "!", "video/x-h264,stream-format=byte-stream,alignment=au"]
+    else:
+        mapping = "encoding-name=MP2T,payload=33"
+        depay = ["rtpmp2tdepay"]
     return subprocess.run([
         "gst-launch-1.0", "-q", "fdsrc", "fd=0", "!",
-        "application/x-rtp-stream,media=video,clock-rate=90000,encoding-name=MP2T,payload=33",
-        "!", "rtpstreamdepay", "!", "rtpmp2tdepay", "!", "fdsink", "fd=1", "sync=false",
+        f"application/x-rtp-stream,media=video,clock-rate=90000,{mapping}",
+        "!", "rtpstreamdepay", "!", *depay, "!", "fdsink", "fd=1", "sync=false",
     ], check=True, input=stream, stdout=subprocess.PIPE, timeout=15).stdout
 
 
@@ -155,7 +222,8 @@ def main():
         raise SystemExit("RTP checks require assertions. Run without -O or PYTHONOPTIMIZE.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rmedia", type=Path)
-    parser.add_argument("--gstreamer", action="store_true", help="also check rtpmp2tdepay")
+    parser.add_argument("--h264", action="store_true", help="check direct H.264 instead of MP2T")
+    parser.add_argument("--gstreamer", action="store_true", help="also check GStreamer depayloading")
     parser.add_argument("--ipv6", action="store_true", help="repeat over IPv6 loopback")
     options = parser.parse_args()
     rmedia = options.rmedia.resolve()
@@ -175,15 +243,20 @@ def main():
             ).stdout
             original = pictures(source)
             for ip in (["127.0.0.1", "::1"] if options.ipv6 else ["127.0.0.1"]):
-                packets, reports = receive(rmedia, source, ip, limit)
-                movie = transport(packets, reports, limit)
-                assert movie == expected
+                packets, reports = receive(rmedia, source, ip, limit, options.h264)
+                if options.h264:
+                    movie = h264(packets, reports, limit, expected)
+                    kind = "Annex B"
+                else:
+                    movie = transport(packets, reports, limit)
+                    assert movie == expected
+                    kind = "transport"
                 assert source != slow or len(reports) >= 2
                 if options.gstreamer:
-                    assert gstreamer(packets) == movie
+                    assert gstreamer(packets, options.h264) == movie
                 assert pictures(io.BytesIO(movie)) == original
                 print(f"{ip} {source.name} {len(packets)} RTP packets, {len(reports)} reports,"
-                      f" {len(movie)} transport bytes, {len(original)} pictures", flush=True)
+                      f" {len(movie)} {kind} bytes, {len(original)} pictures", flush=True)
 
 
 if __name__ == "__main__":

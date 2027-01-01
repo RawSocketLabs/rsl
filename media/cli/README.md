@@ -554,17 +554,21 @@ with that version, use the direct `udpsrc` pipeline above with `address=::1`.
 ```sh
 cargo build -p media-cli
 uv run media/scripts/rtpcheck.py target/debug/rmedia --gstreamer --ipv6
+uv run media/scripts/rtpcheck.py target/debug/rmedia --h264 --gstreamer --ipv6
 ```
 
 The check listens on an ephemeral pair of IPv4 loopback ports, runs the sender and
-checks the RTP sequence, pacing, sender reports and final counts. It compares the transport
-bytes with `extract` and uses PyAV to compare decoded pictures with the input. The clips
-include fragmented MP4, video encoded by rmedia and a slowed clip long enough to require
-a periodic report. Each address family takes about 15 seconds.
+checks the RTP sequence, pacing, sender reports and final counts. The first command compares
+transport bytes with `extract`. With `--h264`, the check reconstructs each picture from
+individual NAL units and fragments. It compares the marker, timestamp and bytes with the
+pictures PyAV reads from the extracted transport. Both modes compare the decoded pixels
+with the input. The clips include fragmented MP4, video encoded by rmedia and a slowed
+clip long enough to require a periodic report. Each mode takes about 15 seconds per
+address family.
 
 `--gstreamer` also passes each captured stream through `gst-launch-1.0` with
-`rtpstreamdepay` and `rtpmp2tdepay`. `--ipv6` repeats the runs on IPv6 loopback.
-Omit either option if that component is unavailable.
+`rtpstreamdepay` and either `rtpmp2tdepay` or `rtph264depay`. `--ipv6` repeats the runs
+on IPv6 loopback. Omit either option if that component is unavailable.
 
 ## Read from a pipe, or write into one
 
