@@ -120,7 +120,7 @@ def check_reports(packets, reports, zero):
             last_ntp, last_stamp = previous
             wall = ((ntp - last_ntp) % 2**64) / 2**32
             media = ((stamp - last_stamp) % 2**32) / 90_000
-            assert abs(wall - media) < 0.15, (wall, media)
+            assert wall > 0 and media > 0 and abs(wall - media) < 0.15, (wall, media)
         previous = ntp, stamp
 
         # These fixtures all have continuous media between reports.
