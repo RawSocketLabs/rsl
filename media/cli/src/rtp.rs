@@ -1,4 +1,4 @@
-//! One video track over one-way RTP/AVP.
+//! One audio or video track over one-way RTP/AVP.
 
 mod schedule;
 mod udp;
@@ -11,12 +11,12 @@ use std::process::ExitCode;
 use clap::Args;
 use crypto::RandomSource;
 use media::rtp::{H264, Mp2t};
-use media::{AvcStream, Container, Kind, Plain, Plan};
+use media::{AvcStream, Container, Kind, OpusStream, Plain, Plan};
 use os_random::OsRandom;
 
 use crate::files::{Files, Place};
 
-/// Send one H.264 video track over RTP and UDP, in MPEG-TS by default
+/// Send H.264 video (MPEG-TS by default) or Opus audio over RTP and UDP
 ///
 /// For loopback or a provisioned one-way unicast link. RTP is sent in
 /// the clear, with sender reports on the next port and no feedback or
@@ -24,7 +24,7 @@ use crate::files::{Files, Place};
 /// the complete stream needs temporary disk space even with --plan.
 #[derive(Args)]
 pub(crate) struct Rtp {
-    /// An MP4 or MOV file with avc1 video, or - to read from a pipe
+    /// MP4 or MOV with avc1 video, Ogg Opus with --opus, or - for a pipe
     #[arg(value_parser = Place::parser())]
     file: Place,
 
@@ -34,9 +34,8 @@ pub(crate) struct Rtp {
     #[command(flatten)]
     tracks: Tracks,
 
-    /// Send H.264 directly in packetization mode 1 with payload type 96
-    #[arg(long)]
-    h264: bool,
+    #[command(flatten)]
+    payload: Payload,
 
     /// Maximum RTP bytes per datagram, including the RTP header but excluding UDP and IP
     #[arg(long, default_value_t = 1328, value_name = "BYTES")]
@@ -51,14 +50,30 @@ pub(crate) struct Rtp {
     sdp: bool,
 }
 
+/// Choose the RTP encoding and the audio samples eligible to be sent.
+#[derive(Args)]
+struct Payload {
+    /// Send H.264 directly in packetization mode 1 with payload type 96
+    #[arg(long)]
+    h264: bool,
+
+    /// Send one Ogg Opus audio track directly with payload type 111
+    #[arg(long, conflicts_with_all = ["video", "h264"])]
+    opus: bool,
+
+    /// Allow --opus to send audio hidden by the file's start and end trims
+    #[arg(long, requires = "opus", conflicts_with_all = ["video", "h264"])]
+    include_trimmed: bool,
+}
+
 /// Exactly one source track, chosen by kind or index.
 #[derive(Args)]
 struct Tracks {
     /// Use the only video track
-    #[arg(long, conflicts_with = "track", required_unless_present = "track")]
+    #[arg(long, conflicts_with = "track", required_unless_present_any = ["track", "opus"])]
     video: bool,
 
-    /// Select a video track by its number from inspect
+    /// Select the track by its number from inspect
     #[arg(long, value_name = "NUMBER")]
     track: Option<u32>,
 }
@@ -76,6 +91,9 @@ enum Stream {
 
     /// Direct video with parameter sets repeated in-band.
     H264(AvcStream),
+
+    /// One complete audio packet per datagram on the encoded clock.
+    Opus(OpusStream),
 }
 
 impl Stream {
@@ -84,6 +102,7 @@ impl Stream {
         match self {
             Self::Transport { .. } => ("MP2T", Mp2t::PAYLOAD_TYPE, Mp2t::CLOCK_RATE),
             Self::H264(_) => ("H264", 96, H264::CLOCK_RATE),
+            Self::Opus(_) => ("opus", 111, OpusStream::CLOCK_RATE),
         }
     }
 }
@@ -133,13 +152,24 @@ impl Pair {
         let ip = self.media.ip();
         let port = self.media.port();
         let (encoding, payload, rate) = stream.mapping();
-        let parameters = match stream {
-            Stream::Transport { .. } => String::new(),
+        let (medium, channels, parameters) = match stream {
+            Stream::Transport { .. } => ("video", "", String::new()),
             Stream::H264(video) => {
                 let [profile, constraints, level] = video.profile_level_id();
-                format!(
+                let parameters = format!(
                     "a=fmtp:{payload} packetization-mode=1;profile-level-id={profile:02x}{constraints:02x}{level:02x}\r\n"
-                )
+                );
+                ("video", "", parameters)
+            }
+
+            // Even a mono stream uses a two-channel rtpmap. Describe
+            // the actual signal separately for this fixed session.
+            //~ models rfc7587#7
+            Stream::Opus(audio) => {
+                let stereo = u8::from(audio.has_stereo());
+                let parameters =
+                    format!("a=fmtp:{payload} sprop-stereo={stereo};stereo={stereo}\r\n");
+                ("audio", "/2", parameters)
             }
         };
         let bandwidth = schedule::SENDER_BPS;
@@ -149,16 +179,45 @@ impl Pair {
              s=rmedia {encoding}\r\n\
              c=IN {family} {ip}\r\n\
              t=0 0\r\n\
-             m=video {port} RTP/AVP {payload}\r\n\
+             m={medium} {port} RTP/AVP {payload}\r\n\
              b=RS:{bandwidth}\r\n\
              b=RR:0\r\n\
-             a=rtpmap:{payload} {encoding}/{rate}\r\n\
+             a=rtpmap:{payload} {encoding}/{rate}{channels}\r\n\
              {parameters}a=recvonly\r\n"
         )
     }
 }
 
 impl Rtp {
+    /// Check the largest packet even for a preview. A preview never needs
+    /// permission to transmit, and the sender must check it before binding.
+    fn audio(&self, audio: OpusStream) -> Result<Stream, Box<dyn Error>> {
+        let needed = audio.minimum_datagram_bytes();
+        if self.datagram_bytes < needed {
+            return Err(Files::wrong(&format!(
+                "an Opus packet must fit in one datagram. Use --datagram-bytes {needed} or larger"
+            )));
+        }
+        if self.payload.include_trimmed {
+            return Ok(Stream::Opus(audio.include_trimmed()));
+        }
+        if !self.plan
+            && let Some(warning) = Self::trims(&audio)
+        {
+            return Err(Files::wrong(&format!(
+                "{warning}. Use --include-trimmed only if the receiver may hear them"
+            )));
+        }
+        Ok(Stream::Opus(audio))
+    }
+
+    fn trims(audio: &OpusStream) -> Option<String> {
+        let before = audio.pre_skip();
+        let after = audio.end_trim();
+        (before != 0 || after != 0)
+            .then(|| format!("Ogg hides {before} leading and {after} trailing samples per channel"))
+    }
+
     pub(crate) fn run(&self, out: &mut impl Write) -> Result<ExitCode, Box<dyn Error>> {
         if self.file.is_stderr() {
             return Ok(ExitCode::FAILURE);
@@ -167,7 +226,10 @@ impl Rtp {
             return Err(Files::wrong("SDP cannot carry an IPv6 zone identifier"));
         }
         let pair = Pair::new(self.destination)?;
-        let minimum = if self.h264 {
+        let minimum = if self.payload.opus {
+            // Fixed header, TOC byte and at least one byte of frame data.
+            14
+        } else if self.payload.h264 {
             H264::MIN_DATAGRAM_BYTES
         } else {
             200
@@ -181,10 +243,14 @@ impl Rtp {
         let source = self.file.open_tracks(None)?;
         let selected = if self.tracks.video {
             source.only(Kind::Video)
+        } else if self.payload.opus && self.tracks.track.is_none() {
+            source.only(Kind::Audio)
         } else {
             source.keep(self.tracks.track)
         };
-        let stream = if self.h264 {
+        let stream = if self.payload.opus {
+            self.audio(selected.prepare_opus()?)?
+        } else if self.payload.h264 {
             Stream::H264(selected.prepare_h264()?)
         } else {
             let plan = selected.plan_as(Container::MpegTs)?;
@@ -206,6 +272,21 @@ impl Rtp {
             udp::send(&stream, pair, self.datagram_bytes)?;
         }
 
+        let name = source
+            .path()
+            .map_or_else(|| "piped input".into(), |path| path.to_string_lossy());
+        self.describe(out, pair, &stream, &name)?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    /// Print the same summary before or after delivery.
+    fn describe(
+        &self,
+        out: &mut impl Write,
+        pair: Pair,
+        stream: &Stream,
+        name: &str,
+    ) -> io::Result<()> {
         let (encoding, payload, rate) = stream.mapping();
         writeln!(
             out,
@@ -218,11 +299,8 @@ impl Rtp {
             pair.control,
             schedule::SENDER_BPS
         )?;
-        let name = source
-            .path()
-            .map_or_else(|| "piped input".into(), |path| path.to_string_lossy());
         let limit = self.datagram_bytes;
-        let caveats = match &stream {
+        let caveats = match stream {
             Stream::Transport { plan, track } => {
                 let packets = Mp2t::capacity(usize::from(limit));
                 let unit = if packets == 1 { "packet" } else { "packets" };
@@ -233,7 +311,7 @@ impl Rtp {
                 writeln!(
                     out,
                     "copies H.264 track {track} of {} into {} bytes of MPEG-TS",
-                    Plain(&name),
+                    Plain(name),
                     plan.result().size()
                 )?;
                 plan.caveats()
@@ -247,16 +325,40 @@ impl Rtp {
                     out,
                     "copies H.264 track {} of {} directly, {} pictures in {}/90000 s",
                     video.track(),
-                    Plain(&name),
+                    Plain(name),
                     video.pictures(),
                     video.duration_ticks()
                 )?;
                 video.caveats()
             }
+            Stream::Opus(audio) => {
+                writeln!(
+                    out,
+                    "one Opus packet per datagram ({} bytes needed, {limit}-byte limit)",
+                    audio.minimum_datagram_bytes()
+                )?;
+                writeln!(
+                    out,
+                    "copies Opus track {} of {} directly, {} packets in {}/48000 s",
+                    audio.track(),
+                    Plain(name),
+                    audio.packets(),
+                    audio.encoded_samples()
+                )?;
+                if let Some(warning) = Self::trims(audio) {
+                    writeln!(out, "{warning}")?;
+                    if self.payload.include_trimmed {
+                        writeln!(out, "sends those samples too (--include-trimmed)")?;
+                    } else {
+                        writeln!(out, "sending requires --include-trimmed")?;
+                    }
+                }
+                &[]
+            }
         };
         for caveat in caveats {
             writeln!(out, "{caveat}")?;
         }
-        Ok(ExitCode::SUCCESS)
+        Ok(())
     }
 }

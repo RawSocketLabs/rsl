@@ -309,9 +309,12 @@ and makes thumbnails of video and images.
   It checks the name before reading a pipe and refuses to
   publish a playlist for a damaged pipe. `files.rs` has what they share: opening the source and
   making the new file, either of which can be a pipe.
-  `rtp` sends a prepared MP2T plan or, with `--h264`, an `AvcStream` to one unicast listener
-  over UDP. `Stream::mapping` supplies the same encoding, payload type and clock for live
-  sends, the preview and SDP. H.264 uses dynamic type 96 and in-band parameter sets. The pure schedule
+  `rtp` sends one prepared MP2T plan, `AvcStream` (`--h264`) or `OpusStream` (`--opus`)
+  to one unicast listener over UDP. `Stream::mapping` supplies the same encoding, payload type
+  and clock for live sends, the preview and SDP. H.264 uses dynamic type 96 and in-band
+  parameter sets. Opus uses type 111, a 48 kHz clock and one packet per datagram. The CLI
+  checks the largest packet and any permission to send trimmed audio before binding.
+  The pure schedule
   in `cli/src/rtp/schedule.rs` drives nonblocking sends in `udp.rs`. The odd port carries
   RTCP sender reports and the final BYE. Preview opens no sockets. `--plan --sdp` writes
   a receiver description in place of the human summary, with CRLF line endings (RFC 8866).

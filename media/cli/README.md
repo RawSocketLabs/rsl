@@ -23,6 +23,7 @@ destination. Some plans encode or copy to temporary storage to get the exact res
 | [Compress audio](#make-a-small-ogg-opus-file) | `rmedia convert talk.flac voice.opus` |
 | [Package a stream](#serve-a-video-on-demand-with-hls) | `rmedia hls talk.mp4 stream --segment-duration 1` |
 | [Send video over RTP](#send-video-over-rtp) | `rmedia rtp talk.mp4 127.0.0.1:5004 --video --plan` |
+| [Send Opus over RTP](#send-opus-over-rtp) | `rmedia rtp talk.opus 127.0.0.1:5004 --opus --plan` |
 
 For another workflow, see the [FFmpeg and ffprobe equivalents](#instead-of-ffmpeg-and-ffprobe)
 and [current limits](#what-it-cant-do-yet).
@@ -522,6 +523,48 @@ For this mode `--datagram-bytes` accepts 15 to 65507 bytes. A larger NAL is spli
 across datagrams. Packets are paced by position within the picture over at most
 50 ms. The same one-way network and timing limits apply to both modes.
 
+### Send Opus over RTP
+
+Preview the only audio track in an Ogg Opus file. Add `--track 0` to choose a track
+by its number from `inspect`. Use `-` for a pipe. The preview stages the packets on
+temporary disk and opens no sockets.
+
+```console
+$ rmedia rtp talk.opus 127.0.0.1:5004 --opus --plan
+RTP  127.0.0.1:5004  opus/48000  payload type 111
+RTCP  127.0.0.1:5005  sender 800 bit/s  receiver 0 bit/s
+one Opus packet per datagram (80 bytes needed, 1328-byte limit)
+copies Opus track 0 of talk.opus directly, 101 packets in 96960/48000 s
+Ogg hides 312 leading and 648 trailing samples per channel
+sending requires --include-trimmed
+```
+
+**Check the trims before sending.** A file player skips those samples. RTP carries
+the whole encoded packets, including any padding. In this example the receiver gets
+2.020 seconds for a 2.000 second recording. The extra samples can contain speech
+from outside a cut. Use `--include-trimmed` only if the receiver may hear them.
+When both counts are zero, omit that flag.
+
+Start the receiver first. The same cleartext, one-way link restrictions apply as for video.
+
+```sh
+gst-launch-1.0 udpsrc address=127.0.0.1 port=5004 \
+  caps='application/x-rtp,media=audio,clock-rate=48000,encoding-name=OPUS,payload=111' \
+  ! rtpjitterbuffer ! rtpopusdepay ! opusdec ! audioconvert ! audioresample ! autoaudiosink
+```
+
+Then send from a second terminal.
+
+```sh
+rmedia rtp talk.opus 127.0.0.1:5004 --opus --include-trimmed
+```
+
+The sender copies one complete, continuous Opus track. It requires channel mapping
+family 0, zero header gain and no stereo-to-mono downmix. It checks packet framing
+without decoding audio. Ogg headers and tags stay in the file. Each packet must fit
+in one datagram along with its 12-byte RTP header. The preview shows the minimum
+`--datagram-bytes` for the selected track. Use a limit the path can carry.
+
 ### Give a player an SDP file
 
 Add `--sdp` to the preview to write a standalone receiver configuration. Only the SDP
@@ -538,9 +581,14 @@ For direct video add `--h264` to both the preview and the sender command. Use
 `rtph264depay` in place of `rtpmp2tdepay ! tsdemux`. The description advertises
 payload type 96 and the track's profile, constraints and level. Parameter sets travel in-band.
 
+For Opus, use `rmedia rtp talk.opus 127.0.0.1:5004 --opus --plan --sdp > voice.sdp`.
+The mapping is always `opus/48000/2`, even for mono. The `sprop-stereo` parameter
+says whether any packet carries stereo. A description alone never sends audio.
+
 Use the same address, port and track when sending from a second terminal. The file
-describes the receiving endpoint with `a=recvonly`, payload type 33 for MPEG-TS, a 90 kHz clock,
-800 bit/s for sender reports and zero receiver bandwidth. The port pair is implicit.
+describes the receiving endpoint with `a=recvonly`, 800 bit/s for sender reports and
+zero receiver bandwidth. MPEG-TS uses payload type 33. Both video modes use a 90 kHz
+clock and Opus uses 48 kHz. The port pair is implicit.
 There is no scheduled start or stop. Each export uses a fresh session ID and a private
 placeholder origin to keep the sending host and username out of the description.
 IPv6 zone identifiers cannot be represented.
@@ -1266,6 +1314,7 @@ what the file only says from what was worked out from its frames.
 |---|---|
 | `ffprobe -show_programs -of json news.ts` | `rmedia inspect news.ts --json` |
 | `ffmpeg -i talk.mp4 -map 0:v:0 -c copy -f mpegts video.ts` | `rmedia extract talk.mp4 video.ts --track 0` |
+| `ffmpeg -re -i talk.opus -map 0:a:0 -c copy -f rtp rtp://127.0.0.1:5004` | [Check hidden samples first](#send-opus-over-rtp) with `rmedia rtp talk.opus 127.0.0.1:5004 --opus --plan` |
 | `ffmpeg -re -i talk.mp4 -map 0:v:0 -c copy -f rtp rtp://127.0.0.1:5004` | `rmedia rtp talk.mp4 127.0.0.1:5004 --video --h264` |
 | `ffmpeg -re -i talk.mp4 -map 0:v:0 -c copy -f rtp_mpegts rtp://127.0.0.1:5004` | `rmedia rtp talk.mp4 127.0.0.1:5004 --video` |
 | `ffmpeg -i news.ts -map 0:0 -c copy -f data video.h264` | `rmedia extract news.ts video.h264 --track 0 --elementary` |

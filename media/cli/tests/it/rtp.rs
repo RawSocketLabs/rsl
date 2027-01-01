@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use media::rtp::{H264Assembler, Mp2t, Packet};
 
-use super::{folder, rejected_before_reading, rmedia, run};
+use super::{folder, pipe, rejected_before_reading, rmedia, run, run_in};
 
 /// Hold both ports throughout the test. The OS chooses the candidates.
 fn ports() -> (UdpSocket, UdpSocket) {
@@ -36,7 +36,7 @@ fn receive(socket: &UdpSocket) -> Option<Vec<u8>> {
 }
 
 /// A stuck sender must not keep this test process alive indefinitely.
-/// Both outputs here are short text summaries of one video track.
+/// Both outputs here are short text summaries of one track.
 fn with_watchdog(args: &[&str]) -> (String, String, Option<i32>) {
     let mut child = rmedia(args)
         .stdin(Stdio::null())
@@ -173,6 +173,21 @@ fn a_bad_destination_or_datagram_limit_leaves_stdin_unread() {
                 limit,
             ],
             "error: use --datagram-bytes from 15 through 65507\n",
+            2,
+        );
+    }
+    for limit in ["0", "13", "65508"] {
+        rejected_before_reading(
+            &folder,
+            &[
+                "rtp",
+                "-",
+                "[::1]:5004",
+                "--opus",
+                "--datagram-bytes",
+                limit,
+            ],
+            "error: use --datagram-bytes from 14 through 65507\n",
             2,
         );
     }
@@ -391,4 +406,163 @@ fn direct_sdp_selects_the_profile_from_the_chosen_video() {
         .join("\r\n");
         assert_eq!(description, expected);
     }
+}
+
+#[test]
+fn opus_previews_both_trims_and_requires_consent_before_sending() {
+    let (media, control) = ports();
+    let destination = media.local_addr().unwrap().to_string();
+    let args = ["rtp", "talk.opus", &destination, "--opus"];
+    let preview = with_watchdog(&[args.as_slice(), &["--plan"]].concat());
+    assert_eq!(preview.2, Some(0), "{preview:?}");
+    assert!(preview.0.contains("80 bytes needed"));
+    assert!(preview.0.contains("101 packets in 96960/48000 s"));
+    let warning = "Ogg hides 312 leading and 648 trailing samples per channel";
+    assert!(preview.0.contains(warning));
+    assert!(preview.0.ends_with("sending requires --include-trimmed\n"));
+    let refused = with_watchdog(&args);
+    assert_eq!(refused.2, Some(2), "{refused:?}");
+    assert!(refused.1.contains(warning) && refused.1.contains("--include-trimmed"));
+
+    for flags in [
+        &["--plan"][..],
+        &["--plan", "--sdp"],
+        &["--include-trimmed"],
+    ] {
+        let small = [args.as_slice(), &["--datagram-bytes", "79"], flags].concat();
+        let error = with_watchdog(&small);
+        assert_eq!(error.2, Some(2), "{error:?}");
+        assert!(error.1.contains("--datagram-bytes 80"));
+    }
+    let description = with_watchdog(
+        &[
+            args.as_slice(),
+            &["--track", "0", "--plan", "--sdp", "--datagram-bytes", "80"],
+        ]
+        .concat(),
+    );
+    assert_eq!(description.2, Some(0), "{description:?}");
+    let expected = [
+        &format!("m=audio {} RTP/AVP 111", media.local_addr().unwrap().port()),
+        "b=RS:800",
+        "b=RR:0",
+        "a=rtpmap:111 opus/48000/2",
+        "a=fmtp:111 sprop-stereo=0;stereo=0",
+        "a=recvonly",
+        "",
+    ]
+    .join("\r\n");
+    assert!(description.0.ends_with(&expected), "{description:?}");
+    let place = folder(&["talk.opus"]);
+    let bytes = std::fs::read(place.path().join("talk.opus")).unwrap();
+    let piped = pipe(
+        &place,
+        &["rtp", "-", &destination, "--opus", "--plan"],
+        &bytes,
+    );
+    assert_eq!(piped.2, Some(0), "{piped:?}");
+    assert_eq!(
+        piped.0,
+        preview.0.replace("talk.opus", "piped input").as_bytes()
+    );
+    assert!(receive(&media).is_none());
+    assert!(receive(&control).is_none());
+}
+
+#[test]
+fn opus_and_video_options_cannot_be_mixed() {
+    let args = ["rtp", "talk.mp4", "[::1]:5004", "--plan"];
+    for flags in [
+        &["--opus", "--h264"][..],
+        &["--opus", "--video"],
+        &["--video", "--include-trimmed"],
+        &["--track", "0", "--include-trimmed"],
+        &["--track", "0", "--h264", "--include-trimmed"],
+        &["--opus", "--json"],
+    ] {
+        assert_eq!(
+            run(&[args.as_slice(), flags].concat()).2,
+            Some(2),
+            "{flags:?}"
+        );
+    }
+    assert_eq!(run(&[args.as_slice(), &["--opus"]].concat()).2, Some(1));
+    assert_eq!(
+        run(&[
+            "rtp",
+            "talk.opus",
+            "[::1]:5004",
+            "--opus",
+            "--track",
+            "1",
+            "--plan"
+        ])
+        .2,
+        Some(1)
+    );
+}
+
+#[test]
+fn opus_keeps_the_encoded_packets_and_uses_the_48_khz_clock() {
+    let place = folder(&["talk.flac"]);
+    let made = run_in(
+        &place,
+        &[
+            "convert",
+            "talk.flac",
+            "voice.opus",
+            "--to",
+            "0.06",
+            "--bitrate",
+            "48k",
+        ],
+    );
+    assert_eq!(made.2, Some(0), "{made:?}");
+    let path = place.path().join("voice.opus");
+    let encoded = std::fs::read(&path).unwrap();
+
+    // The encoder's two header pages, then four 20 ms packets on one page.
+    assert_eq!(encoded.len(), 97 + 27 + 4 + 4 * 120);
+    let (media, control) = ports();
+    let destination = media.local_addr().unwrap().to_string();
+    let args = [
+        "rtp",
+        path.to_str().unwrap(),
+        &destination,
+        "--opus",
+        "--include-trimmed",
+        "--datagram-bytes",
+        "132",
+    ];
+    let preview = with_watchdog(&[args.as_slice(), &["--plan"]].concat());
+    assert_eq!(preview.2, Some(0), "{preview:?}");
+    assert!(preview.0.contains("sends those samples too"));
+    assert_eq!(with_watchdog(&args), preview);
+
+    let mut first = None;
+    for (offset, payload) in (0_u16..).zip(encoded[97 + 27 + 4..].as_chunks::<120>().0) {
+        let data = receive(&media).expect("one datagram per packet");
+        let packet = Packet::decode(&data).unwrap();
+        let head = packet.header;
+        let start = first.get_or_insert(head);
+        assert_eq!(head.ssrc, start.ssrc);
+        assert_eq!(head.payload_type, 111);
+        assert!(!head.marker);
+        assert_eq!(head.sequence, start.sequence.wrapping_add(offset));
+        assert_eq!(
+            head.timestamp,
+            start.timestamp.wrapping_add(u32::from(offset) * 960)
+        );
+        assert_eq!(packet.payload, payload);
+    }
+    assert!(receive(&media).is_none());
+    let report = receive(&control).unwrap();
+    let start = first.unwrap();
+    assert_eq!(&report[4..8], &start.ssrc.to_be_bytes());
+    let stamp = u32::from_be_bytes(report[16..20].try_into().unwrap());
+    assert!(stamp.wrapping_sub(start.timestamp) >= 3 * 960 + 2400);
+    assert_eq!(&report[20..24], &4_u32.to_be_bytes());
+    assert_eq!(&report[24..28], &480_u32.to_be_bytes());
+    assert_eq!(&report[56..60], &[0x81, 203, 0, 1]);
+    assert!(receive(&control).is_none());
 }
