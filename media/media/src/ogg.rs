@@ -3,6 +3,7 @@
 mod coding;
 pub(crate) mod lengths;
 mod stream;
+mod tags;
 
 pub use stream::OpusStream;
 

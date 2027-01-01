@@ -327,3 +327,58 @@ fn a_continued_comment_must_end_on_its_own_page() {
     .concat();
     assert_eq!(prepare(&separate).unwrap().packets(), 1);
 }
+
+fn with_tags(comment: &[u8]) -> Result<OpusStream, ErrorKind> {
+    let mut pages = vec![page(FIRST, 0, 0, &[&header(0)])];
+    let mut left = comment;
+    let mut number = 1;
+    while left.len() >= 255 {
+        let flags = if number == 1 { 0 } else { GOES_ON };
+        pages.push(raw(7, flags, number, NEVER, &[255], &left[..255]));
+        left = &left[255..];
+        number += 1;
+    }
+    let flags = if number == 1 { 0 } else { GOES_ON };
+    pages.push(page(flags, number, 0, &[left]));
+    pages.push(page(LAST, number + 1, 960, &[MONO]));
+    prepare(&pages.concat())
+}
+
+#[test]
+fn the_vendor_and_every_declared_comment_must_fit() {
+    let mut vendor = tags();
+    vendor[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut count = tags();
+    count[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut length = tags();
+    length[12] = 1;
+    length.extend(u32::MAX.to_le_bytes());
+    let mut bad_text = tags();
+    bad_text[12] = 1;
+    bad_text.extend(1_u32.to_le_bytes());
+    bad_text.push(0xe2);
+    let mut bad_vendor = tags();
+    bad_vendor[8] = 1;
+    bad_vendor.insert(12, 0xff);
+    for comment in [vendor, count, length, bad_text, bad_vendor] {
+        assert!(with_tags(&comment).is_err(), "{comment:?}");
+    }
+}
+
+#[test]
+fn comment_lengths_and_unicode_may_cross_pages_and_the_tail_is_binary() {
+    for split in 0..=15 {
+        let mut bytes = b"OpusTags".to_vec();
+        let vendor = "x".repeat(230 + split) + "🎙";
+        bytes.extend(u32::try_from(vendor.len()).unwrap().to_le_bytes());
+        bytes.extend(vendor.bytes());
+        bytes.extend(2_u32.to_le_bytes());
+        for text in ["TITLE=日本語", "ARTIST=Test"] {
+            bytes.extend(u32::try_from(text.len()).unwrap().to_le_bytes());
+            bytes.extend(text.bytes());
+        }
+        assert!(with_tags(&bytes[..bytes.len() - 1]).is_err());
+        bytes.extend([0xff, 0x80, 1]);
+        assert_eq!(with_tags(&bytes).unwrap().packets(), 1);
+    }
+}

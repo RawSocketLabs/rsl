@@ -9,6 +9,7 @@ use media_ogg::{Event, Page, Reader, Step};
 use media_opus::{Family, Head, Packet, RATE};
 use rtp::{Header, Prepared, Sender};
 
+use super::tags::Tags;
 use super::{Coding, OggStream};
 use crate::input::Input;
 use crate::origin::{Origin, Spool};
@@ -132,7 +133,8 @@ impl Selection<'_> {
     ///
     /// # Errors
     /// Requires a continuous mono or stereo stream, mapping family zero, zero
-    /// output gain, intact packet framing and exact page positions. Refuses
+    /// output gain, valid comment lengths and UTF-8, intact packet framing and
+    /// exact page positions. Caps the comment header at 120 MiB. Refuses
     /// cuts, missing frames, packets over 61,440 bytes, chained streams and
     /// a wholly trimmed selection. Checks packet framing without decoding audio.
     pub fn prepare_opus(&self) -> Result<OpusStream, Error> {
@@ -233,13 +235,12 @@ impl OpusStream {
                 if page.position != Some(0) || page.goes_on || page.is_last {
                     return Err(ErrorKind::OpusRtpTiming);
                 }
-                let matches = if headers == 0 {
-                    packet.stored_len() == 19 && input.start_of(packet, 19)? == stream.first
+                if headers == 0 {
+                    if packet.stored_len() != 19 || input.start_of(packet, 19)? != stream.first {
+                        return Err(ErrorKind::OpusRtpInput);
+                    }
                 } else {
-                    packet.stored_len() >= 16 && input.start_of(packet, 8)? == b"OpusTags"
-                };
-                if !matches {
-                    return Err(ErrorKind::OpusRtpInput);
+                    Tags::check(input, packet)?;
                 }
                 headers += 1;
                 continue;

@@ -299,6 +299,10 @@ pub enum ErrorKind {
     #[error("select one complete Ogg Opus track without a range")]
     OpusRtpInput,
 
+    /// The mandatory comment packet has invalid lengths or text, or exceeds the reader's limit.
+    #[error("the OpusTags header is malformed or exceeds 120 MiB")]
+    OpusTags,
+
     /// Neither a channel mapping table nor playback gain can travel with this payload.
     #[error("Opus RTP needs mapping family 0, zero output gain and no stereo-to-mono downmix")]
     OpusRtpMapping,
