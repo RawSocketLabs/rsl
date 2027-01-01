@@ -61,6 +61,29 @@ impl Sender {
         self.octets
     }
 
+    /// Stage one complete, already framed RTP payload with a fixed v2 header.
+    /// The session chooses the payload type, timestamp and marker. The caller
+    /// checks the payload format and allows [`Header::SIZE`] bytes in addition
+    /// to the payload in its transport budget. This does no fragmentation.
+    ///
+    /// Dropping the result leaves the sequence and counters unchanged. Call
+    /// [`Prepared::sent`] only after sending the whole datagram.
+    ///
+    /// # Errors
+    /// Rejects reserved or unrepresentable payload types and packets too
+    /// large to store or count. On failure the buffer contents are unchanged.
+    //~ models rfc3550#5.1
+    pub fn prepare_payload<'a>(
+        &'a mut self,
+        payload_type: u8,
+        timestamp: u32,
+        marker: bool,
+        payload: &[u8],
+        out: &'a mut Vec<u8>,
+    ) -> Result<Prepared<'a>, Error> {
+        self.prepare(payload_type, timestamp, marker, &[], payload, out)
+    }
+
     pub(crate) fn prepare<'a>(
         &'a mut self,
         payload_type: u8,

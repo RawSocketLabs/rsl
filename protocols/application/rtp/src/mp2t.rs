@@ -105,11 +105,10 @@ impl<'a> Mp2t<'a> {
         sender: &'b mut Sender,
         out: &'b mut Vec<u8>,
     ) -> Result<Prepared<'b>, Error> {
-        sender.prepare(
+        sender.prepare_payload(
             Self::PAYLOAD_TYPE,
             self.timestamp,
             self.discontinuity,
-            &[],
             self.payload,
             out,
         )

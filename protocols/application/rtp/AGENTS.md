@@ -12,6 +12,7 @@ The crate reads and writes complete RTP data packets with one marker bit.
 [`Mp2t`](src/mp2t.rs) maps MPEG transport bytes under RFC 2250 §2
 and RFC 3551 §6. [`Sender`](src/sender.rs) commits the sequence and
 report counters only when the caller confirms transmission.
+Use `Sender::prepare_payload` when the caller has already framed one complete payload.
 [`Sender::report`](src/report.rs) writes a compound SR, SDES CNAME and
 optional BYE for an active sender with no reception blocks (RFC 3550 §6).
 [`H264::read`](src/h264.rs) checks single NAL, STAP-A and FU-A in RFC 6184 mode 1.

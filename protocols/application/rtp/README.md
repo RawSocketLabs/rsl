@@ -33,6 +33,32 @@ different from no extension. A nonempty `padding` slice includes the count
 byte at the end. Check `encoded_len()` against the transport budget before
 writing. Invalid fields leave the previous contents of the buffer intact.
 
+## Send a complete payload
+
+If the codec already provides the bytes for one packet, supply its timestamp
+and marker. For example, [Opus](https://www.rfc-editor.org/rfc/rfc7587#section-4)
+uses one complete Opus packet per RTP packet, a 48 kHz clock and a clear
+marker for continuous audio without silence suppression.
+
+```rust
+use rtp::{Packet, Sender};
+
+// An agreed payload type of 111 and a 20 ms Opus silence packet.
+let mut sender = Sender::new(42, 1800);
+let mut out = Vec::new();
+let opus = [0xf8, 0xff, 0xfe];
+let ready = sender.prepare_payload(111, 7200, false, &opus, &mut out)?;
+assert_eq!(Packet::decode(ready.bytes())?.payload, opus);
+// After the transport accepts ready.bytes() in full:
+ready.sent();
+assert_eq!(sender.next_sequence(), 1801);
+assert_eq!(sender.octet_count(), 3);
+# Ok::<(), rtp::Error>(())
+```
+
+Check the codec framing and datagram limit before sending. This method adds
+a twelve-byte header and leaves the payload intact. It never splits a packet.
+
 ## Send MPEG-TS with RTP/AVP
 
 Use `Mp2t` for [payload type 33](https://www.rfc-editor.org/rfc/rfc3551#section-6).

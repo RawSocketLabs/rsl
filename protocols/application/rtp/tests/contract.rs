@@ -1,6 +1,6 @@
 //! Fixed data-packet examples from the layout in RFC 3550 §§5.1 and 5.3.1.
 
-use rtp::{Error, Extension, Header, Packet};
+use rtp::{Error, Extension, Header, Packet, Sender};
 
 const HEADER: Header = Header::new(96, 0xfffe, 0x0102_0304, 0x89ab_cdef);
 
@@ -132,5 +132,54 @@ fn control_packet_numbers_are_reserved_but_can_be_inspected_and_copied() {
             packet.write(&mut out).unwrap();
             assert_eq!(out, bytes);
         }
+    }
+}
+
+#[test]
+fn a_complete_payload_uses_the_negotiated_fields_until_confirmed() {
+    let mut sender = Sender::new(0x89ab_cdef, 0xfffe);
+    let mut out = vec![0; 256];
+    let start = out.as_ptr();
+    let data = [0, 1, 0, 2];
+    let first = sender
+        .prepare_payload(96, 0x0102_0304, true, &data, &mut out)
+        .unwrap();
+    let expected = first.bytes().to_vec();
+    assert_eq!(first.bytes().as_ptr(), start);
+    let packet = Packet::decode(first.bytes()).unwrap();
+    assert_eq!(packet.header, HEADER.marked(true));
+    assert_eq!(packet.payload, data);
+    assert_eq!(first.sender().packet_count(), 0);
+
+    let retry = sender
+        .prepare_payload(96, 0x0102_0304, true, &data, &mut out)
+        .unwrap();
+    assert_eq!(retry.bytes(), expected);
+    retry.sent();
+    assert_eq!(sender.packet_count(), 1);
+    assert_eq!(sender.octet_count(), 4);
+    assert_eq!(sender.next_sequence(), 0xffff);
+}
+
+#[test]
+fn rejected_payload_types_preserve_the_datagram_and_source() {
+    let mut sender = Sender::new(1, 42);
+    let mut out = vec![1, 2, 3];
+    for pt in [72, 73, 128, 255] {
+        let error = sender
+            .prepare_payload(pt, 0, false, &[1, 2, 3, 4], &mut out)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            if pt > 127 {
+                Error::PayloadType(pt)
+            } else {
+                Error::ReservedPayloadType(pt)
+            }
+        );
+        assert_eq!(out, [1, 2, 3]);
+        assert_eq!(sender.next_sequence(), 42);
+        assert_eq!(sender.packet_count(), 0);
+        assert_eq!(sender.octet_count(), 0);
     }
 }
