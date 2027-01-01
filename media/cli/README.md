@@ -291,6 +291,18 @@ Times must fall on whole milliseconds. The plan checks the entire track, even ou
 the range, before writing. It rejects blank lines within a cue, invalid UTF-8,
 cues over 1 MiB and unsupported tracks such as ASS and bitmap subtitles.
 
+#### Check subtitle export locally
+
+With FFmpeg, FFprobe and MKVToolNix installed, run this from the workspace root.
+It makes two Matroska files from scratch, checks each track against `mkvextract`
+and compares the start, duration and text of each exported cue with FFprobe.
+It also checks pipe output and a damaged cue outside the selected interval.
+
+```sh
+cargo build -p media-cli
+uv run --offline media/scripts/subtitlecheck.py target/debug/rmedia
+```
+
 ### Copy H.264 video into a transport stream
 
 Use `extract` when the movie has sound or several video tracks. Check the track number

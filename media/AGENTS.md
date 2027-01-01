@@ -515,6 +515,7 @@ uv run media/scripts/videocheck.py target/release --generate  # compare rmedia v
 uv run media/scripts/videocheck.py target/release --generate --width 81  # 80-pixel H.264, native-depth area averages
 uv run media/scripts/hlscheck.py target/release/rmedia --gstreamer  # local HTTP ranges in MP4 and TS, PyAV and GStreamer
 uv run media/scripts/dashcheck.py target/release/rmedia --large --aac --gstreamer --seek-python /usr/bin/python3  # HTTP packets, segment starts, PCM, pictures and seeks
+uv run --offline media/scripts/subtitlecheck.py target/release/rmedia  # Matroska from FFmpeg and MKVToolNix, cue times and text
 uv run media/scripts/srtcheck.py target/release/rmedia --ipv6  # transport bytes, lost packets, final delivery and decoded pictures
 uv run media/scripts/rtspcheck.py target/release/rmedia --gstreamer --ipv6  # interleaved players, packet times, audio bytes and decoded pictures
 uv run media/scripts/rtpcheck.py target/release/rmedia --gstreamer --ipv6  # unicast loopback, transport bytes, RTCP and decoded video
