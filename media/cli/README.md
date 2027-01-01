@@ -479,6 +479,23 @@ rmedia rtp talk.mp4 127.0.0.1:5004 --video
   A full local socket buffer also stops the stream. A successful send means the local
   socket accepted the data. Earlier datagrams can arrive even if a later send fails.
 
+### Check RTP delivery locally
+
+```sh
+cargo build -p media-cli
+uv run media/scripts/rtpcheck.py target/debug/rmedia --gstreamer --ipv6
+```
+
+The check listens on an ephemeral pair of IPv4 loopback ports, runs the sender and
+checks the RTP sequence, pacing, sender reports and final counts. It compares the transport
+bytes with `extract` and uses PyAV to compare decoded pictures with the input. The clips
+include fragmented MP4, video encoded by rmedia and a slowed clip long enough to require
+a periodic report. Each address family takes about 15 seconds.
+
+`--gstreamer` also passes each captured stream through `gst-launch-1.0` with
+`rtpstreamdepay` and `rtpmp2tdepay`. `--ipv6` repeats the runs on IPv6 loopback.
+Omit either option if that component is unavailable.
+
 ## Read from a pipe, or write into one
 
 `-` stands for either:
