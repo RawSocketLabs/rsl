@@ -1,0 +1,168 @@
+//! Real loopback delivery, preview and refusals before reading a pipe.
+
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, UdpSocket};
+
+use media::rtp::{Mp2t, Packet};
+
+use super::{folder, rejected_before_reading, rmedia, run};
+
+/// Hold both ports throughout the test. The OS chooses the candidates.
+fn ports() -> (UdpSocket, UdpSocket) {
+    for _ in 0..128 {
+        let media = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = media.local_addr().unwrap().port();
+        if port.is_multiple_of(2)
+            && let Ok(control) = UdpSocket::bind((Ipv4Addr::LOCALHOST, port + 1))
+        {
+            media.set_nonblocking(true).unwrap();
+            control.set_nonblocking(true).unwrap();
+            return (media, control);
+        }
+    }
+    panic!("no adjacent UDP ports available")
+}
+
+fn receive(socket: &UdpSocket) -> Option<Vec<u8>> {
+    let mut bytes = [0; 1500];
+    match socket.recv(&mut bytes) {
+        Ok(n) => Some(bytes[..n].to_vec()),
+        Err(error) if error.kind() == ErrorKind::WouldBlock => None,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[test]
+fn the_plan_is_silent_and_the_receiver_gets_the_same_transport_as_extract() {
+    let (media, control) = ports();
+    let destination = media.local_addr().unwrap().to_string();
+    let args = [
+        "rtp",
+        "x264.mp4",
+        &destination,
+        "--video",
+        "--datagram-bytes",
+        "400",
+    ];
+    let preview = run(&[args.as_slice(), &["--plan"]].concat());
+    assert_eq!(preview.2, Some(0), "{preview:?}");
+    assert!(preview.0.contains("up to 2 transport packets"));
+    assert!(
+        preview
+            .0
+            .contains(&control.local_addr().unwrap().to_string())
+    );
+    assert!(receive(&media).is_none());
+    assert!(receive(&control).is_none());
+
+    let actual = run(&args);
+    assert_eq!(actual, preview);
+    let expected = rmedia(&["extract", "x264.mp4", "-", "--track", "0", "--as", "ts"])
+        .output()
+        .unwrap();
+    assert!(expected.status.success());
+
+    let mut bytes = Vec::new();
+    let mut identity = None;
+    let mut count = 0_u32;
+    while let Some(data) = receive(&media) {
+        assert!(data.len() <= 400);
+        let packet = Packet::decode(&data).unwrap();
+        let head = packet.header;
+        let payload = Mp2t::read(&packet).unwrap();
+        assert!(!payload.discontinuity);
+        if let Some((ssrc, sequence)) = identity {
+            assert_eq!((head.ssrc, head.sequence), (ssrc, sequence));
+        }
+        identity = Some((head.ssrc, head.sequence.wrapping_add(1)));
+        bytes.extend_from_slice(payload.bytes());
+        count += 1;
+    }
+    assert_eq!(bytes, expected.stdout);
+    let source = identity.unwrap().0.to_be_bytes();
+
+    let report = receive(&control).expect("even a short stream ends with SR, SDES and BYE");
+    assert_eq!(report.len(), 64);
+    assert_eq!(&report[..4], &[0x80, 200, 0, 6]);
+    assert_eq!(&report[4..8], &source);
+    assert_ne!(&report[8..16], &[0; 8]);
+    assert_eq!(&report[20..24], &count.to_be_bytes());
+    assert_eq!(
+        &report[24..28],
+        &u32::try_from(bytes.len()).unwrap().to_be_bytes()
+    );
+    assert_eq!(&report[28..32], &[0x81, 202, 0, 6]);
+    assert_eq!(&report[32..36], &source);
+    assert_eq!(&report[36..38], &[1, 16]);
+    assert!(
+        report[38..54]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/".contains(b))
+    );
+    assert_eq!(&report[54..60], &[0, 0, 0x81, 203, 0, 1]);
+    assert_eq!(&report[60..64], &source);
+    assert!(receive(&control).is_none());
+}
+
+#[test]
+fn a_bad_destination_or_datagram_limit_leaves_stdin_unread() {
+    let folder = folder(&[]);
+    for address in [
+        "0.0.0.0:5004",
+        "[::]:5004",
+        "239.0.0.5:5004",
+        "[ff02::1]:5004",
+        "255.255.255.255:5004",
+        "[::ffff:224.1.2.3]:5004",
+        "[::ffff:255.255.255.255]:5004",
+    ] {
+        rejected_before_reading(
+            &folder,
+            &["rtp", "-", address, "--video"],
+            "error: RTP needs a unicast destination\n",
+            2,
+        );
+    }
+    for address in ["127.0.0.1:0", "[::1]:5005", "127.0.0.1:65535"] {
+        rejected_before_reading(
+            &folder,
+            &["rtp", "-", address, "--track", "0"],
+            "error: use an even RTP port from 2 through 65534\n",
+            2,
+        );
+    }
+    for limit in ["0", "199", "65508"] {
+        rejected_before_reading(
+            &folder,
+            &[
+                "rtp",
+                "-",
+                "[::1]:5004",
+                "--video",
+                "--datagram-bytes",
+                limit,
+            ],
+            "error: use --datagram-bytes from 200 through 65507\n",
+            2,
+        );
+    }
+}
+
+#[test]
+fn one_video_selection_is_required_and_network_requests_cannot_be_saved() {
+    let args = ["rtp", "talk.mp4", "[::1]:65534", "--plan"];
+    let preview = run(&[args.as_slice(), &["--track", "0"]].concat());
+    assert_eq!(preview.2, Some(0), "{preview:?}");
+    assert!(preview.0.contains("[::1]:65535"));
+    for flags in [
+        &[][..],
+        &["--video", "--track", "0"],
+        &["--video", "--json"],
+    ] {
+        assert_eq!(run(&[args.as_slice(), flags].concat()).2, Some(2));
+    }
+    assert_eq!(
+        run(&[args.as_slice(), &["--track", "1"]].concat()).2,
+        Some(1)
+    );
+}

@@ -2,7 +2,7 @@
 
 Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC,
 WAV, JPEG and PNG files, makes new files from parts of them without coding anything anew, turns FLAC, Opus and WAV into
-WAV, FLAC and Ogg Opus, encodes video as H.264 or AV1, packages HLS and makes thumbnails of video and images.
+WAV, FLAC and Ogg Opus, encodes H.264 or AV1 video, packages HLS, sends RTP and makes thumbnails.
 
 ```sh
 cargo install --path media/cli
@@ -22,6 +22,7 @@ destination. Some plans encode or copy to temporary storage to get the exact res
 | [Encode AV1 and keep the audio](#convert-video-to-av1) | `rmedia convert talk.mp4 av1.mp4 --video av1 --audio copy` |
 | [Compress audio](#make-a-small-ogg-opus-file) | `rmedia convert talk.flac voice.opus` |
 | [Package a stream](#serve-a-video-on-demand-with-hls) | `rmedia hls talk.mp4 stream --segment-duration 1` |
+| [Send video over RTP](#send-video-over-rtp) | `rmedia rtp talk.mp4 127.0.0.1:5004 --video --plan` |
 
 For another workflow, see the [FFmpeg and ffprobe equivalents](#instead-of-ffmpeg-and-ffprobe)
 and [current limits](#what-it-cant-do-yet).
@@ -432,6 +433,51 @@ information, so packet durations reported on only one side are counted separatel
 
 `--gstreamer` adds a second playback check with `gst-launch-1.0` and `playbin3`. It requires output
 on every selected audio and video sink for the non-HEVC clips. Omit that option to use PyAV alone.
+
+## Send video over RTP
+
+Preview a one-way stream to a local player. This prepares the entire transport stream on
+temporary disk and shows the addresses, packet budget, timestamp shift and metadata losses.
+The preview opens no socket. Saved JSON jobs only cover files and directories.
+
+```console
+$ rmedia rtp talk.mp4 127.0.0.1:5004 --video --plan
+RTP  127.0.0.1:5004  MP2T/90000  payload type 33
+RTCP  127.0.0.1:5005  sender 800 bit/s  receiver 0 bit/s
+up to 7 transport packets per datagram (1328-byte limit)
+copies H.264 track 0 of talk.mp4 into 22748 bytes of MPEG-TS
+not copied: pasp (1)
+not copied: ©nam (1)
+track 0 starts decoding at 18000/90000 s (was 0/30000 s) and playing at 24006/90000 s
+```
+
+Start the receiver first. This GStreamer example keeps listening until you press Ctrl+C.
+
+```sh
+gst-launch-1.0 udpsrc address=127.0.0.1 port=5004 \
+  caps='application/x-rtp,media=video,clock-rate=90000,encoding-name=MP2T,payload=33' \
+  ! rtpjitterbuffer ! rtpmp2tdepay ! tsdemux ! h264parse ! decodebin ! videoconvert ! autovideosink
+```
+
+In another terminal, omit `--plan` to send. Choose `--track 0` instead of `--video` when
+there is more than one video track. The input must meet the
+[transport stream requirements](#copy-h264-video-into-a-transport-stream).
+
+```sh
+rmedia rtp talk.mp4 127.0.0.1:5004 --video
+```
+
+- Supply a numeric unicast address and an even RTP port from 2 through 65534. IPv6 uses
+  brackets, as in `[::1]:5004`. The next port carries RTCP sender reports, a random
+  per-session canonical name and a final BYE. Both source ports are ephemeral.
+- Set `--datagram-bytes` to fit the path after IP and UDP headers. The range is 200 to
+  65507. The default fits a 12-byte RTP header and seven whole 188-byte transport packets.
+  A program clock reference starts a new datagram, so many packets are smaller.
+- Use loopback or a provisioned link with capacity for the stream. This is cleartext
+  RTP/AVP without receiver feedback, congestion control, collision handling or retries.
+  The sender stops if it falls more than 100 ms behind the program clock. A successful
+  send means the local socket accepted the data. Earlier datagrams can arrive even if a
+  later send fails.
 
 ## Read from a pipe, or write into one
 
@@ -1129,6 +1175,7 @@ what the file only says from what was worked out from its frames.
 |---|---|
 | `ffprobe -show_programs -of json news.ts` | `rmedia inspect news.ts --json` |
 | `ffmpeg -i talk.mp4 -map 0:v:0 -c copy -f mpegts video.ts` | `rmedia extract talk.mp4 video.ts --track 0` |
+| `ffmpeg -re -i talk.mp4 -map 0:v:0 -c copy -f rtp_mpegts rtp://127.0.0.1:5004` | `rmedia rtp talk.mp4 127.0.0.1:5004 --video` |
 | `ffmpeg -i news.ts -map 0:0 -c copy -f data video.h264` | `rmedia extract news.ts video.h264 --track 0 --elementary` |
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.mp4 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 2:00` |
 | `ffmpeg -ss 1:00 -i talk.mp4 -t 30 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 1:30` |

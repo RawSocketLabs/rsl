@@ -9,6 +9,7 @@ mod files;
 mod hls;
 mod inspect;
 mod report;
+mod rtp;
 mod thumbnail;
 
 use std::env;
@@ -26,6 +27,7 @@ use crate::cut::{Cut, Extract, Remux};
 use crate::document::{Output, Run};
 use crate::hls::Hls;
 use crate::inspect::Inspect;
+use crate::rtp::Rtp;
 use crate::thumbnail::Thumbnail;
 
 /// Works with media files.
@@ -44,6 +46,7 @@ enum Command {
     Remux(Remux),
     Extract(Extract),
     Hls(Hls),
+    Rtp(Rtp),
     Convert(Convert),
     Thumbnail(Thumbnail),
     Run(Run),
@@ -66,6 +69,7 @@ impl Command {
         let request = match self {
             Self::Inspect(inspect) => return inspect.run(out).map(|()| ExitCode::SUCCESS),
             Self::Run(run) => return run.run(out),
+            Self::Rtp(rtp) => return rtp.run(out),
             Self::Cut(cut) => cut.request(),
             Self::Remux(remux) => remux.request(),
             Self::Extract(extract) => extract.request(),
@@ -79,7 +83,9 @@ impl Command {
 
     fn execute(&self, out: &mut Output<'_>) -> Result<(), Box<dyn Error>> {
         match self {
-            Self::Inspect(_) | Self::Run(_) => Err("a saved plan must make media".into()),
+            Self::Inspect(_) | Self::Run(_) | Self::Rtp(_) => {
+                Err("a saved plan must make a file or directory".into())
+            }
             Self::Cut(cut) => cut.run(out),
             Self::Remux(remux) => remux.run(out),
             Self::Extract(extract) => extract.run(out),

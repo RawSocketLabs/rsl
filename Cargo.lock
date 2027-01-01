@@ -2346,9 +2346,11 @@ dependencies = [
 name = "media-cli"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "clap",
  "crypto",
  "media",
+ "os-random",
  "serde",
  "serde_json",
  "tempfile",

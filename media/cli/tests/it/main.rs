@@ -13,6 +13,7 @@ use tempfile::TempDir;
 
 mod document;
 mod replay;
+mod rtp;
 
 /// The program, in the folder with the clips of `media`.
 fn rmedia(arguments: &[&str]) -> Command {
@@ -89,7 +90,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 41);
+    assert_eq!(count, 42);
 }
 
 #[test]
