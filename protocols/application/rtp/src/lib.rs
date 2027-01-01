@@ -6,11 +6,15 @@
 extern crate alloc;
 
 mod error;
+mod mp2t;
+mod sender;
 mod wire;
 
 use alloc::vec::Vec;
 
 pub use error::Error;
+pub use mp2t::Mp2t;
+pub use sender::{Prepared, Sender};
 
 /// The fixed fields of one RTP data packet. The presence bits and CSRC
 /// count come from the accompanying [`Packet`].
@@ -37,6 +41,9 @@ pub struct Header {
 }
 
 impl Header {
+    /// Bytes before any contributing sources, extension or payload.
+    pub const SIZE: usize = 12;
+
     /// Start an unmarked RTP v2 header. The session supplies the sequence,
     /// timestamp and synchronization source. Choose the initial values
     /// randomly as described in RFC 3550 §§5.1 and 8.

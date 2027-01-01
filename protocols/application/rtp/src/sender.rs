@@ -1,0 +1,134 @@
+//! Per-source sequence numbers and the counters in sender reports.
+
+use alloc::vec::Vec;
+
+use crate::{Error, Header, Packet};
+
+/// One RTP synchronization source. Prepare a datagram with the payload
+/// format, transmit it, then call [`Prepared::sent`] to advance the sequence.
+///
+/// A new source starts new counters. The caller supplies random identifiers
+/// and transmission times and handles source collisions.
+#[derive(Debug)]
+//~ models rfc3550#6.4.1
+pub struct Sender {
+    /// Identifier shared by this source's payloads.
+    ssrc: u32,
+
+    /// Sequence number to put on the next outgoing packet.
+    sequence: u16,
+
+    /// Number of RTP media packets actually sent, modulo 2^32.
+    packets: u32,
+
+    /// Payload octets actually sent, modulo 2^32.
+    octets: u32,
+}
+
+impl Sender {
+    /// Start a source with an independently randomized SSRC and first sequence number.
+    #[must_use]
+    pub const fn new(ssrc: u32, first_sequence: u16) -> Self {
+        Self {
+            ssrc,
+            sequence: first_sequence,
+            packets: 0,
+            octets: 0,
+        }
+    }
+
+    /// Synchronization source identifier.
+    #[must_use]
+    pub const fn ssrc(&self) -> u32 {
+        self.ssrc
+    }
+
+    /// Sequence number of the next packet to send.
+    #[must_use]
+    pub const fn next_sequence(&self) -> u16 {
+        self.sequence
+    }
+
+    /// RTP packets sent by this source, modulo 2^32.
+    #[must_use]
+    pub const fn packet_count(&self) -> u32 {
+        self.packets
+    }
+
+    /// Payload bytes sent by this source, excluding headers and padding, modulo 2^32.
+    #[must_use]
+    pub const fn octet_count(&self) -> u32 {
+        self.octets
+    }
+
+    pub(crate) fn prepare<'a>(
+        &'a mut self,
+        payload_type: u8,
+        timestamp: u32,
+        marker: bool,
+        payload: &[u8],
+        out: &'a mut Vec<u8>,
+    ) -> Result<Prepared<'a>, Error> {
+        let header = Header::new(payload_type, self.sequence, timestamp, self.ssrc).marked(marker);
+        let octets = u32::try_from(payload.len()).map_err(|_| Error::Capacity)?;
+        let packet = Packet::new(header, payload);
+        packet.check_v2()?;
+        packet.write(out)?;
+        Ok(Prepared {
+            sender: self,
+            bytes: out,
+            octets,
+        })
+    }
+}
+
+/// A complete datagram in the caller's buffer. Retry using [`Self::bytes`]
+/// as many times as necessary. Dropping this value abandons the attempt
+/// without advancing the source.
+#[derive(Debug)]
+#[must_use = "send the bytes and call sent() on success"]
+pub struct Prepared<'a> {
+    /// Sequence and counters remain unchanged until the driver confirms success.
+    sender: &'a mut Sender,
+
+    /// Serialized packet, including the header.
+    bytes: &'a [u8],
+
+    /// Number of bytes to add to the sender's octet count.
+    octets: u32,
+}
+
+impl Prepared<'_> {
+    /// The data for one complete datagram.
+    #[must_use]
+    pub const fn bytes(&self) -> &[u8] {
+        self.bytes
+    }
+
+    /// Confirm successful transmission exactly once.
+    pub fn sent(self) {
+        self.sender.sequence = self.sender.sequence.wrapping_add(1);
+        self.sender.packets = self.sender.packets.wrapping_add(1);
+        self.sender.octets = self.sender.octets.wrapping_add(self.octets);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sender_report_counters_wrap_independently_of_the_sequence() {
+        let mut sender = Sender::new(23, 44);
+        sender.packets = u32::MAX;
+        sender.octets = u32::MAX - 2;
+        let mut out = Vec::new();
+        sender
+            .prepare(96, 0, false, &[7; 5], &mut out)
+            .unwrap()
+            .sent();
+        assert_eq!(sender.next_sequence(), 45);
+        assert_eq!(sender.packet_count(), 0);
+        assert_eq!(sender.octet_count(), 2);
+    }
+}

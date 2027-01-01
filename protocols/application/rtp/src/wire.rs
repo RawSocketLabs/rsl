@@ -56,12 +56,11 @@ struct Prefix {
     words: u16,
 }
 
-const FIXED: usize = 12;
 const WORD: usize = 4;
 
 //~ models rfc3550#5.1
 pub(super) fn decode(bytes: &[u8]) -> Result<Packet<'_>, Error> {
-    let (head, rest) = bytes.split_at_checked(FIXED).ok_or(Error::Header)?;
+    let (head, rest) = bytes.split_at_checked(Header::SIZE).ok_or(Error::Header)?;
     let fixed = Fixed::decode_exact(head).map_err(|_| Error::Header)?;
     let flags = fixed.flags;
     let count = usize::from(flags.count().value());
@@ -154,7 +153,7 @@ fn headers(packet: &Packet<'_>) -> Result<(Fixed, Option<Prefix>), Error> {
 
 fn length(packet: &Packet<'_>) -> Result<usize, Error> {
     let extension = packet.extension.map_or(0, |e| WORD + e.data.len());
-    (FIXED + WORD * packet.sources.len())
+    (Header::SIZE + WORD * packet.sources.len())
         .checked_add(extension)
         .and_then(|n| n.checked_add(packet.payload.len()))
         .and_then(|n| n.checked_add(packet.padding.len()))

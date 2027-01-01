@@ -33,6 +33,41 @@ different from no extension. A nonempty `padding` slice includes the count
 byte at the end. Check `encoded_len()` against the transport budget before
 writing. Invalid fields leave the previous contents of the buffer intact.
 
+## Send MPEG-TS with RTP/AVP
+
+Use `Mp2t` for [payload type 33](https://www.rfc-editor.org/rfc/rfc3551#section-6).
+Group whole 188-byte packets. An RTP datagram budget of 1,328 bytes fits
+seven, including the twelve-byte header. The sender writes into a reusable
+buffer. A failed send leaves the sequence number and counts unchanged.
+
+```rust
+use rtp::{Mp2t, Packet, Sender};
+
+// One null transport packet. A real session supplies random seeds.
+let mut ts = [0xff; 188];
+ts[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+let mut sender = Sender::new(42, 65535);
+let mut bytes = Vec::new();
+let group = Mp2t::new(36_000, &ts)?;
+let ready = group.prepare(&mut sender, &mut bytes)?;
+
+// Pass ready.bytes() to the transport and confirm only on success.
+let received = Mp2t::read(&Packet::decode(ready.bytes())?)?;
+assert_eq!(received.bytes(), ts);
+ready.sent();
+assert_eq!(sender.next_sequence(), 0);
+assert_eq!(sender.octet_count(), 188);
+# Ok::<(), rtp::Error>(())
+```
+
+The [MP2T clock](https://www.rfc-editor.org/rfc/rfc2250#section-2)
+tracks when the first payload byte should leave the sender. Supply it in
+90 kHz ticks synchronized with the stream's program clock. Video PTS and
+DTS describe other events. Set `discontinuity` only when the transmission
+clock jumps. Sequence wrap, timestamp wrap and picture boundaries need no
+marker. The mapper checks lengths and sync bytes, leaving transport header
+and program validation to the MPEG-TS reader.
+
 ## What the session supplies
 
 - Choose independent random initial sequence numbers, timestamps and

@@ -27,6 +27,21 @@ pub enum Error {
     /// This payload type conflicts with the RTCP report range when marked.
     ReservedPayloadType(u8),
 
+    /// The packet does not use the required payload mapping.
+    UnexpectedPayloadType {
+        /// Mapping selected by the caller.
+        expected: u8,
+
+        /// Number in the packet.
+        actual: u8,
+    },
+
+    /// Payload length is zero or not a whole number of transport packets.
+    Mp2tLength(usize),
+
+    /// Missing transport sync byte at this offset from the start of the payload.
+    Mp2tSync(usize),
+
     /// The mixer supplied more than fifteen contributing sources.
     SourceCount(usize),
 
@@ -50,6 +65,13 @@ impl fmt::Display for Error {
                 f,
                 "RTP payload type {value} is reserved for control traffic"
             ),
+            Self::UnexpectedPayloadType { expected, actual } => {
+                write!(f, "expected RTP payload type {expected}, got {actual}")
+            }
+            Self::Mp2tLength(n) => {
+                write!(f, "MP2T needs a positive multiple of 188 bytes, got {n}")
+            }
+            Self::Mp2tSync(at) => write!(f, "missing MPEG-TS sync byte at payload offset {at}"),
             Self::SourceCount(n) => {
                 write!(f, "{n} RTP contributing sources exceed the limit of 15")
             }
