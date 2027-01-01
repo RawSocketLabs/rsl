@@ -109,14 +109,26 @@ def check_reports(packets, reports, zero):
         sizes.append(sizes[-1] + len(packet) - 12)
     names = set()
     last_count = 0
+    previous = None
     for index, (when, packet) in enumerate(reports):
         last = index + 1 == len(reports)
         assert len(packet) == (64 if last else 56)
         flags, kind, words, who, ntp, stamp, count, octets = struct.unpack_from("!BBHIQIII", packet)
         assert (flags, kind, words, who) == (0x80, 200, 6, ssrc)
         assert ntp and abs((when - first) - ((stamp - zero) % 2**32) / 90_000) < 0.15
+        if previous is not None:
+            last_ntp, last_stamp = previous
+            wall = ((ntp - last_ntp) % 2**64) / 2**32
+            media = ((stamp - last_stamp) % 2**32) / 90_000
+            assert abs(wall - media) < 0.15, (wall, media)
+        previous = ntp, stamp
+
         # These fixtures all have continuous media between reports.
         assert last_count < count <= len(packets) and octets == sizes[count]
+        # Reports can race the media socket, but only within capture jitter.
+        assert packets[count - 1][0] <= when + 0.15
+        if count < len(packets):
+            assert packets[count][0] >= when - 0.15
         last_count = count
         assert struct.unpack_from("!BBHIBB", packet, 28) == (0x81, 202, 6, ssrc, 1, 16)
         names.add(base64.b64decode(packet[38:54], validate=True))
