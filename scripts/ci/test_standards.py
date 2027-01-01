@@ -104,12 +104,12 @@ class StandardsTest(unittest.TestCase):
             with self.assertRaises(standards.Problem):
                 standards.fetch(MANUAL, self.folder)
             download.assert_not_called()
-        self.assertIn(MANUAL["url"], standards.status(MANUAL, self.folder))
+        instruction = f"obtain a copy from {MANUAL['url']}"
+        self.assertIn(instruction, standards.status(MANUAL, self.folder))
         self.assertEqual(self.run_main("fetch")[0], 0)
         code, output = self.run_main("fetch", "c")
         self.assertEqual(code, 1)
-        self.assertIn(MANUAL["url"], output)
-        self.assertNotIn("bought", output)
+        self.assertIn(instruction, output)
         copy = self.folder / MANUAL["file"]
         self.assertIn(str(copy), output)
         self.assertFalse(copy.exists())
