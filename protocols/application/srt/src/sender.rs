@@ -36,6 +36,66 @@ impl Pacing {
     }
 }
 
+/// Feedback freshness at one cumulative position. Small ACKs do not
+/// carry a serial, so compare peer timestamps across both layouts.
+#[derive(Clone, Copy)]
+struct Report {
+    /// Wrapping peer clock in microseconds.
+    time: u32,
+
+    /// A full ACK can disambiguate equal timestamps.
+    serial: Option<u32>,
+}
+
+impl Report {
+    fn newer_than(self, old: Self) -> bool {
+        let elapsed = self.time.wrapping_sub(old.time);
+        if elapsed != 0 {
+            return elapsed < (1 << 31);
+        }
+        match (self.serial, old.serial) {
+            (Some(new), Some(previous)) => {
+                let delta = new.wrapping_sub(previous) & 0x7fff_ffff;
+                delta != 0 && delta < (1 << 30)
+            }
+            (Some(_), None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Retransmission timer in microseconds, independent of media pacing.
+//~ models ietf-sharabayko-srt#4.10
+//~ models ietf-sharabayko-srt#5.1.2
+struct Recovery {
+    /// Smoothed round-trip estimate.
+    rtt: u64,
+
+    /// Smoothed absolute deviation.
+    variation: u64,
+
+    /// Successive timeouts without acknowledgment progress.
+    timeouts: u32,
+}
+
+impl Recovery {
+    fn sample(&mut self, micros: u32) {
+        let sample = u64::from(micros);
+        self.rtt = (7 * self.rtt + sample) / 8;
+        self.variation = (3 * self.variation + self.rtt.abs_diff(sample)) / 4;
+    }
+
+    fn interval(&self) -> Duration {
+        let base = Duration::from_micros(self.rtt + 4 * self.variation + 20_000);
+        if self.timeouts == 0 {
+            base
+        } else {
+            base.saturating_mul(self.timeouts.saturating_add(1))
+                .saturating_add(Duration::from_millis(10))
+        }
+    }
+}
+
 /// Live SRT message sender with bounded storage for unacknowledged packets.
 ///
 /// Send each returned packet once, aborting on a transport failure. Service
@@ -51,11 +111,11 @@ pub struct Sender {
     /// Receiver flow window after applying current credit.
     credit: u32,
 
-    /// Latest full ACK serial used to refresh flow credit.
-    last_ack: Option<u32>,
+    /// Freshest flow credit report at the current cumulative position.
+    last_ack: Option<Report>,
 
-    /// Earliest blind retry relative to the oldest packet's last send.
-    retry: Duration,
+    /// Smoothed timing and backoff for missing feedback.
+    recovery: Recovery,
 
     /// Last emitted packet of any type, for idle keep-alives.
     last_output: Duration,
@@ -83,7 +143,11 @@ impl Connection {
             window: Window::new(self.initial),
             credit: self.window,
             last_ack: None,
-            retry: (self.latency / 2).clamp(Duration::from_millis(20), Duration::from_millis(250)),
+            recovery: Recovery {
+                rtt: 100_000,
+                variation: 50_000,
+                timeouts: 0,
+            },
             last_output: Duration::ZERO,
             last_data: None,
             pacing: Pacing {
@@ -127,10 +191,22 @@ impl Sender {
         let retry = if self.window.has_repairs() {
             self.pacing.next
         } else {
-            first.sent.saturating_add(self.retry).max(self.pacing.next)
+            self.retry_at(first.sent).max(self.pacing.next)
         };
         idle.min(retry)
             .min(first.submitted.saturating_add(self.retention()))
+    }
+
+    /// Allow one early probe after an idle half-latency interval. The
+    /// last packet has no successor that could expose a sequence gap.
+    fn retry_at(&self, sent: Duration) -> Duration {
+        let due = sent.saturating_add(self.recovery.interval());
+        if self.recovery.timeouts != 0 {
+            return due;
+        }
+        let last = self.last_data.unwrap_or(sent).max(sent);
+        let silence = (self.connection.latency / 2).max(Duration::from_millis(20));
+        due.min(last.saturating_add(silence))
     }
 
     /// Submit a single message when its media time arrives. Returns `None`
@@ -163,7 +239,7 @@ impl Sender {
     /// immediately. Ignore damaged, unrelated, stale and impossible feedback.
     ///
     /// # Errors
-    /// A shutdown or peer error ends the session. Queue growth can fail.
+    /// Expiry, shutdown or a peer error ends the session. Queue growth can fail.
     //~ models ietf-sharabayko-srt#4.8
     pub fn receive(
         &mut self,
@@ -173,6 +249,7 @@ impl Sender {
         if packet.destination != self.connection.local {
             return Ok(None);
         }
+        self.check_deadline(now)?;
         let Header::Control {
             kind,
             subtype: 0,
@@ -193,9 +270,13 @@ impl Sender {
                 if !self.window.acknowledge(ack.next_sequence()) {
                     return Ok(None);
                 }
+                let released = before - self.in_flight();
+                if released > 0 {
+                    self.recovery.timeouts = 0;
+                    self.last_ack = None;
+                }
                 match ack {
                     Ack::Light(_) => {
-                        let released = before - self.in_flight();
                         self.credit = self
                             .credit
                             .saturating_sub(u32::try_from(released).unwrap_or(u32::MAX));
@@ -204,19 +285,14 @@ impl Sender {
                     | Ack::Full {
                         measurements: m, ..
                     } => {
-                        // Reordered full ACKs at the same position can carry old credit.
-                        let full = matches!(ack, Ack::Full { .. });
-                        if !full
-                            || before != self.in_flight()
-                            || self.last_ack.is_none_or(|last| {
-                                let delta = info.wrapping_sub(last) & 0x7fff_ffff;
-                                delta != 0 && delta < (1 << 30)
-                            })
-                        {
+                        let report = Report {
+                            time: packet.timestamp,
+                            serial: matches!(ack, Ack::Full { .. }).then_some(info),
+                        };
+                        if self.last_ack.is_none_or(|last| report.newer_than(last)) {
                             self.credit = self.connection.window.min(m.available);
-                            if full {
-                                self.last_ack = Some(info);
-                            }
+                            self.recovery.sample(m.rtt);
+                            self.last_ack = Some(report);
                         }
                     }
                 }
@@ -244,7 +320,15 @@ impl Sender {
     pub fn poll(&mut self, now: Duration) -> Result<Option<Packet<'_>>, Error> {
         self.check_deadline(now)?;
         if now >= self.pacing.next {
-            if let Some(message) = self.window.repair(now, self.retry) {
+            let timed_out = !self.window.has_repairs()
+                && self
+                    .window
+                    .oldest()
+                    .is_some_and(|first| now >= self.retry_at(first.sent));
+            if let Some(message) = self.window.repair(now, timed_out) {
+                if timed_out {
+                    self.recovery.timeouts = self.recovery.timeouts.saturating_add(1);
+                }
                 self.last_output = now;
                 let packet = message.packet(self.connection.peer, true);
                 self.pacing.record(now, packet.payload.len());

@@ -195,7 +195,8 @@ fn a_lost_final_packet_is_retried_until_ack_or_expiry() {
     assert_eq!(s.deadline(), ms(60));
     assert_eq!(s.poll(ms(59)).unwrap(), None);
     repair(&mut s, 60, 0, FIRST, 1, 42);
-    assert_eq!(s.deadline(), ms(120));
+    assert_eq!(s.deadline(), ms(710));
+    assert_eq!(s.poll(ms(709)).unwrap(), None);
     repair(&mut s, 999, 0, FIRST, 1, 42);
     assert_eq!(s.deadline(), ms(1000));
     assert_eq!(s.poll(ms(1000)), Err(Error::Expired));
@@ -315,4 +316,60 @@ fn queued_range_resets_after_a_partial_ack_and_slot_reuse() {
         assert_eq!(s.in_flight(), 0);
         assert!(s.send_at().is_some());
     }
+}
+
+#[test]
+fn small_and_full_credit_reports_use_the_same_wrapping_clock() {
+    let mut s = connection().sender();
+    send(&mut s, 0, 1);
+    let open = full(FIRST + 1, 8);
+    let closed = full(FIRST + 1, 0);
+    let accept = |s: &mut Sender, time, serial, body: &[u8]| {
+        s.receive(
+            ms(10),
+            &Packet::control(control::ACK, serial, time, LOCAL, body),
+        )
+        .unwrap()
+    };
+    assert!(accept(&mut s, u32::MAX - 4, 5, &open).is_some());
+    assert!(accept(&mut s, u32::MAX - 5, 0, &closed[..16]).is_none());
+    assert!(s.send_at().is_some());
+    assert!(accept(&mut s, 2, 0, &closed[..16]).is_none());
+    assert!(s.send_at().is_none());
+    assert!(accept(&mut s, u32::MAX, 6, &open).is_some());
+    assert!(s.send_at().is_none());
+    assert!(accept(&mut s, 4, 7, &open).is_some());
+    assert!(s.send_at().is_some());
+}
+
+#[test]
+fn feedback_cannot_retire_a_packet_after_expiry() {
+    let mut s = connection().sender();
+    send(&mut s, 0, 42);
+    let body = full(FIRST + 1, 8);
+    let reply = Packet::control(control::ACK, 1, 0, LOCAL, &body);
+    assert_eq!(s.receive(ms(1_000), &reply), Err(Error::Expired));
+    assert_eq!(s.in_flight(), 1);
+    assert_eq!(s.drain_at(), None);
+    assert_eq!(s.poll(ms(1_000)), Err(Error::Expired));
+}
+
+#[test]
+fn measured_round_trip_and_consecutive_timeouts_control_retries() {
+    let mut s = Connection {
+        latency: ms(1600),
+        ..connection()
+    }
+    .sender();
+    let mut report = full(FIRST, 8);
+    report[4..8].copy_from_slice(&400_000u32.to_be_bytes());
+    assert!(ack(&mut s, 0, 1, &report).is_some());
+    send(&mut s, 0, 1);
+    assert_eq!(s.deadline(), ms(570));
+    send(&mut s, 300, 2);
+    assert_eq!(s.poll(ms(400)).unwrap(), None);
+    assert!(ack(&mut s, 400, 2, &full(FIRST + 1, 8)).is_some());
+    assert_eq!(s.poll(ms(699)).unwrap(), None);
+    assert!(ack(&mut s, 700, 3, &full(FIRST + 2, 8)).is_some());
+    assert_eq!(s.in_flight(), 0);
 }

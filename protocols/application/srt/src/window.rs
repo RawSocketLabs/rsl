@@ -17,7 +17,7 @@ pub(super) struct Message {
     /// Original packet number, modulo 2^31.
     sequence: u32,
 
-    /// Original message number, modulo 2^26.
+    /// Original message number from one through 2^26 - 1.
     number: u32,
 
     /// Origin timestamp retained across repairs.
@@ -128,7 +128,11 @@ impl Window {
         slot.requested = false;
         self.active += 1;
         self.next = (self.next + 1) & MASK;
-        self.number = (self.number + 1) & 0x03ff_ffff;
+        self.number = if self.number == 0x03ff_ffff {
+            1
+        } else {
+            self.number + 1
+        };
         Ok(slot)
     }
 
@@ -217,9 +221,9 @@ impl Window {
 
     /// Serve explicit requests first. A lost final packet has no successor
     /// to expose the gap, so retry the oldest packet on timeout as well.
-    pub(super) fn repair(&mut self, now: Duration, timeout: Duration) -> Option<&Message> {
+    pub(super) fn repair(&mut self, now: Duration, timed_out: bool) -> Option<&Message> {
         let index = if self.queued == 0 {
-            if now.saturating_sub(self.oldest()?.sent) < timeout {
+            if !timed_out || self.active == 0 {
                 return None;
             }
             0
@@ -233,5 +237,20 @@ impl Window {
         slot.requested = false;
         slot.sent = now;
         Some(slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn message_numbers_skip_zero_at_wrap() {
+        let mut window = Window::new(MASK);
+        window.number = 0x03ff_ffff;
+        let first = window.push(Duration::ZERO, b"a").unwrap();
+        assert_eq!((first.sequence, first.number), (MASK, 0x03ff_ffff));
+        let second = window.push(Duration::ZERO, b"b").unwrap();
+        assert_eq!((second.sequence, second.number), (0, 1));
     }
 }

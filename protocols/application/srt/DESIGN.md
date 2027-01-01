@@ -78,8 +78,9 @@ An acknowledgment can remove only a prefix. Reuse retired slots for new
 data. The smaller flow window bounds the queue to at most 8192 packets
 of at most 1456 payload bytes each. A light ACK advances the sequence
 without advertising fresh space. A full ACK also needs an immediate
-ACKACK with the matching serial. Skip stale credit on a reordered full
-ACK at the same position.
+ACKACK with the matching serial. At the same sequence position, compare
+wrapping peer timestamps across small and full ACKs. Break ties with the
+full ACK serial. Check expiry before applying feedback.
 
 Read each loss request as an interval relative to the oldest outstanding
 sequence in the 31-bit sequence space. Reject the whole report if a range
@@ -87,8 +88,14 @@ is ambiguous or the list is damaged. Clip, sort and merge while visiting
 the active slots so a report cannot make the sender enumerate arbitrary
 sequence numbers. Each slot can be queued once at a time. Serve requests
 in sequence order before new messages, with the original timestamp and
-the retransmission bit. Retry the oldest unacknowledged packet after half
-the latency, limited to 20–250 ms. This covers a lost final packet.
+the retransmission bit. Sequence numbers wrap to zero and live message
+numbers wrap to one, matching libSRT.
+
+Use the smoothed RTT, variation and backoff of sections 4.10 and 5.1.2
+for missing acknowledgments. Before the first timeout, an idle period
+of half the latency (at least 20 ms) permits one earlier retry. This
+covers a lost final packet without a later sequence gap. Only progress
+in the cumulative acknowledgment resets the backoff.
 
 Keep packets for the greater of one second and 1.25 times the delivery
 delay (section 4.6). Fail the transfer on expiry so the application can
