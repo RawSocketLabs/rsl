@@ -44,14 +44,18 @@ def stamp(ms):
     return f"{hours:02}:{minutes:02}:{seconds:02},{millis:03}"
 
 
+def write_subrip(path, cues):
+    path.write_text("".join(
+        f"{i}\n{stamp(a)} --> {stamp(b)}\n{body}\n\n"
+        for i, (a, b, body) in enumerate(cues, 1)
+    ), encoding="utf-8")
+
+
 def make_tracks(folder):
     tracks = []
     for number, cues in enumerate(TRACKS):
         path = folder / f"track-{number}.srt"
-        path.write_text("".join(
-            f"{i}\n{stamp(a)} --> {stamp(b)}\n{body}\n\n"
-            for i, (a, b, body) in enumerate(cues, 1)
-        ), encoding="utf-8")
+        write_subrip(path, cues)
         tracks.append(path)
     ffmpeg = folder / "ffmpeg.mkv"
     mkvmerge = folder / "mkvmerge.mkv"
@@ -96,6 +100,10 @@ def check(binary, source, number, cues):
     recovered = source.with_suffix(f".{number}.mkvextract.srt")
     run("mkvextract", source, "tracks", f"{number}:{recovered}")
     assert packets(recovered) == original, recovered
+    return exports(binary, source, number, cues)
+
+
+def exports(binary, source, number, cues):
     count = 0
     for ext in ("srt", "vtt"):
         for start, stop in ((0, 3600001), (500, 1750), (1000, 1800)):
@@ -105,11 +113,16 @@ def check(binary, source, number, cues):
             if start:
                 options.extend(["--from", str(start / 1000), "--to", str(stop / 1000)])
             args = (binary, "extract", source, out, *options)
-            plan = json.loads(run(*args, "--plan", "--json"))["expected"]
+            saved = out.with_suffix(f".{ext}.json")
+            saved.write_bytes(run(*args, "--plan", "--json"))
+            plan = json.loads(saved.read_bytes())["expected"]
             assert not out.exists() and plan["cues"] == len(want), plan
             assert plan["track"] == number and plan["first"] == duration(want[0][0]), plan
             assert plan["end"] == duration(max(b for _, b, _ in want)), plan
-            run(*args)
+            if start:
+                run(binary, "run", saved)
+            else:
+                run(*args)
             got = packets(out)
             assert got == want, (out, got, want)
             data = run(binary, "extract", "-", "-", "--as", ext, *options,
@@ -132,6 +145,44 @@ def late_error(binary, source):
         )
         assert result.returncode > 0 and b"UTF-8" in result.stderr, result.stderr
         assert not result.stdout and not path.exists()
+
+
+def timed_text(binary, folder):
+    """Read FFmpeg's tx3g samples in ordinary, copied and fragmented movies."""
+    cues = ((0, 1125, TRACKS[0][0][2]), *TRACKS[0][1:3])
+    raw = folder / "speech.srt"
+    write_subrip(raw, cues)
+    base = folder / "ordinary.mp4"
+    copied = folder / "delayed.mp4"
+    fragmented = folder / "fragments.mp4"
+    ffmpeg = ("ffmpeg", "-nostdin", "-v", "error")
+    encode = (*ffmpeg, "-i", raw, "-c:s", "mov_text")
+    run(*encode, base)
+    # A stream copy can append a second bitrate box to the description.
+    run(*ffmpeg, "-itsoffset", "0.375", "-i", base, "-c:s", "copy", copied)
+    run(*encode, "-movflags", "+empty_moov+default_base_moof",
+        "-frag_duration", "1000000", fragmented)
+    assert fragmented.read_bytes().count(b"moof") > 1
+    count = 0
+    for movie, delay in [(base, 0), (copied, 375), (fragmented, 0)]:
+        shifted = [(a + delay, b + delay, s) for a, b, s in cues]
+        reference = movie.with_suffix(".ffmpeg.srt")
+        run(*ffmpeg, "-i", movie, "-c:s", "srt", reference)
+        assert packets(reference) == expected(shifted, "srt", 0, 6000), reference
+        count += exports(binary, movie, 0, shifted)
+        late_error(binary, movie)
+
+    raw = folder / "styled.srt"
+    styled = folder / "styled.mp4"
+    write_subrip(raw, [(0, 1000, "Hello, <i>world</i>")])
+    run(*ffmpeg, "-i", raw, "-c:s", "mov_text", styled)
+    assert b"styl" in styled.read_bytes()
+    denied = subprocess.run(
+        [binary, "extract", styled, "-", "--subtitles", "--as", "vtt"],
+        capture_output=True, timeout=30,
+    )
+    assert denied.returncode > 0 and not denied.stdout and b"modifiers" in denied.stderr
+    return count
 
 
 def native_webvtt(binary, folder):
@@ -209,7 +260,8 @@ def main():
                 count += check(binary, source, number, cues)
             late_error(binary, source)
         native_webvtt(binary, Path(tmp))
-    print(f"Verified {count} plain cues plus native WebVTT, including a replayed clip.")
+        mp4 = timed_text(binary, Path(tmp))
+    print(f"Verified {count} Matroska and {mp4} MP4 cues plus native WebVTT and clip replay.")
 
 
 if __name__ == "__main__":

@@ -257,8 +257,9 @@ under that number. It can be given more than once.
 
 ### Export subtitles
 
-Use `rmedia inspect` to find a Matroska `S_TEXT/UTF8` or `S_TEXT/WEBVTT` track. If there is only one
-subtitle track, select it with `--subtitles`. Here `lecture.mkv` has three cues.
+Use `rmedia inspect` to find an MP4 `3GPP text` (`tx3g`) track or a Matroska
+`S_TEXT/UTF8` or `S_TEXT/WEBVTT` track. If there is just one, select it with `--subtitles`.
+Here `lecture.mkv` has three cues.
 Remove `--plan` to write the SubRip file.
 
 ```console
@@ -284,12 +285,26 @@ rmedia extract lecture.mkv - --track 0 --as vtt | wc -c
 For a pipe, choose `--as vtt` or `--as srt`. Here `srt` means SubRip.
 The [`srt` command](#send-video-over-srt) sends media over the network.
 
-Both text formats use UTF-8 and LF and preserve gaps and overlaps. SubRip keeps the
-text and refuses lines over 4,095 bytes or resembling cue times. Converting SubRip to
+Both text formats use UTF-8 and LF and preserve gaps and Matroska overlaps. SubRip
+keeps the text and refuses lines over 4,095 bytes or resembling cue times. Converting plain text to
 WebVTT escapes `&`, `<` and `>` so markup appears as literal text. Each cue needs an explicit positive duration.
 Times must fall on whole milliseconds. The plan checks the entire track, even outside
-the range, before writing. It rejects blank lines within a cue, invalid UTF-8,
+the range, before writing. It rejects blank lines within a cue, invalid text,
 cues over 1 MiB and unsupported tracks such as ASS and bitmap subtitles.
+
+#### Extract MP4 timed text
+
+```sh
+rmedia extract talk.mp4 notes.srt --subtitles
+rmedia extract talk.mp4 - --track 2 --as vtt --from 30 --to 45
+```
+
+These commands export the words and times from a plain `tx3g` track. An empty
+sample clears the display. A leading gap or single normal-speed edit is applied
+before `--from` and `--to`, including in fragmented MP4. The text can be UTF-8
+or UTF-16 with a byte order mark. Default font, colors and layout are omitted.
+The plan rejects overlapping samples, multiple sample descriptions, per-sample
+styles, karaoke and other modifiers. Legacy QuickTime `text` is a separate format.
 
 #### Keep native WebVTT formatting
 
@@ -312,10 +327,10 @@ layout and are unsupported.
 #### Check subtitle export locally
 
 With FFmpeg, FFprobe and MKVToolNix installed, run this from the workspace root.
-It makes Matroska files from scratch, checks each track against `mkvextract`
-and compares the start, duration and text of each exported cue with FFprobe.
-It also checks pipe output, a damaged cue outside the selected interval and
-native WebVTT metadata and timing after replaying a saved plan.
+It creates Matroska files and ordinary, delayed and fragmented MP4s. It checks
+the tracks against `mkvextract` and FFmpeg and compares the start, duration
+and text of exported cues with FFprobe. It also checks pipes, damaged cues
+outside the selected interval, native WebVTT metadata and saved plan replay.
 
 ```sh
 cargo build -p media-cli
@@ -1785,6 +1800,7 @@ what the file only says from what was worked out from its frames.
 | | |
 |---|---|
 | `ffprobe -show_programs -of json news.ts` | `rmedia inspect news.ts --json` |
+| `ffmpeg -i talk.mp4 -map 0:s:0 notes.srt` | `rmedia extract talk.mp4 notes.srt --subtitles` for a single plain `tx3g` track |
 | `ffmpeg -i lecture.mkv -map 0:s:0 notes.srt` | `rmedia extract lecture.mkv notes.srt --subtitles` for a single SubRip track |
 | `ffmpeg -i talk.mp4 -map 0:v:0 -c copy -f mpegts video.ts` | `rmedia extract talk.mp4 video.ts --track 0` |
 | `ffmpeg -re -i talk.mp4 -map 0:a:0 -c copy -f rtp rtp://127.0.0.1:5004` | [Check hidden samples first](#send-aac-over-rtp) with `rmedia rtp talk.mp4 127.0.0.1:5004 --aac --plan` |

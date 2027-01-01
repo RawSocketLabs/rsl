@@ -48,8 +48,9 @@ pub(crate) struct Remux {
 /// select one H.264 (avc1) video track and use .ts or --as ts. Planning needs
 /// temporary space for the output.
 ///
-/// For Matroska `S_TEXT/UTF8`, use .srt or .vtt. For `S_TEXT/WEBVTT`, use
-/// .vtt to keep settings, styling and inline timestamps. On a pipe select
+/// For plain MP4 3GPP text (tx3g) or Matroska `S_TEXT/UTF8`, use .srt or .vtt.
+/// For Matroska `S_TEXT/WEBVTT`, use .vtt to keep settings, styling
+/// and inline timestamps. On a pipe select
 /// --as srt or --as vtt. Choose --subtitles for a single subtitle track
 /// or --track NUMBER. Only these text outputs take --from and --to.
 /// They clip overlapping cues and count times from the start of the range.
