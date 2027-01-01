@@ -3749,6 +3749,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "schema"
+version = "0.1.0"
+dependencies = [
+ "schema-macros",
+ "trybuild",
+]
+
+[[package]]
+name = "schema-fixture"
+version = "0.1.0"
+dependencies = [
+ "schema",
+]
+
+[[package]]
+name = "schema-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
