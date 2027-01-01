@@ -90,7 +90,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 44);
+    assert_eq!(count, 45);
 }
 
 #[test]
@@ -2467,4 +2467,86 @@ fn transport_output_does_not_drop_audio_or_accept_partial_tracks() {
         assert!(error.contains("select one H.264"), "{error}");
         assert!(!folder.path().join("other.ts").exists());
     }
+}
+
+#[test]
+fn dash_requires_explicit_video_and_checks_the_directory_before_reading() {
+    let folder = folder(&["talk.mp4"]);
+    rejected_before_reading(
+        &folder,
+        &["dash", "-", "-"],
+        "error: DASH needs a new directory for index.mpd and its segments\n",
+        2,
+    );
+    rejected_before_reading(
+        &folder,
+        &["dash", "-", "talk.mp4"],
+        "rmedia: can't write talk.mp4: it exists already\n",
+        1,
+    );
+    let args = ["dash", "talk.mp4", "video"];
+    let (out, err, status) = run_in(&folder, &args);
+    assert_eq!(status, Some(1));
+    assert_eq!(out, "");
+    assert!(err.contains("--video"), "{err}");
+    for flags in [
+        &["--track", "0", "--video"][..],
+        &["--track", "1", "--track", "0"],
+        &["--json"],
+        &["--video", "--audio"],
+        &["--from", "0"],
+    ] {
+        let (_, err, code) = run_in(&folder, &[&args[..], flags].concat());
+        assert_eq!(code, Some(2), "{flags:?}: {err}");
+    }
+    assert!(!folder.path().join("video").exists());
+}
+
+#[test]
+fn dash_pipes_and_named_inputs_produce_identical_files() {
+    if !media::DashPlan::DIRECTORY_OUTPUT {
+        return;
+    }
+    let folder = folder(&["talk.mp4"]);
+    let input = fs::read(folder.path().join("talk.mp4")).unwrap();
+    let mut args = vec![
+        "dash",
+        "talk.mp4",
+        "vod",
+        "--video",
+        "--segment-duration",
+        "1",
+        "--plan",
+    ];
+    let plan = run_in(&folder, &args);
+    assert_eq!(plan.2, Some(0), "{plan:?}");
+    assert!(plan.0.contains("2 media segments"));
+    assert!(!folder.path().join("vod").exists());
+    args.pop();
+    assert_eq!(run_in(&folder, &args), plan);
+    let (out, err, code) = pipe(
+        &folder,
+        &[
+            "dash",
+            "-",
+            "pipe",
+            "--track",
+            "0",
+            "--segment-duration",
+            "1",
+        ],
+        &input,
+    );
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.starts_with(b"pipe/index.mpd"));
+    for name in ["init.mp4", "1.m4s", "2.m4s", "index.mpd"] {
+        let read = |dir: &str| fs::read(folder.path().join(dir).join(name)).unwrap();
+        assert_eq!(read("vod"), read("pipe"));
+    }
+    let dir = folder.path().join("vod");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+    assert_eq!(run_in(&folder, &args).2, Some(1));
+    let (_, _, code) = pipe(&folder, &["dash", "-", "broken", "--video"], &input[..9000]);
+    assert_ne!(code, Some(0));
+    assert!(!folder.path().join("broken").exists());
 }

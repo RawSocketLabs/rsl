@@ -3,7 +3,9 @@
 use std::ops::Range;
 
 use media::media_types::Segment;
-use media::{Caveat, Codec, Conversion, ElementaryPlan, HlsPlan, Image, Plan, Shown, Thumbnail};
+use media::{
+    Caveat, Codec, Conversion, DashPlan, ElementaryPlan, HlsPlan, Image, Plan, Shown, Thumbnail,
+};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
@@ -19,7 +21,7 @@ pub(crate) trait Forecast {
     fn forecast(&self) -> impl Serialize;
 }
 
-impl Forecast for Plan {
+impl<To> Forecast for Plan<To> {
     fn forecast(&self) -> impl Serialize {
         let hidden: Vec<_> = self.hidden().iter().map(|h| json!({
             "track": h.track, "before": h.before, "between": h.between, "after": h.after, "bytes": h.bytes,
@@ -132,6 +134,42 @@ impl Forecast for HlsPlan {
             media_name: self.media_name(),
             media: self.media().forecast(),
             playlist: self.playlist(),
+            initialization: &self.segments().initialization,
+            segments: &self.segments().media,
+        }
+    }
+}
+
+/// Files in the MPD address these ranges in the concatenated movie.
+#[derive(Serialize)]
+struct DashSummary<'a, M> {
+    /// Planned content of the assembled initialization and media files.
+    media: M,
+
+    /// Complete static XML, including the relative filenames.
+    manifest: &'a str,
+
+    /// Where the first picture starts on the edited track clock.
+    presentation_time_offset: u64,
+
+    /// Bits per second declared for the video representation.
+    bandwidth: u32,
+
+    /// Bytes of init.mp4 at the beginning of the assembled movie.
+    initialization: &'a Range<u64>,
+
+    /// One range per numbered media file with its cumulative end time.
+    #[serde(serialize_with = "ranges")]
+    segments: &'a [Segment],
+}
+
+impl Forecast for DashPlan {
+    fn forecast(&self) -> impl Serialize {
+        DashSummary {
+            media: self.media().forecast(),
+            manifest: self.manifest(),
+            presentation_time_offset: self.presentation_time_offset(),
+            bandwidth: self.bandwidth(),
             initialization: &self.segments().initialization,
             segments: &self.segments().media,
         }

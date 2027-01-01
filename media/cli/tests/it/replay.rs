@@ -38,12 +38,39 @@ fn compare(arguments: &[&str]) {
     let direct = folder.path().join(direct);
     let bytes = |path: &Path| fs::read(path).unwrap();
     if out.is_dir() {
-        assert_eq!(
-            bytes(&out.join("index.m3u8")),
-            bytes(&direct.join("index.m3u8"))
-        );
-        let name = saved["expected"]["media_name"].as_str().unwrap();
-        assert_eq!(bytes(&out.join(name)), bytes(&direct.join(name)));
+        let names = |dir: &Path| {
+            let mut files: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|file| file.unwrap().file_name())
+                .collect();
+            files.sort();
+            files
+        };
+        let files = names(&out);
+        assert_eq!(files, names(&direct));
+        if arguments[0] == "hls" {
+            assert_eq!(files.len(), 2);
+            assert!(out.join("index.m3u8").is_file());
+            assert!(
+                out.join(saved["expected"]["media_name"].as_str().unwrap())
+                    .is_file()
+            );
+        } else {
+            assert_eq!(
+                files.len(),
+                2 + saved["expected"]["segments"].as_array().unwrap().len()
+            );
+            assert!(out.join("index.mpd").is_file());
+            assert!(out.join("init.mp4").is_file());
+        }
+        for file in files {
+            assert_eq!(
+                bytes(&out.join(&file)),
+                bytes(&direct.join(&file)),
+                "{}",
+                file.display()
+            );
+        }
     } else {
         assert_eq!(bytes(&out), bytes(&direct), "{arguments:?}");
     }
@@ -58,6 +85,8 @@ fn time_tracks_fragments_and_thumbnails_round_trip() {
         "extract talk.frag.mp4 new.mkv --track 0 --track 1",
         "hls talk.mp4 stream --track 1 --track 0 --segment-duration 0.501",
         "hls talk.mp4 stream --video --mpeg-ts --segment-duration 1",
+        "dash talk.mp4 stream --video --segment-duration 1",
+        "dash talk.frag.mp4 stream --track 0 --segment-duration 0",
         "thumbnail talk.mp4 frame.jpg --at 1 --keyframe --track 0 --width 60",
         "thumbnail photo.jpg frame.png --width 60 --height 55",
         "convert talk.flac out.wav --track 0 --from 0.1 --to 0.21",
@@ -583,4 +612,66 @@ fn diagnostics_to_files_require_identifiable_independent_paths() {
     fs::write(&path, plan.to_string()).unwrap();
     run_with_errors(&log);
     assert!(fs::read_to_string(log).unwrap().contains("SHA-256"));
+}
+
+#[test]
+fn dash_recomputes_the_xml_the_offsets_and_every_segment_before_publishing() {
+    let folder = folder(&["talk.frag.mp4"]);
+    let plan = save(
+        &folder,
+        &[
+            "dash",
+            "talk.frag.mp4",
+            "episode",
+            "--track",
+            "0",
+            "--segment-duration",
+            "1",
+        ],
+    );
+    let task = &plan["request"]["task"];
+    assert_eq!(
+        task,
+        &json!({
+            "action": "dash",
+            "tracks": {"numbers": [0]},
+            "segment_duration": {"secs": 1, "nanos": 0}
+        })
+    );
+    let expected = &plan["expected"];
+    assert_eq!(
+        expected["segments"][1]["end"],
+        json!({"ticks": 60060, "ticks_per_second": 30000})
+    );
+    assert_eq!(expected["presentation_time_offset"], 2002);
+    assert_eq!(expected["media"]["tracks"], json!([0]));
+    assert_eq!(expected["bandwidth"], 25_887);
+    assert!(
+        expected["manifest"]
+            .as_str()
+            .unwrap()
+            .contains(r#"media="$Number$.m4s""#)
+    );
+    for (field, change) in [
+        ("/expected/manifest", json!("<MPD/>")),
+        ("/expected/presentation_time_offset", json!(2001)),
+        ("/expected/initialization/end", json!(0)),
+        ("/expected/segments/1/end/ticks", json!(60059)),
+        ("/expected/segments/1/bytes/start", json!(0)),
+        ("/request/task/tracks", json!({"numbers":[0,0]})),
+        ("/request/task/tracks", json!("subtitles")),
+    ] {
+        let mut altered = plan.clone();
+        *altered.pointer_mut(field).unwrap() = change;
+        let (out, err, code) = check(&folder, &altered, false);
+        assert_ne!(code, Some(0), "{field}: {err}");
+        assert_eq!(out, "");
+        assert!(!folder.path().join("episode").exists());
+    }
+    assert_eq!(check(&folder, &plan, true).2, Some(0));
+    if media::DashPlan::DIRECTORY_OUTPUT {
+        assert_eq!(check(&folder, &plan, false).2, Some(0));
+        let mpd = fs::read_to_string(folder.path().join("episode/index.mpd")).unwrap();
+        assert_eq!(expected["manifest"], mpd);
+    }
 }

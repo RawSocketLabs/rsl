@@ -4,6 +4,7 @@
 
 mod convert;
 mod cut;
+mod dash;
 mod document;
 mod files;
 mod hls;
@@ -24,6 +25,7 @@ use media::{Action, Plain};
 
 use crate::convert::Convert;
 use crate::cut::{Cut, Extract, Remux};
+use crate::dash::Dash;
 use crate::document::{Output, Run};
 use crate::hls::Hls;
 use crate::inspect::Inspect;
@@ -46,6 +48,7 @@ enum Command {
     Remux(Remux),
     Extract(Extract),
     Hls(Hls),
+    Dash(Dash),
     Rtp(Rtp),
     Convert(Convert),
     Thumbnail(Thumbnail),
@@ -74,6 +77,7 @@ impl Command {
             Self::Remux(remux) => remux.request(),
             Self::Extract(extract) => extract.request(),
             Self::Hls(hls) => hls.request(),
+            Self::Dash(dash) => dash.request(),
             Self::Convert(convert) => convert.request(),
             Self::Thumbnail(thumbnail) => thumbnail.request(),
         }?;
@@ -90,6 +94,7 @@ impl Command {
             Self::Remux(remux) => remux.run(out),
             Self::Extract(extract) => extract.run(out),
             Self::Hls(hls) => hls.run(out),
+            Self::Dash(dash) => dash.run(out),
             Self::Convert(convert) => convert.run(out),
             Self::Thumbnail(thumbnail) => thumbnail.run(out),
         }

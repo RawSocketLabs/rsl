@@ -312,9 +312,9 @@ and makes thumbnails of video and images.
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
   it, `convert` runs a `Conversion` for sound or a video `Plan` with `H264` or `Av1`, and `thumbnail` a `Thumbnail`.
   `hls` publishes an `HlsPlan` as one directory, with `--mpeg-ts` for a single uncut AVC track.
-  It checks the name before reading a pipe and refuses to
-  publish a playlist for a damaged pipe. `files.rs` has what they share: opening the source and
-  making the new file, either of which can be a pipe.
+  `dash` publishes a `DashPlan` with initialization and numbered segments for one uncut
+  AVC video. Both check the name before reading a pipe and refuse damaged input.
+  `files.rs` handles opening a source and making a new file, either of which can be a pipe.
   `rtp` sends one prepared MP2T plan, `AvcStream` (`--h264`) or `OpusStream` (`--opus`)
   to one unicast listener over UDP. `Stream::mapping` supplies the same encoding, payload type
   and clock for live sends, the preview and SDP. H.264 uses dynamic type 96 and in-band

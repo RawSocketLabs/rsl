@@ -2,7 +2,7 @@
 
 Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC,
 WAV, JPEG and PNG files, makes new files from parts of them without coding anything anew, turns FLAC, Opus and WAV into
-WAV, FLAC and Ogg Opus, encodes H.264 or AV1 video, packages HLS, sends RTP and makes thumbnails.
+WAV, FLAC and Ogg Opus, encodes H.264 or AV1 video, packages HLS and DASH, sends RTP and makes thumbnails.
 
 ```sh
 cargo install --path media/cli
@@ -21,7 +21,8 @@ destination. Some plans encode or copy to temporary storage to get the exact res
 | [Save a frame](#make-a-picture-of-a-video) | `rmedia thumbnail talk.mp4 cover.png --at 1.2 --width 100` |
 | [Encode AV1 and keep the audio](#convert-video-to-av1) | `rmedia convert talk.mp4 av1.mp4 --video av1 --audio copy` |
 | [Compress audio](#make-a-small-ogg-opus-file) | `rmedia convert talk.flac voice.opus` |
-| [Package a stream](#serve-a-video-on-demand-with-hls) | `rmedia hls talk.mp4 stream --segment-duration 1` |
+| [Package HLS](#serve-a-video-on-demand-with-hls) | `rmedia hls talk.mp4 stream --segment-duration 1` |
+| [Package DASH](#serve-a-video-on-demand-with-dash) | `rmedia dash talk.mp4 video --video --segment-duration 1` |
 | [Send video over RTP](#send-video-over-rtp) | `rmedia rtp talk.mp4 127.0.0.1:5004 --video --plan` |
 | [Send Opus over RTP](#send-opus-over-rtp) | `rmedia rtp talk.opus 127.0.0.1:5004 --opus --plan` |
 
@@ -30,7 +31,7 @@ and [current limits](#what-it-cant-do-yet).
 
 ## Save a plan as JSON
 
-Add `--plan --json` to `cut`, `remux`, `extract`, `hls`, `convert` or `thumbnail`. Redirect
+Add `--plan --json` to `cut`, `remux`, `extract`, `hls`, `dash`, `convert` or `thumbnail`. Redirect
 the report to a separate file. The shell opens that file before starting rmedia, so
 never redirect it to the input or the planned destination.
 
@@ -84,7 +85,7 @@ serial number each time it is written.
 - `version` is the integer 1. `source.bytes` and `source.sha256` identify the original file.
   The digest is 64 lowercase hexadecimal digits.
 - `request.input` and `request.destination` are absolute paths. The destination
-  extension selects the output format, except for elementary streams and HLS.
+  extension selects the output format, except for elementary streams, HLS and DASH.
   Treat the document as private if its paths or media metadata are private.
 - `request.task.action` names the operation. Time bounds `time.from` and `time.to`,
   the fragment target `fragments` and other durations are objects with integer
@@ -102,6 +103,7 @@ serial number each time it is written.
 | `remux` | `fragments` | Same as a cut, with `range: null` for the whole source |
 | `extract` | `tracks`, `elementary`, `fragments` | Same as a cut, or `track`, `pid`, PES `packets`, `bytes` and `ends_at_input` for an elementary stream |
 | `hls` | `time`, `tracks`, `segment_duration`, `mpeg_ts` | `media_name`, a copy plan under `media`, `playlist` text, the `initialization` byte range and each segment's `bytes` and cumulative `end` under `segments` |
+| `dash` | `tracks`, `segment_duration` | A copy plan under `media`, `manifest` XML, `bandwidth`, `presentation_time_offset`, `initialization` and the byte ranges and cumulative ends in `segments` |
 | `video` | `time`, `track`, `codec`, `copy_audio`, `quantizer`, `key_interval`, `fragments` | Same fields as a cut, with the encoded video in `result` |
 | `audio` | `time`, `track`, Opus `bitrate` in bits per second | Output `track`, `bytes` (unknown for FLAC, so `null`), `range` and `caveats` |
 | `thumbnail` | `track`, `at`, `keyframe`, `width`, `height`, JPEG `quality` | `format`, actual `width`, `height`, `bytes`, `caveats` and `shown`, either `"image"` or a video `track` with actual `at` and the requested time `instead_of` if a different picture was chosen |
@@ -434,6 +436,50 @@ information, so packet durations reported on only one side are counted separatel
 
 `--gstreamer` adds a second playback check with `gst-launch-1.0` and `playbin3`. It requires output
 on every selected audio and video sink for the non-HEVC clips. Omit that option to use PyAV alone.
+
+## Serve a video on demand with DASH
+
+This example keeps the video from a file with a soundtrack. Preview it first.
+
+```console
+$ rmedia dash talk.mp4 video --video --segment-duration 1 --plan
+video/index.mpd  DASH on demand, init.mp4 and 2 media segments, 25887 bit/s
+combined media  MP4, fragmented  0:02.002  7.3 kB  29 kb/s
+  0  video  H.264  160x90, 29.97 fps  0:02.002
+copies track 0 of talk.mp4
+```
+
+Drop `--plan` to create the directory, or save the exact plan for a later run.
+
+```sh
+rmedia dash talk.mp4 video --video --segment-duration 1 --plan --json > video.json
+rmedia run video.json
+```
+
+Serve all four files together. Give the player the URL of `index.mpd` (`application/dash+xml`).
+It loads `init.mp4` (`video/mp4`) for the decoder configuration and requests `1.m4s`, `2.m4s`
+(`video/iso.segment`) and so on for the pictures. Each segment starts at an IDR picture.
+The MPD is static and uses the ISO base media file format live profile with numbered segments.
+There is one rendition. Its advertised bandwidth is the highest segment bit rate, rounded up.
+The combined size and average rate in the preview include initialization.
+
+Use `--video` when there is one video and you want to leave out the other tracks.
+With several videos, use a track number from `inspect`, for example `--track 0`.
+Without a selector, the whole input must be a single video track. Use a complete MP4 with
+progressive H.264 (`avc1`), square pixels, a constant frame rate and one decoder configuration.
+A normal-speed edit can remove the initial delay for reordered pictures. Cuts, gaps, hidden
+pictures and audio are unsupported. Planning reads the video and checks timing and picture
+headers without decoding the compressed image data.
+
+By default the next segment starts at the first sync sample at least six seconds after
+the last boundary in decode time. Use `--segment-duration 0` to try every sync sample.
+The final segment can be shorter. The example above has 30 pictures per segment, so each
+lasts exactly 1.001 seconds. The JSON byte ranges refer to the initialization file and
+numbered segments concatenated in order. Segment ends are measured from playback time zero.
+Add `presentation_time_offset` in the same ticks to get the corresponding MPD timeline time.
+
+The same directory rules as for [HLS](#serve-a-video-on-demand-with-hls) apply. The destination
+must be new. Direct runs also accept `-` as the input. Damaged input cannot be published.
 
 ## Send video over RTP
 
@@ -1335,6 +1381,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.mkv -map 0:v -map 0:a -c copy -f mp4 -movflags +frag_keyframe+empty_moov - \| …` | `rmedia remux talk.mkv - --as mp4 \| …` |
 | `ffmpeg -i talk.mp4 -map 0:v:0 -c copy -f hls -hls_playlist_type vod -hls_flags single_file -hls_time 1 hls-ts/index.m3u8` | `rmedia hls talk.mp4 hls-ts --mpeg-ts --video --segment-duration 1` |
 | `ffmpeg -i talk.mp4 -map 0 -c copy -f hls -hls_playlist_type vod -hls_segment_type fmp4 -hls_flags single_file -hls_time 1 stream/index.m3u8` | `rmedia hls talk.mp4 stream --segment-duration 1` |
+| `ffmpeg -i talk.mp4 -map 0:v:0 -c copy -f dash -seg_duration 1 video/index.mpd` | `rmedia dash talk.mp4 video --video --segment-duration 1` |
 | `ffmpeg -i talk.mp4 -vn -c copy talk.m4a` | `rmedia extract talk.mp4 talk.m4a --audio` |
 | `ffmpeg -i talk.mp4 -map 0:1 -c copy new.mp4` | `rmedia extract talk.mp4 new.mp4 --track 1` |
 | `ffmpeg -i talk.mp4 -map 0:v:0 -map 0:a -c:v libsvtav1 -c:a copy av1.mp4` | `rmedia convert talk.mp4 av1.mp4 --video av1 --audio copy` |

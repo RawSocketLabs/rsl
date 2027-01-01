@@ -17,7 +17,7 @@ pub(crate) struct Request {
     /// Absolute UTF-8 name, preserving symbolic links and parent components.
     pub(super) input: String,
 
-    /// A new file or, for HLS, a new directory.
+    /// A new file or, for HLS and DASH, a new directory.
     pub(super) destination: String,
 
     /// Options that affect the media.
@@ -50,6 +50,12 @@ pub(crate) enum Task {
         tracks: Selection,
         segment_duration: Duration,
         mpeg_ts: bool,
+    },
+
+    /// Package one video track as a static manifest and numbered files.
+    Dash {
+        tracks: Selection,
+        segment_duration: Duration,
     },
 
     /// Encode one video track, optionally copying sound.
@@ -120,6 +126,13 @@ impl Selection {
     }
 }
 
+impl Task {
+    /// A segmented presentation always names a new directory.
+    const fn directory(&self) -> bool {
+        matches!(self, Self::Hls { .. } | Self::Dash { .. })
+    }
+}
+
 impl Request {
     pub(crate) fn new(
         input: &Place,
@@ -127,7 +140,7 @@ impl Request {
         task: Task,
     ) -> Result<Self, Box<dyn Error>> {
         let input = name(input, false)?;
-        let destination = name(destination, matches!(task, Task::Hls { .. }))?;
+        let destination = name(destination, task.directory())?;
         let request = Self {
             input,
             destination,
@@ -142,6 +155,14 @@ impl Request {
     pub(super) fn check_options(&self) -> Result<(), Box<dyn Error>> {
         let selection = match &self.task {
             Task::Extract { tracks, .. } | Task::Hls { tracks, .. } => Some(tracks),
+            Task::Dash { tracks, .. } => {
+                match tracks {
+                    Selection::All | Selection::Video => {}
+                    Selection::Numbers(numbers) if numbers.len() == 1 => {}
+                    _ => return Err(Files::wrong("DASH needs one video track")),
+                }
+                None
+            }
             Task::Video { copy_audio, .. } => copy_audio.as_ref(),
             _ => None,
         };
@@ -156,7 +177,7 @@ impl Request {
 
     pub(super) fn check_names(&self) -> Result<(), Box<dyn Error>> {
         check_name(&self.input, false)?;
-        check_name(&self.destination, matches!(self.task, Task::Hls { .. }))
+        check_name(&self.destination, self.task.directory())
     }
 }
 

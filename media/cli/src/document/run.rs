@@ -236,6 +236,14 @@ impl Task {
                     args.push("--mpeg-ts".into());
                 }
             }
+            Self::Dash {
+                tracks,
+                segment_duration,
+            } => {
+                args.push("dash".into());
+                tracks.arguments(args, false)?;
+                duration(args, "--segment-duration", Some(*segment_duration));
+            }
             Self::Audio {
                 time,
                 track,
