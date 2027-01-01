@@ -1,4 +1,4 @@
-//! A static MPEG-DASH presentation for one progressive AVC video track.
+//! Static MPEG-DASH presentations with progressive AVC video, AAC-LC audio or both.
 //!
 //! Serve the MPD beside `init.mp4` and the media segments `1.m4s`,
 //! `2.m4s` and so on. The [ISO BMFF live profile](https://dashif.org/docs/DASH-IF-IOP-v4.3.pdf)
@@ -25,6 +25,10 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod audio;
+
+pub use audio::{Aac, AudioVideo};
+
 use core::fmt;
 use core::time::Duration;
 
@@ -45,14 +49,14 @@ pub struct Avc {
     pub frame_ticks: u32,
 }
 
-/// A complete media segment, beginning with an IDR picture that is
-/// also its earliest picture in presentation order (SAP type 1).
+/// A complete media segment starting at a type 1 stream access point.
+/// For AVC the first picture must be an IDR that is also first in presentation order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment {
-    /// Presentation length, measured in ticks of [`Vod::timescale`].
+    /// Length on the unedited track clock, including any priming.
     pub duration: u64,
 
-    /// Size including the fragment headers, excluding `init.mp4`.
+    /// Size including fragment headers, excluding the initialization file.
     pub bytes: u64,
 }
 
@@ -98,7 +102,13 @@ pub enum Error {
     /// The presentation needs at least one segment.
     Empty,
 
-    /// The zero-based segment is empty or ends between pictures.
+    /// Unsupported audio configuration, priming or audible sample range.
+    Audio,
+
+    /// The common Period would omit a complete picture or audio access unit.
+    Alignment,
+
+    /// The zero-based segment is empty or cuts a frame.
     Segment(usize),
 
     /// The required bit rate exceeds the MPD's unsigned 32-bit field.
@@ -109,11 +119,17 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Video => f.write_str("DASH needs positive picture dimensions and frame duration"),
+            Self::Audio => {
+                f.write_str("DASH needs a valid 44.1 or 48 kHz mono or stereo AAC-LC interval")
+            }
+            Self::Alignment => {
+                f.write_str("DASH audio and video must overlap through their last frames")
+            }
             Self::Timeline => f.write_str("time outside the DASH presentation timeline"),
             Self::Empty => f.write_str("DASH needs at least one media segment"),
             Self::Segment(i) => write!(
                 f,
-                "DASH segment {i} (counting from zero) is empty or cuts a picture"
+                "DASH segment {i} (counting from zero) is empty or cuts a frame"
             ),
             Self::Bandwidth => f.write_str("DASH bandwidth exceeds 4294967295 bits per second"),
         }
@@ -149,22 +165,59 @@ impl<'a> Vod<'a> {
         if video.width == 0 || video.height == 0 || video.frame_ticks == 0 {
             return Err(Error::Video);
         }
+        let frame = u64::from(video.frame_ticks);
+        let extent = Extent::measure(presentation_time_offset, timescale, segments, |ticks, _| {
+            ticks % frame == 0
+        })?;
+        Ok(Self {
+            video,
+            timescale,
+            presentation_time_offset,
+            segments,
+            duration: seconds(extent.end - presentation_time_offset, timescale, false),
+            min_buffer_time: extent.buffer,
+            bandwidth: extent.bandwidth,
+        })
+    }
+}
+
+/// Buffering and bandwidth for a single representation, without
+/// rounding the endpoint on its own sample timeline.
+struct Extent {
+    /// Exclusive endpoint in track ticks.
+    end: u64,
+
+    /// Longest segment rounded up to nanoseconds.
+    buffer: Duration,
+
+    /// Largest segment rate, rounded up to bits per second.
+    bandwidth: u32,
+}
+
+impl Extent {
+    fn measure(
+        first: u64,
+        timescale: u32,
+        segments: &[Segment],
+        whole: impl Fn(u64, bool) -> bool,
+    ) -> Result<Self, Error> {
         if segments.is_empty() {
             return Err(Error::Empty);
         }
         if timescale == 0 {
             return Err(Error::Timeline);
         }
-        let mut end = presentation_time_offset;
+        let mut end = first;
         let mut longest = 0;
         let mut peak = 0;
         for (i, part) in segments.iter().enumerate() {
             if part.bytes == 0
                 || part.duration == 0
-                || part.duration % u64::from(video.frame_ticks) != 0
+                || !whole(part.duration, i + 1 == segments.len())
             {
                 return Err(Error::Segment(i));
             }
+
             // DASH-IF restricted timing model §19. This also bounds each
             // individual duration and the first presentation timestamp.
             end = end
@@ -176,50 +229,49 @@ impl<'a> Vod<'a> {
             peak = peak.max(bits.div_ceil(u128::from(part.duration)));
         }
         let bandwidth = u32::try_from(peak).map_err(|_| Error::Bandwidth)?;
-        let scale = u64::from(timescale);
-        let seconds = |ticks: u64, up: bool| {
-            let whole = Duration::from_secs(ticks / scale);
-            let nanos = (ticks % scale) * 1_000_000_000;
-            whole
-                + Duration::from_nanos(if up {
-                    nanos.div_ceil(scale)
-                } else {
-                    nanos / scale
-                })
-        };
-
-        // Do not extend the Period beyond its last sample. Only the
-        // human-readable bounds are rounded. S@d stays in exact ticks.
-        let duration = seconds(end - presentation_time_offset, false);
         Ok(Self {
-            video,
-            timescale,
-            presentation_time_offset,
-            segments,
-            duration,
-            min_buffer_time: seconds(longest, true),
+            end,
+            buffer: seconds(longest, timescale, true),
             bandwidth,
         })
     }
+}
 
-    /// Write one run for every group of equal-length files, regardless
-    /// of byte size. Only the first entry needs an explicit start time.
-    fn timeline(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut first = true;
-        for run in self.segments.chunk_by(|a, b| a.duration == b.duration) {
-            f.write_str("            <S")?;
-            if first {
-                write!(f, " t=\"{}\"", self.presentation_time_offset)?;
-                first = false;
-            }
-            write!(f, " d=\"{}\"", run[0].duration)?;
-            if run.len() > 1 {
-                write!(f, " r=\"{}\"", run.len() - 1)?;
-            }
-            writeln!(f, "/>")?;
+/// Round down the Period and round up the buffer. Segment clocks stay exact.
+fn seconds(ticks: u64, timescale: u32, up: bool) -> Duration {
+    let scale = u64::from(timescale);
+
+    let whole = Duration::from_secs(ticks / scale);
+    let nanos = (ticks % scale) * 1_000_000_000;
+    whole
+        + Duration::from_nanos(if up {
+            nanos.div_ceil(scale)
+        } else {
+            nanos / scale
+        })
+}
+
+/// Write one run for every group of equal-length files, regardless
+/// of byte size. Only the first entry needs an explicit start time.
+fn timeline(f: &mut fmt::Formatter<'_>, start: u64, segments: &[Segment]) -> fmt::Result {
+    writeln!(f, "          <SegmentTimeline>")?;
+    let mut first = true;
+    for run in segments.chunk_by(|a, b| a.duration == b.duration) {
+        f.write_str("            <S")?;
+        if first {
+            write!(f, " t=\"{start}\"")?;
+            first = false;
         }
-        Ok(())
+        write!(f, " d=\"{}\"", run[0].duration)?;
+        if run.len() > 1 {
+            write!(f, " r=\"{}\"", run.len() - 1)?;
+        }
+        writeln!(f, "/>")?;
     }
+    writeln!(f, "          </SegmentTimeline>")?;
+    writeln!(f, "        </SegmentTemplate>")?;
+    writeln!(f, "      </Representation>")?;
+    writeln!(f, "    </AdaptationSet>")
 }
 
 /// Whole seconds and an optional fraction in an XML duration.
@@ -243,8 +295,53 @@ fn divisor(mut a: u32, mut b: u32) -> u32 {
     a.max(1)
 }
 
+/// Write a single static Period. Each adaptation set owns its clock,
+/// numbered files, codec configuration and peak rate.
+fn presentation(
+    f: &mut fmt::Formatter<'_>,
+    duration: Duration,
+    min_buffer_time: Duration,
+    video: Option<&Vod<'_>>,
+    audio: Option<&Aac<'_>>,
+) -> fmt::Result {
+    // Some probes only recognize an unprefixed MPD. All element and
+    // attribute names, URIs and filenames are literals. The only
+    // substitutions are numbers formatted here.
+    writeln!(f, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
+    writeln!(
+        f,
+        r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"
+     profiles="urn:mpeg:dash:profile:isoff-live:2011"
+     mediaPresentationDuration="{}" minBufferTime="{}">"#,
+        Seconds(duration),
+        Seconds(min_buffer_time)
+    )?;
+    // The first and last Period coincide in this static presentation.
+    // DASH-IF restricted timing model §8.1.
+    writeln!(
+        f,
+        r#"  <Period start="PT0S" duration="{}">"#,
+        Seconds(duration)
+    )?;
+
+    if let Some(video) = video {
+        video.adaptation(f)?;
+    }
+    if let Some(audio) = audio {
+        audio.adaptation(f)?;
+    }
+    writeln!(f, "  </Period>")?;
+    writeln!(f, "</MPD>")
+}
+
 impl fmt::Display for Vod<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        presentation(f, self.duration, self.min_buffer_time, Some(self), None)
+    }
+}
+
+impl Vod<'_> {
+    fn adaptation(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Avc {
             profile: [p, c, l],
             width,
@@ -254,25 +351,6 @@ impl fmt::Display for Vod<'_> {
         let aspect = divisor(width, height);
         let rate = divisor(self.timescale, frame_ticks);
 
-        // Some probes only recognize an unprefixed MPD. All element and
-        // attribute names, URIs and filenames are literals. The only
-        // substitutions are numbers formatted here.
-        writeln!(f, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
-        writeln!(
-            f,
-            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"
-     profiles="urn:mpeg:dash:profile:isoff-live:2011"
-     mediaPresentationDuration="{}" minBufferTime="{}">"#,
-            Seconds(self.duration),
-            Seconds(self.min_buffer_time)
-        )?;
-        // The first and last Period coincide in this static presentation.
-        // DASH-IF restricted timing model §8.1.
-        writeln!(
-            f,
-            r#"  <Period start="PT0S" duration="{}">"#,
-            Seconds(self.duration)
-        )?;
         writeln!(
             f,
             r#"    <AdaptationSet contentType="video" mimeType="video/mp4" segmentAlignment="true"
@@ -294,13 +372,6 @@ impl fmt::Display for Vod<'_> {
                          initialization="init.mp4" media="$Number$.m4s" startNumber="1">"#,
             self.timescale, self.presentation_time_offset
         )?;
-        writeln!(f, "          <SegmentTimeline>")?;
-        self.timeline(f)?;
-        writeln!(f, "          </SegmentTimeline>")?;
-        writeln!(f, "        </SegmentTemplate>")?;
-        writeln!(f, "      </Representation>")?;
-        writeln!(f, "    </AdaptationSet>")?;
-        writeln!(f, "  </Period>")?;
-        writeln!(f, "</MPD>")
+        timeline(f, self.presentation_time_offset, self.segments)
     }
 }
