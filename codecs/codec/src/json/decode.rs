@@ -242,6 +242,12 @@ impl<'de> Decoder<'de, '_> {
         })
     }
 
+    /// Whether the next token opens with a quote. Call `string` to validate and consume it.
+    #[must_use]
+    pub fn starts_string(&self) -> bool {
+        self.reader.peek() == Some(b'"')
+    }
+
     /// Whether the next token starts with n. Call null to validate and consume it.
     #[must_use]
     pub fn starts_null(&self) -> bool {

@@ -9,7 +9,7 @@ substitute a fabricated value in an error.
 
 ## Rules
 
-- `#![forbid(unsafe_code)]`; `std` only, with an optional `serde` feature.
+- `#![forbid(unsafe_code)]`; `std` only, with independent optional `serde` and `codec` features.
 - Validity rules live in constructors: `FrequencyRange::new` (`lower < upper`) and
   `FrequencyRanges::new` (non-empty). Parsing and serde must go through them. Do not reintroduce
   public fields or enum payloads that bypass them.

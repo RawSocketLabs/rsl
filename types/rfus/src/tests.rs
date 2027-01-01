@@ -431,3 +431,64 @@ mod serde_formats {
         }
     }
 }
+
+#[cfg(feature = "codec")]
+mod codec {
+    use wire::json;
+
+    use super::{Hertz, ParseUnitError};
+
+    #[test]
+    fn hertz_reads_numbers_and_units_and_writes_whole_hertz() {
+        for (input, hz) in [
+            ("0", 0),
+            ("12500", 12_500),
+            (r#" "12.5khz" "#, 12_500),
+            (r#""12.5\u006bhz""#, 12_500),
+            ("18446744073709551615", u64::MAX),
+        ] {
+            let value = json::decode::<Hertz>(input.as_bytes()).unwrap();
+            assert_eq!(value, Hertz::new(hz));
+            let output = json::encode(&value).unwrap();
+            assert_eq!(output, hz.to_string().as_bytes());
+
+            #[cfg(feature = "serde")]
+            {
+                assert_eq!(serde_json::from_str::<Hertz>(input).unwrap(), value);
+                assert_eq!(serde_json::to_vec(&value).unwrap(), output);
+            }
+        }
+    }
+
+    #[test]
+    fn hertz_rejects_invalid_json_and_unrepresentable_quantities() {
+        for input in [
+            "",
+            "\"",
+            "-1",
+            "1.5",
+            "null",
+            "true",
+            "[]",
+            "1 2",
+            "18446744073709551616",
+            r#""1msps""#,
+            r#""0.1hz""#,
+            r#""12\q""#,
+        ] {
+            assert!(json::decode::<Hertz>(input.as_bytes()).is_err(), "{input}");
+            #[cfg(feature = "serde")]
+            assert!(serde_json::from_str::<Hertz>(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn nested_unit_error_identifies_the_original_token() {
+        let error = json::decode::<Vec<Hertz>>(br#"[1, "0.1hz"]"#).unwrap_err();
+        assert_eq!(error.offset, 4);
+        assert!(matches!(
+            error.cause::<ParseUnitError>(),
+            Some(ParseUnitError::NonInteger(_))
+        ));
+    }
+}

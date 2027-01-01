@@ -54,6 +54,12 @@ These convenience functions return primitives when the domain type is not needed
 `parse_frequency_hz`, `parse_hertz_u32`, `parse_sample_rate_sps`, `parse_frequency_range`, and
 `parse_frequency_ranges`.
 
+## JSON codec
+
+Enable `codec` for `Hertz` alone. Both `12500` and `"12.5khz"` decode to 12,500 Hz.
+Encoding always writes `12500`. Unit strings use the same exact parser as `FromStr`.
+The workspace names the `codec` dependency `wire`, so callers use `wire::json`.
+
 ## Serde
 
 With the `serde` feature, `FrequencyHz`, `Hertz`, and `SampleRateSps` serialize as integers.
