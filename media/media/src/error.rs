@@ -299,6 +299,18 @@ pub enum ErrorKind {
     #[error("select one complete AAC-LC track from MP4 or MOV without a range")]
     AacRtpInput,
 
+    /// The selected track is disabled for playback.
+    #[error("AAC track {0} is disabled in the movie")]
+    AacDisabled(u32),
+
+    /// A separate playback trim indication may suppress additional audio.
+    #[error("AAC RTP cannot determine the playback interval with iTunSMPB metadata")]
+    AacGapless,
+
+    /// A sample points outside the contents of a media data box.
+    #[error("cannot verify the AAC sample is inside one MP4 media data box")]
+    AacMediaData,
+
     /// The setup cannot be signaled by the supported AAC-hbr mapping.
     #[error("AAC RTP needs one mono or stereo AAC-LC configuration at 44100 or 48000 Hz")]
     AacRtpConfig,

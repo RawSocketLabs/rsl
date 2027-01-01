@@ -43,7 +43,8 @@ pub(crate) fn esds(object: u8, setup: &[u8]) -> Vec<u8> {
     } else {
         part(5, setup.to_vec())
     };
-    let decoder = part(4, [&[object], &[0; 12][..], &setup].concat());
+    let stream = if object == 0x40 { 0x15 } else { 0 };
+    let decoder = part(4, [&[object, stream][..], &[0; 11], &setup].concat());
     atom(
         *b"esds",
         &[&[0; 4][..], &part(3, [vec![0, 1, 0], decoder].concat())].concat(),

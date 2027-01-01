@@ -1,6 +1,7 @@
 //! Reading MP4 and `QuickTime` files.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use media_isobmff::{
     Code, Entry, Error, ErrorKind as Wrong, Event, FileType, Movie, Reader, Samples, Step, Stretch,
@@ -35,9 +36,28 @@ pub struct Mp4 {
 
     /// How many atoms of each name were not read, besides those in `moov`.
     pub(crate) outside: BTreeMap<String, u64>,
+
+    /// Nonempty top-level media data bodies in file order. Inspection
+    /// continues without this index if there are too many to retain.
+    media: Option<Vec<Range<u64>>>,
 }
 
 impl Mp4 {
+    /// At most one MiB of byte ranges for checking packet destinations.
+    const MAX_MEDIA_RANGES: usize = 65_536;
+
+    /// Whether the entire nonempty sample is in a single media data body.
+    /// Do not trust offsets into atom headers or other metadata.
+    pub(crate) fn contains_media(&self, sample: &Range<u64>) -> bool {
+        let Some(media) = &self.media else {
+            return false;
+        };
+        let index = media.partition_point(|r| r.end <= sample.start);
+        media.get(index).is_some_and(|body| {
+            !sample.is_empty() && body.start <= sample.start && sample.end <= body.end
+        })
+    }
+
     /// Reads everything but the frames.
     pub(crate) fn read(
         input: &mut Input<'_>,
@@ -48,6 +68,7 @@ impl Mp4 {
         let (mut file_type, mut movie) = (None, None);
         let (mut tracks, mut samples) = (Vec::new(), Vec::new());
         let mut outside = BTreeMap::new();
+        let mut media = Some(Vec::new());
         let coverage = loop {
             let event = match reader.read(input.at, &input.bytes) {
                 Ok(Step::Need(range)) => {
@@ -72,6 +93,17 @@ impl Mp4 {
                 Event::Track(track) => tracks.push(*track),
                 Event::Samples(found) => samples.push(*found),
                 Event::Atom(atom) => {
+                    if atom.parent.is_none()
+                        && atom.code == Code::MDAT
+                        && !atom.body.is_empty()
+                        && let Some(ranges) = &mut media
+                    {
+                        if ranges.len() == Self::MAX_MEDIA_RANGES {
+                            media = None;
+                        } else {
+                            ranges.push(atom.body.clone());
+                        }
+                    }
                     let mut movie = movie.iter().map(|movie: &Movie| movie.atom.range());
                     let is_inside = movie.any(|moov| moov.contains(&atom.at));
                     if let Some(name) = notes.atom(&atom).filter(|_| !is_inside) {
@@ -98,6 +130,7 @@ impl Mp4 {
             tracks,
             samples,
             outside,
+            media,
         };
         // Reading stops where an atom is cut off, but not if the file ends between a list of samples and those.
         let ends = stored.samples.iter().filter_map(Samples::data_end);

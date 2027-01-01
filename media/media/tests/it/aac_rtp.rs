@@ -7,7 +7,7 @@ use std::time::Duration;
 use media::rtp::{AacHbr, Packet, Sender};
 use media::{AacStream, ErrorKind, Kind, Refusal, Stored};
 
-use crate::clip::Clip;
+use crate::clip::{Clip, atom};
 use crate::codings::esds;
 use crate::movie::{Movie, Sample, Strip};
 use crate::plan::Folder;
@@ -275,4 +275,95 @@ fn replacement_of_the_source_stops_delivery_before_the_first_callback() {
         .unwrap_err();
     assert!(matches!(err.kind, ErrorKind::Changed));
     assert_eq!(sender.packet_count(), 0);
+}
+
+#[test]
+fn playback_metadata_must_not_silently_expose_audio() {
+    let mut track = mono(&[1024; 95]);
+    track.is_enabled = false;
+    assert!(matches!(stream(track), Err(ErrorKind::AacDisabled(0))));
+
+    let mut movie = Movie::new(48_000, [mono(&[1024; 95])]);
+    let header = |duration: u32| {
+        movie
+            .clip()
+            .rewrite(&[b"moov", b"trak", b"mdia", b"mdhd"], |body| {
+                body[16..20].copy_from_slice(&duration.to_be_bytes());
+            })
+    };
+    let untrimmed = prepare(&header(97_280)).unwrap();
+    assert_eq!((untrimmed.start_trim(), untrimmed.end_trim()), (0, 0));
+    for duration in [97_024, 97_281] {
+        assert!(matches!(
+            prepare(&header(duration)),
+            Err(ErrorKind::AacRtpTiming)
+        ));
+    }
+
+    // Gapless metadata can trim a track even without an edit list.
+    let name = atom(*b"name", b"\0\0\0\0iTunSMPB");
+    let mean = atom(*b"mean", b"\0\0\0\0com.apple.iTunes");
+    let data = atom(
+        *b"data",
+        b"\0\0\0\x01\0\0\0\0 00000000 00000400 00000100 0000000000017700",
+    );
+    let item = atom(*b"----", &[mean, name, data].concat());
+    let meta = atom(*b"meta", &[vec![0; 4], atom(*b"ilst", &item)].concat());
+    movie.extra = atom(*b"udta", &meta);
+    assert!(matches!(prepare(&movie.clip()), Err(ErrorKind::AacGapless)));
+}
+
+/// Point the first and only chunk at an absolute byte position.
+fn at(clip: Clip, offset: usize) -> Clip {
+    clip.rewrite(
+        &[b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stco"],
+        |body| {
+            body[8..12].copy_from_slice(&u32::try_from(offset).unwrap().to_be_bytes());
+        },
+    )
+}
+
+#[test]
+fn a_complete_sample_must_be_inside_one_top_level_media_body() {
+    let mut movie = Movie::new(48_000, [mono(&[1024])]);
+    movie.extra = atom(*b"mdat", &[0; 7]);
+    let mut clip = movie.clip();
+    let last = clip.0.len() - 7;
+    let nested = clip.0.windows(4).position(|s| s == b"mdat").unwrap() + 4;
+    assert!(nested < last - 8);
+    clip.0.extend(atom(*b"mdat", &[2; 7]));
+    for offset in [4, nested, last - 8, last - 1, last + 1, last + 7] {
+        assert!(
+            matches!(
+                prepare(&at(Clip(clip.0.clone()), offset)),
+                Err(ErrorKind::AacMediaData)
+            ),
+            "offset {offset}"
+        );
+    }
+    assert!(prepare(&at(clip, last + 15)).is_ok());
+
+    let mut clip = movie.clip();
+    clip.0[last - 8..last - 4].fill(0);
+    assert!(prepare(&clip).is_ok());
+    clip.0[last - 8..last - 4].copy_from_slice(&1_u32.to_be_bytes());
+    clip.0.splice(last..last, 23_u64.to_be_bytes());
+    assert!(matches!(prepare(&clip), Err(ErrorKind::AacMediaData)));
+    assert!(prepare(&at(clip, last + 8)).is_ok());
+}
+
+#[test]
+fn the_range_index_is_bounded_without_preventing_inspection() {
+    let mut clip = Movie::new(48_000, [mono(&[1024])]).clip();
+    let extra = atom(*b"mdat", &[0]);
+    clip.0.extend(extra.repeat(65_535));
+    clip.0.extend(atom(*b"mdat", &[]));
+    assert!(prepare(&clip).is_ok());
+    clip.0.extend(extra);
+    let source = media::spool(&clip.0[..]).unwrap();
+    assert_eq!(source.tracks().len(), 1);
+    assert!(matches!(
+        source.only(Kind::Audio).prepare_aac().unwrap_err().kind,
+        ErrorKind::AacMediaData
+    ));
 }

@@ -14,7 +14,7 @@ use crate::origin::{Origin, Spool};
 use crate::splice::Splice;
 use crate::splice::lane::Lane;
 use crate::survey::MOST;
-use crate::{Action, Error, ErrorKind, Refusal, Selection, Stored};
+use crate::{Action, Error, ErrorKind, Mp4, Plan, Refusal, Selection, Stored};
 
 /// A complete MP4 AAC-LC track for single-frame AAC-hbr RTP.
 /// The private spool holds the original access units in decoding order.
@@ -74,10 +74,9 @@ impl Setup {
         if entry.codec != Code(*b"mp4a") || entry.object_type() != Some(0x40) {
             return Err(ErrorKind::AacRtpInput);
         }
-        if entry.atoms.iter().filter(|a| a.code == Code::ESDS).count() != 1 {
-            return Err(ErrorKind::AacRtpConfig);
-        }
-        let config = entry.decoder_setup().ok_or(ErrorKind::AacRtpConfig)?;
+        let config = entry
+            .audio_specific_config()
+            .ok_or(ErrorKind::AacRtpConfig)?;
         let audio = entry.audio.ok_or(ErrorKind::AacRtpConfig)?;
         let setup = Self::lc(config).ok_or(ErrorKind::AacRtpConfig)?;
 
@@ -123,7 +122,10 @@ impl Selection<'_> {
     /// Requires one complete track with mono or stereo AAC-LC at 44.1 or 48 kHz,
     /// 1024 samples per frame and no gaps or configuration changes. Accepts a
     /// shorter last sample duration and one normal-speed playback interval.
-    /// Fails if a frame cannot be staged or the source changes.
+    /// Refuses disabled tracks, conflicting media durations, `iTunSMPB` in
+    /// the movie (even unrelated metadata), samples outside media data or
+    /// more than 65,536 nonempty top-level media data boxes. Fails if staging
+    /// a frame fails or the source changes.
     pub fn prepare_aac(&self) -> Result<AacStream, Error> {
         AacStream::prepare(self)
             .map_err(|kind| Error::new(Action::Stream, self.source().origin().name(), kind))
@@ -144,6 +146,9 @@ impl AacStream {
         let audio = &stored.tracks[index];
         if selection.range.is_some() || audio.handler != Code::SOUN {
             return Err(ErrorKind::AacRtpInput);
+        }
+        if !audio.enabled {
+            return Err(ErrorKind::AacDisabled(track));
         }
         if audio.entries.iter().any(|entry| entry.external) {
             return Err(ErrorKind::refused(Some(track), Refusal::External));
@@ -166,10 +171,18 @@ impl AacStream {
         if lane.clock().ticks_per_second() != setup.rate {
             return Err(ErrorKind::AacRtpTiming);
         }
-        let (before, after) = Self::timing(&lane, first.setup)?;
+        let (before, after) = Self::timing(&lane, first.setup, audio.duration)?;
         let from = source.origin();
-        let mut input = Input::new(from.open()?, source.size(), 1 << 18);
-        let staged = Self::stage(&lane, &mut input);
+        let (file, moov) = Plan::moov(source, stored)?;
+
+        // A player may apply gapless metadata even without an edit list.
+        // Never infer permission to send those samples from the sample table.
+        if moov.windows(8).any(|w| w.eq_ignore_ascii_case(b"iTunSMPB")) {
+            return Err(ErrorKind::AacGapless);
+        }
+        drop(moov);
+        let mut input = Input::new(file, source.size(), 1 << 18);
+        let staged = Self::stage(stored, &lane, &mut input);
         from.check(input.reading())?;
         let (spool, minimum) = staged?;
         Ok(Self {
@@ -187,7 +200,7 @@ impl AacStream {
 
     /// Keep decoding and playback extents separate. A short last sample
     /// duration and a finite edit may describe the same trailing padding.
-    fn timing(lane: &Lane<'_>, setup: u32) -> Result<(u64, u64), ErrorKind> {
+    fn timing(lane: &Lane<'_>, setup: u32, declared: Option<u64>) -> Result<(u64, u64), ErrorKind> {
         let invalid = || ErrorKind::AacRtpTiming;
         let begin = lane
             .packets()
@@ -211,6 +224,11 @@ impl AacStream {
             end = end.checked_add_unsigned(duration).ok_or_else(invalid)?;
         }
 
+        // A zero mdhd duration can mean the track was not complete when
+        // the header was written. A shorter positive one can hide samples.
+        if declared.is_some_and(|ticks| ticks != 0 && ticks != end.abs_diff(begin)) {
+            return Err(invalid());
+        }
         let (start, stop) = match lane.timing.edits.as_slice() {
             [] => (begin, end),
             [Edit::Play { start, length }] => {
@@ -235,7 +253,11 @@ impl AacStream {
         Ok((start.abs_diff(begin), encoded - stop.abs_diff(begin)))
     }
 
-    fn stage(lane: &Lane<'_>, input: &mut Input<'_>) -> Result<(Spool, u16), ErrorKind> {
+    fn stage(
+        stored: &Mp4,
+        lane: &Lane<'_>,
+        input: &mut Input<'_>,
+    ) -> Result<(Spool, u16), ErrorKind> {
         let mut out = BufWriter::new(tempfile::tempfile_in(Spool::folder())?);
         let mut minimum = 0;
         for packet in lane.packets() {
@@ -243,6 +265,9 @@ impl AacStream {
             let Some(range) = ranges.next().filter(|_| ranges.len() == 0) else {
                 return Err(ErrorKind::AacRtpTiming);
             };
+            if !stored.contains_media(&range) {
+                return Err(ErrorKind::AacMediaData);
+            }
             let size =
                 usize::try_from(range.end - range.start).map_err(|_| ErrorKind::AacRtpTiming)?;
             let datagram = AacHbr::datagram_len(size)?;
