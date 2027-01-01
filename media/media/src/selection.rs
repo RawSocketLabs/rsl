@@ -238,7 +238,7 @@ impl Source {
         self.all().convert_as(container)
     }
 
-    /// Package one complete AVC track as numbered DASH segments.
+    /// Package a complete AVC video, AAC-LC audio or both as DASH segments.
     /// See [`Dash`](crate::Dash) for an example.
     pub fn dash(&self) -> crate::Dash<'_> {
         self.all().dash()
@@ -344,7 +344,7 @@ impl<'a> Selection<'a> {
         Conversion::new(self, container)
     }
 
-    /// Package the selected AVC track as a static DASH presentation.
+    /// Package the selected audio and video as a static DASH presentation.
     pub fn dash(&self) -> crate::Dash<'a> {
         crate::Dash::new(self.clone())
     }

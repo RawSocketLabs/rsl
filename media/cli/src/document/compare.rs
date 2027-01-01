@@ -18,6 +18,10 @@ struct Expected {
     /// The repeated part of a playlist, stored without a tree of maps per segment.
     segments: Option<Vec<Segment>>,
 
+    /// The regenerated DASH audio representation has its own compact
+    /// segment array. Only the local forecast is deserialized this way.
+    audio: Option<Box<Expected>>,
+
     /// Other output details, including the actual playlist text.
     #[serde(flatten)]
     fields: BTreeMap<String, Value>,
@@ -103,7 +107,9 @@ impl<'de> Visitor<'de> for Check<'_> {
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
         let required = match self {
             Self::Document(_) => 1,
-            Self::Report(r) => r.fields.len() + usize::from(r.segments.is_some()),
+            Self::Report(r) => {
+                r.fields.len() + usize::from(r.segments.is_some()) + usize::from(r.audio.is_some())
+            }
             Self::Field(Value::Object(fields)) => fields.len(),
             _ => return Err(different()),
         };
@@ -114,6 +120,9 @@ impl<'de> Visitor<'de> for Check<'_> {
                 Self::Document(_) => {
                     map.next_value::<IgnoredAny>()?;
                     continue;
+                }
+                Self::Report(report) if key == "audio" => {
+                    Self::Report(report.audio.as_deref().ok_or_else(different)?)
                 }
                 Self::Report(report) if key == "segments" => {
                     Self::Segments(report.segments.as_deref().ok_or_else(different)?)

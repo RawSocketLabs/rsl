@@ -89,14 +89,19 @@ fn the_readme_shows_what_is_printed() {
 
         // Directory plans print paths joined on the host platform.
         let mut expected = expected.to_owned();
-        for name in ["video/index.mpd", "stream/media.mp4", "hls-ts/media.ts"] {
+        for name in [
+            "video/index.mpd",
+            "show/index.mpd",
+            "stream/media.mp4",
+            "hls-ts/media.ts",
+        ] {
             expected = expected.replace(name, &name.replace('/', std::path::MAIN_SEPARATOR_STR));
         }
         let expected = (expected, String::new(), Some(0));
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 46);
+    assert_eq!(count, 47);
 }
 
 #[test]
@@ -2476,7 +2481,7 @@ fn transport_output_does_not_drop_audio_or_accept_partial_tracks() {
 }
 
 #[test]
-fn dash_requires_explicit_video_and_checks_the_directory_before_reading() {
+fn dash_selects_a_pair_by_default_and_checks_the_directory_before_reading() {
     let folder = folder(&["talk.mp4"]);
     rejected_before_reading(
         &folder,
@@ -2492,12 +2497,20 @@ fn dash_requires_explicit_video_and_checks_the_directory_before_reading() {
     );
     let args = ["dash", "talk.mp4", "video"];
     let (out, err, status) = run_in(&folder, &[&args[..], &["--plan"]].concat());
-    assert_eq!(status, Some(1));
-    assert_eq!(out, "");
-    assert!(err.contains("--video"), "{err}");
+    assert_eq!(status, Some(0), "{err}");
+    assert!(out.contains("0:02.000 playback"), "{out}");
+    assert!(out.contains("audio-init.mp4"));
+    assert!(out.contains("1024 priming samples, 96000 audible samples"));
+    let named = run_in(
+        &folder,
+        &[&args[..], &["--plan", "--track", "1", "--track", "0"]].concat(),
+    );
+    assert_eq!(named, (out, err, status));
     for flags in [
         &["--track", "0", "--video"][..],
-        &["--track", "1", "--track", "0"],
+        &["--track", "1", "--audio"],
+        &["--track", "0", "--track", "0"],
+        &["--track", "1", "--track", "0", "--track", "2"],
         &["--json"],
         &["--video", "--audio"],
         &["--from", "0"],
@@ -2525,7 +2538,7 @@ fn dash_does_not_suggest_selecting_an_avc3_or_auxiliary_track() {
 }
 
 #[test]
-fn dash_pipes_and_named_inputs_produce_identical_files() {
+fn dash_video_pipes_and_named_inputs_produce_identical_files() {
     if !media::DashPlan::DIRECTORY_OUTPUT {
         return;
     }
@@ -2572,4 +2585,48 @@ fn dash_pipes_and_named_inputs_produce_identical_files() {
     let (_, _, code) = pipe(&folder, &["dash", "-", "broken", "--video"], &input[..9000]);
     assert_ne!(code, Some(0));
     assert!(!folder.path().join("broken").exists());
+}
+
+#[test]
+fn dash_audio_and_paired_packages_agree_across_files_and_pipes() {
+    if !media::DashPlan::DIRECTORY_OUTPUT {
+        return;
+    }
+    for paired in [false, true] {
+        let folder = folder(&["talk.mp4"]);
+        let input = fs::read(folder.path().join("talk.mp4")).unwrap();
+        let mut from_file = vec!["dash", "talk.mp4", "vod", "--segment-duration", "1"];
+        let mut from_pipe = vec![
+            "dash",
+            "-",
+            "pipe",
+            "--segment-duration",
+            "1",
+            "--track",
+            "1",
+        ];
+        if paired {
+            from_pipe.extend(["--track", "0"]);
+        } else {
+            from_file.push("--audio");
+        }
+        let (_, err, status) = run_in(&folder, &from_file);
+        assert_eq!(status, Some(0), "{err}");
+        let (_, err, status) = pipe(&folder, &from_pipe, &input);
+        assert_eq!(status, Some(0), "{err}");
+        let mut names = vec!["index.mpd", "audio-init.mp4", "audio-1.m4s", "audio-2.m4s"];
+        if paired {
+            names.extend(["init.mp4", "1.m4s", "2.m4s"]);
+        }
+        for dir in ["vod", "pipe"] {
+            assert_eq!(
+                fs::read_dir(folder.path().join(dir)).unwrap().count(),
+                names.len()
+            );
+        }
+        for name in names {
+            let read = |dir: &str| fs::read(folder.path().join(dir).join(name)).unwrap();
+            assert_eq!(read("vod"), read("pipe"));
+        }
+    }
 }

@@ -2,7 +2,7 @@
 
 mod dash;
 
-pub use dash::{Dash, DashPlan};
+pub use dash::{Dash, DashPlan, DashTrack};
 
 use std::fmt;
 use std::fs;

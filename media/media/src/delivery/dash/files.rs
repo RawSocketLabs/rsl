@@ -9,6 +9,9 @@ pub(super) struct Files<'a, F, W> {
     /// Initialization section and media segments, in file order.
     layout: &'a Segments,
 
+    /// Empty for video, `audio-` for audio.
+    prefix: &'static str,
+
     /// Make a fresh writer for a single relative filename.
     create: F,
 
@@ -29,9 +32,10 @@ impl<'a, F, W: Write> Files<'a, F, W>
 where
     F: FnMut(&str) -> io::Result<W>,
 {
-    pub(super) fn new(layout: &'a Segments, create: F) -> Self {
+    pub(super) fn new(layout: &'a Segments, prefix: &'static str, create: F) -> Self {
         Self {
             layout,
+            prefix,
             create,
             next: 0,
             current: None,
@@ -45,16 +49,16 @@ where
     pub(super) fn target(&self) -> String {
         let number = self.next - usize::from(self.current.is_some());
         if number == 0 {
-            "init.mp4".to_owned()
+            format!("{}init.mp4", self.prefix)
         } else {
-            format!("{number}.m4s")
+            format!("{}{number}.m4s", self.prefix)
         }
     }
 
     fn advance(&mut self) -> io::Result<()> {
         self.flush()?;
-        let (range, file) = if self.next == 0 {
-            (&self.layout.initialization, (self.create)("init.mp4")?)
+        let range = if self.next == 0 {
+            &self.layout.initialization
         } else {
             let segment = self.layout.media.get(self.next - 1).ok_or_else(|| {
                 io::Error::new(
@@ -62,11 +66,10 @@ where
                     "more bytes than planned for DASH",
                 )
             })?;
-            (
-                &segment.bytes,
-                (self.create)(&format!("{}.m4s", self.next))?,
-            )
+            &segment.bytes
         };
+        let name = self.target();
+        let file = (self.create)(&name)?;
         self.left = range.end - range.start;
         self.current = Some(file);
         self.next += 1;

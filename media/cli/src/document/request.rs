@@ -52,7 +52,7 @@ pub(crate) enum Task {
         mpeg_ts: bool,
     },
 
-    /// Package one video track as a static manifest and numbered files.
+    /// Package audio, video or both as a static manifest and numbered files.
     Dash {
         tracks: Selection,
         segment_duration: Duration,
@@ -108,6 +108,17 @@ pub(crate) enum Selection {
 }
 
 impl Selection {
+    /// Apply the same track limit before opening a source or replaying a plan.
+    pub(crate) fn check_dash_numbers(tracks: &[u32]) -> Result<(), Box<dyn Error>> {
+        match tracks {
+            [_] => Ok(()),
+            [one, two] if one != two => Ok(()),
+            _ => Err(Files::wrong(
+                "DASH accepts one or two distinct track numbers",
+            )),
+        }
+    }
+
     /// Maximum explicit list length on both save and replay.
     pub(super) const LIMIT: usize = 4096;
 
@@ -157,9 +168,11 @@ impl Request {
             Task::Extract { tracks, .. } | Task::Hls { tracks, .. } => Some(tracks),
             Task::Dash { tracks, .. } => {
                 match tracks {
-                    Selection::All | Selection::Video => {}
-                    Selection::Numbers(numbers) if numbers.len() == 1 => {}
-                    _ => return Err(Files::wrong("DASH needs one video track")),
+                    Selection::All | Selection::Video | Selection::Audio => {}
+                    Selection::Numbers(numbers) => Selection::check_dash_numbers(numbers)?,
+                    Selection::Subtitles => {
+                        return Err(Files::wrong("DASH cannot package subtitles"));
+                    }
                 }
                 None
             }

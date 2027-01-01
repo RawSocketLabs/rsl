@@ -1,4 +1,4 @@
-//! Package an MP4 video as a static DASH presentation.
+//! Package MP4 audio and video as a static DASH presentation.
 
 use std::error::Error;
 use std::time::Duration;
@@ -13,12 +13,13 @@ use crate::document::{Output, Request, Selection, Task};
 use crate::files::{Files, Place};
 use crate::with_causes;
 
-/// Write a DASH manifest and numbered video segments in a new directory
+/// Write a DASH manifest and numbered media segments in a new directory
 ///
-/// Copy one complete progressive H.264 (avc1) video from MP4. Use --video
-/// to leave out sound. The track needs square pixels, a constant frame rate
-/// and one configuration. Serve index.mpd, init.mp4 and the numbered .m4s
-/// files together. Planning checks the picture headers and reads all video.
+/// Copy a complete MP4 with one H.264 (avc1) video, one AAC-LC audio track
+/// or both. Use --video or --audio to keep just one kind. For multiple
+/// tracks of the same kind, use --track once per track to keep. Video
+/// needs square pixels and a constant frame rate. Audio must be mono or
+/// stereo at 44.1 or 48 kHz. Serve the entire directory with index.mpd.
 #[derive(Args)]
 pub(crate) struct Dash {
     /// The MP4 to read, or - for one that comes through a pipe
@@ -29,15 +30,10 @@ pub(crate) struct Dash {
     #[arg(value_parser = Place::parser())]
     directory: Place,
 
-    /// Keep just the video when it is the only video track
-    #[arg(long, conflicts_with = "track")]
-    video: bool,
+    #[command(flatten)]
+    tracks: Tracks,
 
-    /// Choose a single video track by its number in inspect
-    #[arg(long, value_name = "NUMBER")]
-    track: Option<u32>,
-
-    /// Look for a keyframe after this much time. Defaults to 6 seconds. Zero tries every keyframe
+    /// Minimum time between segment starts. Zero tries each video keyframe and uses one second for audio
     #[arg(long, value_name = "TIME", value_parser = parse_time, default_value = "6")]
     segment_duration: Duration,
 
@@ -50,6 +46,22 @@ pub(crate) struct Dash {
     json: bool,
 }
 
+/// Select a single track of each requested kind.
+#[derive(Args)]
+struct Tracks {
+    /// Keep just the video when it is the only video track
+    #[arg(long, group = "tracks")]
+    video: bool,
+
+    /// Keep just the audio when it is the only audio track
+    #[arg(long, group = "tracks")]
+    audio: bool,
+
+    /// Keep the track number from inspect. Repeat once for a companion track
+    #[arg(long, value_name = "NUMBER", group = "tracks")]
+    track: Vec<u32>,
+}
+
 impl Dash {
     pub(crate) fn request(&self) -> Result<Option<Request>, Box<dyn Error>> {
         self.json
@@ -58,7 +70,12 @@ impl Dash {
                     &self.file,
                     &self.directory,
                     Task::Dash {
-                        tracks: Selection::new(false, self.video, false, self.track.as_slice()),
+                        tracks: Selection::new(
+                            self.tracks.audio,
+                            self.tracks.video,
+                            false,
+                            &self.tracks.track,
+                        ),
                         segment_duration: self.segment_duration,
                     },
                 )
@@ -67,6 +84,9 @@ impl Dash {
     }
 
     pub(crate) fn run(&self, out: &mut Output<'_>) -> Result<(), Box<dyn Error>> {
+        if !self.tracks.track.is_empty() {
+            Selection::check_dash_numbers(&self.tracks.track)?;
+        }
         let Place::Path(directory) = &self.directory else {
             return Err(Files::wrong(
                 "DASH needs a new directory for index.mpd and its segments",
@@ -79,12 +99,16 @@ impl Dash {
             );
         }
         let source = self.file.open_tracks(self.directory.folder())?;
-        let mut dash = match self.track {
-            Some(index) => source.keep([index]).dash(),
-            None if self.video => source.only(Kind::Video).dash(),
-            None => source.dash(),
-        };
-        dash = dash.segment_duration(self.segment_duration);
+        let dash = if self.tracks.video {
+            source.only(Kind::Video).dash()
+        } else if self.tracks.audio {
+            source.only(Kind::Audio).dash()
+        } else if self.tracks.track.is_empty() {
+            source.dash()
+        } else {
+            source.keep(self.tracks.track.iter().copied()).dash()
+        }
+        .segment_duration(self.segment_duration);
         let plan = dash
             .plan(directory)
             .map_err(|error| self.advice(&source, error))?;
@@ -100,7 +124,8 @@ impl Dash {
 
     fn advice(&self, source: &Source, error: media::Error) -> Box<dyn Error> {
         if !matches!(error.kind, ErrorKind::DashInput)
-            || self.track.is_some()
+            || !self.tracks.track.is_empty()
+            || self.tracks.audio
             || !matches!(source.format(), Format::Mp4 { .. })
         {
             return error.into();
@@ -123,7 +148,7 @@ impl Dash {
                 with_causes(&error)
             )
             .into()
-        } else if !self.video && source.tracks().len() > 1 {
+        } else if !self.tracks.video && source.tracks().len() > 1 {
             format!(
                 "{}. Use --video to keep only the picture",
                 with_causes(&error)

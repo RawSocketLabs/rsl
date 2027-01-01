@@ -22,6 +22,7 @@ mod losses;
 mod transport;
 
 pub use aac::AacStream;
+pub(crate) use aac::AacTrack;
 pub(crate) use from_mp4::FromMp4;
 pub use transport::AvcStream;
 

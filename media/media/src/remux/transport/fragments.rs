@@ -7,15 +7,46 @@ use media_isobmff::{Code, Samples};
 use media_types::{Clock, Discard, Edit, Packet, Segments, Span};
 
 use super::{Avc, check_entry};
+use crate::exact::Exact;
 use crate::input::Input;
+use crate::remux::AacTrack;
 use crate::survey::MOST;
 use crate::thumbnail::View;
 use crate::{Container, ErrorKind, Format, Plan, Refusal, Selection, Stored};
 
+/// Values needed before writing either set of fragments.
+pub(crate) struct DashSamples {
+    /// Expected number of AVC pictures.
+    pub(crate) count: u64,
+
+    /// Ticks to add to both video clocks.
+    pub(crate) shift: i64,
+
+    /// First coded audio timestamp in the new file, before priming.
+    pub(crate) audio_first: u64,
+}
+
+/// The earliest instant representable by both clocks at which the
+/// first picture and the first audible sample can coincide. This keeps
+/// players that ignore both MPD offsets in sync too.
+fn common_start(video: Span, audio: Span) -> Result<(i64, u64), ErrorKind> {
+    let v = u128::from(video.clock.ticks_per_second());
+    let a = u128::from(audio.clock.ticks_per_second());
+    let clock = Exact::common_divisor(v, a);
+    let (v, a) = (v / clock, a / clock);
+    let start = u128::from(video.ticks)
+        .div_ceil(v)
+        .max(u128::from(audio.ticks).div_ceil(a));
+    let picture = i64::try_from(start * v).map_err(|_| ErrorKind::TimeRange)?;
+    let first =
+        u64::try_from(start * a - u128::from(audio.ticks)).map_err(|_| ErrorKind::TimeRange)?;
+    Ok((picture, first))
+}
+
 impl Selection<'_> {
     /// Require the complete video, including an exact sample count to
     /// check that the copy plan did not remove pictures at either end.
-    pub(crate) fn dash_samples(&self) -> Result<u64, ErrorKind> {
+    pub(crate) fn dash_samples(&self, priming: Option<Span>) -> Result<DashSamples, ErrorKind> {
         let source = self.source();
         let indices = self.indices()?;
         let (Format::Mp4 { .. }, Stored::Mp4(movie), &[index]) =
@@ -65,11 +96,88 @@ impl Selection<'_> {
         if times.next != times.total {
             return Err(refused(Refusal::DashTiming));
         }
-        Ok(count)
+        let (shift, audio_first) = if let Some(priming) = priming {
+            // The audio check requires an edit that places its audible
+            // start at zero or a first timestamp of zero. Respect an
+            // intentional video delay by refusing to erase it.
+            if times.offset != 0 || times.present < times.decode || !track.enabled {
+                return Err(ErrorKind::DashStart);
+            }
+            let lead = Span::new(times.present.abs_diff(times.decode), timing.clock);
+            let (picture, first) = common_start(lead, priming)?;
+            (
+                picture
+                    .checked_sub(times.present)
+                    .ok_or(ErrorKind::TimeRange)?,
+                first,
+            )
+        } else {
+            (0, 0)
+        };
+        Ok(DashSamples {
+            count,
+            shift,
+            audio_first,
+        })
     }
 }
 
 impl Plan<Container> {
+    /// Verify the actual fragmented track, including every retained
+    /// priming sample and the last sample's possibly shortened duration.
+    /// MPD segment times start at the first coded sample.
+    pub(crate) fn dash_audio(
+        &self,
+        layout: &mut Segments,
+        source: &AacTrack<'_>,
+        first: u64,
+    ) -> Result<(), ErrorKind> {
+        let Stored::Mp4(movie) = self.result().stored() else {
+            return Err(ErrorKind::DashInput);
+        };
+        let [track] = movie.tracks.as_slice() else {
+            return Err(ErrorKind::DashInput);
+        };
+        let clock = source.lane.clock();
+        if track.timing.clock != clock || !track.timing.edits.is_empty() {
+            return Err(ErrorKind::DashAudio);
+        }
+        let mut expected = source.lane.packets();
+        let mut written = movie.samples.iter().flat_map(Samples::packets);
+        let mut next = first;
+        for segment in &mut layout.media {
+            let end = ticks(segment.end, clock).map_err(|_| ErrorKind::DashAudio)?;
+            if end <= next {
+                return Err(ErrorKind::DashAudio);
+            }
+            while next < end {
+                let original = expected.next().ok_or(ErrorKind::DashAudio)?;
+                let packet = written.next().ok_or(ErrorKind::DashAudio)?;
+                let stamp = i64::try_from(next).map_err(|_| ErrorKind::TimeRange)?;
+                if !original.key
+                    || !packet.key
+                    || packet.setup != 0
+                    || packet.pts != Some(stamp)
+                    || packet.dts != Some(stamp)
+                    || packet.duration != original.duration
+                    || payload(&packet, &segment.bytes).is_err()
+                {
+                    return Err(ErrorKind::DashAudio);
+                }
+                let duration = packet.duration.ok_or(ErrorKind::DashAudio)?;
+                next = next.checked_add(duration).ok_or(ErrorKind::TimeRange)?;
+            }
+            if next != end {
+                return Err(ErrorKind::DashAudio);
+            }
+            segment.end = Span::new(end - first, clock);
+        }
+        if expected.next().is_some() || written.next().is_some() {
+            return Err(ErrorKind::DashAudio);
+        }
+        Ok(())
+    }
+
     /// Convert movie-clock boundaries to exact offsets from the first
     /// picture on the output track clock. Return the configuration and the
     /// sample time that maps to the beginning of the DASH Period.
@@ -265,5 +373,30 @@ impl Pictures {
         }
         self.next += frame;
         usize::try_from(relative / frame).map_err(|_| Refusal::DashTiming)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use media_types::{Clock, Span};
+
+    use super::common_start;
+
+    #[test]
+    fn the_first_common_timestamp_fits_both_prerolls() {
+        for (video, lead, audio, trim, picture, first) in [
+            (30_000, 2002, 48_000, 1024, 2005, 2184),
+            (24_000, 0, 44_100, 1024, 560, 5),
+            (44_101, 1, 44_100, 1, 44_101, 44_099),
+            (30_000, 0, 44_100, 0, 0, 0),
+        ] {
+            let v = Span::new(lead, Clock::per_second(video));
+            let a = Span::new(trim, Clock::per_second(audio));
+            assert_eq!(common_start(v, a).unwrap(), (picture, first));
+        }
+        let slow = Span::new(u64::MAX, Clock::per_second(1));
+        let fast = Span::new(0, Clock::per_second(48_000));
+        assert!(common_start(slow, fast).is_err());
+        assert!(common_start(fast, slow).is_err());
     }
 }

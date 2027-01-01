@@ -685,3 +685,64 @@ fn dash_recomputes_the_xml_the_offsets_and_every_segment_before_publishing() {
         assert_eq!(expected["manifest"], mpd);
     }
 }
+
+#[test]
+fn dash_replays_audio_alone_or_paired_with_exact_coded_and_audible_times() {
+    for (flags, paired) in [
+        (&[][..], true),
+        (&["--track", "1", "--track", "0"], true),
+        (&["--audio"], false),
+    ] {
+        let folder = folder(&["talk.mp4"]);
+        let mut args = vec!["dash", "talk.mp4", "show", "--segment-duration", "1"];
+        args.extend(flags);
+        let plan = save(&folder, &args);
+        let expected = &plan["expected"];
+        let audio = &expected["audio"];
+        assert_eq!(expected.get("media").is_some(), paired);
+        assert_eq!(audio["media"]["tracks"], json!([1]));
+        assert_eq!(audio["first_timestamp"], if paired { 2184 } else { 0 });
+        assert_eq!(
+            audio["presentation_time_offset"],
+            if paired { 3208 } else { 1024 }
+        );
+        assert_eq!(
+            audio["playback_span"],
+            json!({"ticks":96_000,"ticks_per_second":48_000})
+        );
+        assert_eq!(audio["segments"][1]["end"]["ticks"], 97_024);
+        assert_eq!(
+            audio["segments"][0]["bytes"]["start"],
+            audio["initialization"]["end"]
+        );
+
+        for (field, change) in [
+            ("/expected/audio/first_timestamp", json!(7)),
+            ("/expected/audio/presentation_time_offset", json!(1)),
+            ("/expected/audio/playback_span/ticks", json!(96_001)),
+            ("/expected/audio/segments/1/end/ticks", json!(97_023)),
+            ("/expected/audio/segments/1/bytes/end", json!(0)),
+            ("/expected/audio/media/tracks", json!([0])),
+            ("/expected/audio/segments/0/end", json!([49_152, 48_000])),
+            ("/expected/audio/bandwidth", json!(1)),
+            ("/request/task/tracks", json!({"numbers":[1,0,1]})),
+        ] {
+            let mut altered = plan.clone();
+            *altered.pointer_mut(field).unwrap() = change;
+            let (out, err, code) = check(&folder, &altered, !media::DashPlan::DIRECTORY_OUTPUT);
+            assert_ne!(code, Some(0), "{field}: {err}");
+            assert_eq!(out, "");
+            assert!(!folder.path().join("show").exists());
+        }
+        let (out, err, status) = check(&folder, &plan, true);
+        assert_eq!(status, Some(0), "{err}");
+        assert!(out.contains("audio-init.mp4"));
+        assert!(!folder.path().join("show").exists());
+        if media::DashPlan::DIRECTORY_OUTPUT {
+            assert_eq!(check(&folder, &plan, false).2, Some(0));
+            let mpd = fs::read_to_string(folder.path().join("show/index.mpd")).unwrap();
+            assert_eq!(expected["manifest"], mpd);
+            assert!(folder.path().join("show/audio-2.m4s").is_file());
+        }
+    }
+}

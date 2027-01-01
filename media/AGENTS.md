@@ -266,10 +266,13 @@ and makes thumbnails of video and images.
   Both paths round cumulative boundaries once for the `hls` formatter. `HlsPlan` keeps the exact boundaries
   and media plan. `media_name()` gives the relative URI for callers writing their own files. Directory output
   stages both files in a private sibling directory and publishes the complete package with an exclusive rename.
-  `Dash` (`delivery/dash.rs`) uses the same fragmented MP4 index for a single uncut constant-rate AVC track.
-  `remux/transport/fragments.rs` checks the original clock and edits, then the planned samples, sync flags,
-  IDRs, byte ranges and presentation slots. Segment ends use track ticks relative to the first displayed frame.
-  Only DASH AVC omits the validated reordering edit. Its MPD carries the first PTS as the offset for seeking.
+  `Dash` (`delivery/dash.rs`) builds a separate fragmented MP4 index per complete AVC or AAC track.
+  `remux/transport/fragments.rs` checks the original clocks and edits, then the planned samples, sync
+  flags, IDRs, byte ranges and presentation slots. Keep every validated packet, including AAC priming.
+  In paired output, apply a constant shift to each track so the first picture and first audible sample
+  coincide on both clocks. Omit MP4 edits and use MPD presentation offsets. Segment ends count from
+  the first coded timestamp. `DashTrack::playback_span` excludes priming and padding and precedes
+  clipping the shared Period to the shorter track. Both final frames must overlap the Period.
   `DashPlan::write` opens one file at a time and the manifest last. Directory output shares the HLS
   staging and exclusive rename.
   A `Conversion` is the same for sound that is decoded. It goes through the source twice: once to find out how
@@ -331,8 +334,10 @@ and makes thumbnails of video and images.
   `Source`, or JSON from types of its own in `report.rs`. `cut`, `extract` and `remux` print a `Plan` and run
   it, `convert` runs a `Conversion` for sound or a video `Plan` with `H264` or `Av1`, and `thumbnail` a `Thumbnail`.
   `hls` publishes an `HlsPlan` as one directory, with `--mpeg-ts` for a single uncut AVC track.
-  `dash` publishes a `DashPlan` with initialization and numbered segments for one uncut
-  AVC video. Both check the name before reading a pipe. DASH refuses damaged sources.
+  `dash` publishes a `DashPlan` with initialization and numbered segments for AVC, AAC-LC or both.
+  Keep the original video forecast fields. The nested `audio` forecast has its own segment array
+  and exact playback span. Check both with the same streaming comparison. Both delivery commands
+  check the name before reading a pipe. DASH refuses damaged sources.
   HLS refuses to publish from a damaged pipe and can report damage on a named input.
   `files.rs` handles opening a source and making a new file, either of which can be a pipe.
   `rtp` sends one prepared MP2T plan, `AvcStream` (`--h264`), `AacStream` (`--aac`) or `OpusStream` (`--opus`)

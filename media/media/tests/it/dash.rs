@@ -6,7 +6,7 @@ use std::time::Duration;
 use media::{DashPlan, ErrorKind, Kind};
 
 use crate::clip::Clip;
-use crate::movie::Movie;
+use crate::movie::{Movie, Sample, Strip};
 use crate::mpegts::avc_track;
 
 #[test]
@@ -82,11 +82,11 @@ fn original_clock_survives_when_90_khz_would_require_rounding() {
 }
 
 #[test]
-fn selection_must_be_one_complete_clear_primary_video() {
+fn selection_must_be_complete_and_unambiguous() {
     let movie = media::open(Clip::path("talk.mp4")).unwrap();
     for selection in [
-        movie.keep([0, 1]),
-        movie.only(Kind::Audio),
+        movie.keep([0, 1]).range(..Duration::from_secs(1)),
+        movie.only(Kind::Audio).range(..Duration::from_secs(1)),
         movie.only(Kind::Video).range(..Duration::from_secs(1)),
     ] {
         assert!(matches!(
@@ -414,4 +414,227 @@ fn interrupted_file_creation_is_not_a_retryable_payload_write() {
     assert!(matches!(error.kind, ErrorKind::Io(e) if e.kind() == std::io::ErrorKind::Interrupted));
     assert_eq!(error.path, std::path::Path::new("1.m4s"));
     assert_eq!(names, ["init.mp4", "1.m4s"]);
+}
+
+fn aac(durations: &[u32]) -> Strip {
+    let samples = durations.iter().map(|&d| Sample::new(1, d, 7)).collect();
+    Strip::sound(*b"mp4a", 48_000, samples)
+        .with_codec(*b"mp4a", &crate::codings::esds(0x40, &[0x11, 0x88]))
+}
+
+fn sound_movie(strips: Vec<Strip>) -> media::Source {
+    media::spool(&Movie::new(240_000, strips).clip().0[..]).unwrap()
+}
+
+#[test]
+fn audio_alone_keeps_priming_and_exposes_the_audible_interval() {
+    for before in [0, 1, 1024] {
+        let ticks = 1024 + 1024 + 700 - before - 16;
+        let track = aac(&[1024, 1024, 700]).with_edits(&[[5 * ticks, before, 1 << 16]]);
+        let source = sound_movie(vec![track]);
+        let plan = source
+            .dash()
+            .segment_duration(Duration::from_nanos(1))
+            .prepare()
+            .unwrap();
+        assert!(plan.video().is_none());
+        let audio = plan.audio().unwrap();
+        assert!(std::ptr::eq(audio.media(), plan.media()));
+        assert_eq!(audio.media().tracks(), [0]);
+        assert_eq!(audio.first_timestamp(), 0);
+        assert_eq!(audio.presentation_time_offset(), u64::from(before));
+        assert_eq!(audio.playback_span().ticks, u64::from(ticks));
+        assert_eq!(
+            plan.duration().as_nanos(),
+            u128::from(ticks) * 1_000_000_000 / 48_000
+        );
+        let ends: Vec<_> = plan.segments().media.iter().map(|s| s.end.ticks).collect();
+        if before == 1024 {
+            assert_eq!(ends, [2048, 2748]);
+        } else {
+            assert_eq!(ends, [1024, 2048, 2748]);
+        }
+        assert!(plan.manifest().contains("audio-init.mp4"));
+        assert!(!plan.manifest().contains("video/mp4"));
+    }
+}
+
+#[test]
+fn a_shorter_video_can_clip_only_part_of_the_last_audio_frame() {
+    let audio = aac(&[1024; 5]).with_edits(&[[16_500, 1024, 1 << 16]]);
+    let source = sound_movie(vec![audio, avc_track()]);
+    let plan = source.dash().prepare().unwrap();
+    assert_eq!(plan.duration(), Duration::from_nanos(66_733_333));
+    assert_eq!(plan.video().unwrap().playback_span().ticks, 2002);
+    assert_eq!(plan.audio().unwrap().playback_span().ticks, 3300);
+    assert_eq!(plan.media().tracks(), [1]);
+    assert_eq!(plan.audio().unwrap().media().tracks(), [0]);
+    assert_eq!(plan.presentation_time_offset(), 640);
+    assert_eq!(plan.audio().unwrap().presentation_time_offset(), 1024);
+
+    let source = sound_movie(vec![aac(&[1024; 5]), avc_track()]);
+    assert!(matches!(
+        source.dash().prepare().unwrap_err().kind,
+        ErrorKind::Manifest(dash::Error::Alignment)
+    ));
+}
+
+#[test]
+fn dash_rejects_ambiguous_offsets_and_preserves_complete_audio() {
+    let audio = aac(&[1024, 1024, 1024, 131]);
+    let delayed = avc_track().shifted([500, 500]);
+    let source = sound_movie(vec![delayed, audio.clone()]);
+    assert!(matches!(
+        source.dash().prepare().unwrap_err().kind,
+        ErrorKind::DashStart
+    ));
+    let source = sound_movie(vec![avc_track(), audio.clone(), audio.clone()]);
+    assert!(matches!(
+        source.dash().prepare().unwrap_err().kind,
+        ErrorKind::DashInput
+    ));
+    assert!(source.keep([0, 2]).dash().prepare().is_ok());
+
+    for track in [
+        audio.clone().with_edits(&[[5000, 1025, 1 << 16]]),
+        audio.clone().with_edits(&[[5000, 0, 1 << 16]]),
+        audio.clone().with_keys(&[0]),
+    ] {
+        let source = sound_movie(vec![track]);
+        assert!(matches!(
+            source.dash().prepare().unwrap_err().kind,
+            ErrorKind::DashAudio
+        ));
+    }
+    let mut large = audio;
+    large.samples[0].body.resize(10_000, 1);
+    let source = sound_movie(vec![large]);
+    assert!(source.dash().prepare().is_ok());
+    assert!(source.only(Kind::Audio).prepare_aac().is_err());
+}
+
+#[test]
+fn one_period_aligns_unedited_clocks_and_preserves_every_payload() {
+    let clip = Clip::load("talk.mp4");
+    let source = media::spool(&clip.0[..]).unwrap();
+    let media::Stored::Mp4(original) = source.stored() else {
+        panic!()
+    };
+    for paired in [false, true] {
+        let dash = if paired {
+            source.dash()
+        } else {
+            source.only(Kind::Audio).dash()
+        };
+        let plan = dash
+            .segment_duration(Duration::from_secs(1))
+            .prepare()
+            .unwrap();
+        assert_eq!(plan.duration(), Duration::from_secs(2));
+        let audio = plan.audio().unwrap();
+        let (first, offset) = if paired { (2184, 3208) } else { (0, 1024) };
+        assert_eq!(
+            (audio.first_timestamp(), audio.presentation_time_offset()),
+            (first, offset)
+        );
+        assert_eq!(audio.playback_span().ticks, 96_000);
+        assert_eq!(audio.segments().media[0].end.ticks, 49_152);
+        assert_eq!(audio.segments().media[1].end.ticks, 97_024);
+        assert!(
+            plan.manifest()
+                .contains(&format!(r#"<S t="{first}" d="49152"/>"#))
+        );
+        if let Some(video) = plan.video() {
+            assert_eq!(video.playback_span().ticks, 60_060);
+            assert_eq!(video.first_timestamp(), 2005);
+            assert_eq!(video.presentation_time_offset() * 48_000, offset * 30_000);
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let mut files = Vec::new();
+        plan.write(|name| {
+            files.push(name.to_owned());
+            fs::File::create_new(folder.path().join(name))
+        })
+        .unwrap();
+        let mut names = Vec::new();
+        if paired {
+            names.extend(["init.mp4", "1.m4s", "2.m4s"]);
+        }
+        names.extend(["audio-init.mp4", "audio-1.m4s", "audio-2.m4s", "index.mpd"]);
+        assert_eq!(files, names);
+        assert_eq!(
+            fs::read_to_string(folder.path().join("index.mpd")).unwrap(),
+            plan.manifest()
+        );
+
+        for (track, prefix, delta) in plan.video().map(|v| (v, "", 3)).into_iter().chain([(
+            audio,
+            "audio-",
+            i64::try_from(first).unwrap(),
+        )]) {
+            let mut joined = fs::read(folder.path().join(format!("{prefix}init.mp4"))).unwrap();
+            assert_eq!(track.segments().initialization, 0..joined.len() as u64);
+            for (i, file) in track.segments().media.iter().enumerate() {
+                assert_eq!(file.bytes.start, joined.len() as u64);
+                joined.extend(
+                    fs::read(folder.path().join(format!("{prefix}{}.m4s", i + 1))).unwrap(),
+                );
+                assert_eq!(file.bytes.end, joined.len() as u64);
+            }
+            let index = track.media().tracks()[0];
+            let result = media::spool(&joined[..]).unwrap();
+            let media::Stored::Mp4(stored) = result.stored() else {
+                panic!()
+            };
+            assert_eq!(stored.tracks.len(), 1);
+            assert_eq!(stored.tracks[0].timing.edits, []);
+            let mut copied = stored
+                .samples
+                .iter()
+                .flat_map(media_isobmff::Samples::packets);
+            for sample in original
+                .samples
+                .iter()
+                .filter(|s| s.track == index)
+                .flat_map(media_isobmff::Samples::packets)
+            {
+                let next = copied.next().unwrap();
+                assert_eq!(next.dts, sample.dts.map(|t| t + delta));
+                assert_eq!(next.pts, sample.pts.map(|t| t + delta));
+                assert_eq!(next.duration, sample.duration);
+                let range = |r: std::ops::Range<u64>| {
+                    usize::try_from(r.start).unwrap()..usize::try_from(r.end).unwrap()
+                };
+                assert_eq!(
+                    &clip.0[range(sample.payload.ranges().next().unwrap())],
+                    &joined[range(next.payload.ranges().next().unwrap())],
+                );
+            }
+            assert!(copied.next().is_none());
+        }
+    }
+}
+
+#[test]
+fn a_failed_audio_file_does_not_publish_the_manifest() {
+    let source = media::open(Clip::path("talk.mp4")).unwrap();
+    let plan = source.dash().prepare().unwrap();
+    for bad in ["audio-init.mp4", "audio-1.m4s"] {
+        let mut names = Vec::new();
+        let error = plan
+            .write(|name| {
+                names.push(name.to_owned());
+                if name == bad {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+                }
+                Ok(std::io::sink())
+            })
+            .unwrap_err();
+        assert!(
+            matches!(error.kind, ErrorKind::Io(ref e) if e.kind() == std::io::ErrorKind::Interrupted)
+        );
+        assert_eq!(error.path, std::path::Path::new(bad));
+        assert_eq!(names.last().unwrap(), bad);
+        assert!(!names.iter().any(|n| n == "index.mpd"));
+    }
 }

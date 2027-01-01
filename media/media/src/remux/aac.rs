@@ -4,13 +4,13 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::time::Duration;
 
 use media_isobmff::{Code, Entry};
-use media_types::{Discard, Edit, Packing};
+use media_types::{Discard, Edit, Packing, Span};
 use rtp::{AacHbr, Prepared, Sender};
 
 use crate::coding::Aac;
 use crate::exact::Exact;
 use crate::input::Input;
-use crate::origin::{Origin, Spool};
+use crate::origin::{Origin, Reading, Spool};
 use crate::splice::Splice;
 use crate::splice::lane::Lane;
 use crate::survey::MOST;
@@ -135,16 +135,29 @@ impl Selection<'_> {
     }
 }
 
-impl AacStream {
-    /// Samples per channel in one encoded access unit.
-    pub const FRAME_SAMPLES: u32 = 1024;
+/// The original packets and the single audible interval proved by the
+/// MP4. Both delivery paths use the same checks before writing anything.
+pub(crate) struct AacTrack<'a> {
+    /// Original packet ranges and track clock.
+    pub(crate) lane: Lane<'a>,
 
-    fn prepare(selection: &Selection<'_>) -> Result<Self, ErrorKind> {
+    /// The only setup used by these samples.
+    setup: Setup,
+
+    /// Full coded frame count including encoder delay.
+    packets: u64,
+
+    /// Decoded samples that precede playback.
+    pub(crate) before: u64,
+
+    /// Decoded samples after the last audible one.
+    after: u64,
+}
+
+impl<'a> AacTrack<'a> {
+    /// Check the sample tables before reading the movie metadata.
+    fn check(selection: &Selection<'a>, stored: &'a Mp4, track: u32) -> Result<Self, ErrorKind> {
         let source = selection.source();
-        let indices = selection.indices()?;
-        let (Stored::Mp4(stored), &[track]) = (source.stored(), indices.as_slice()) else {
-            return Err(ErrorKind::AacRtpInput);
-        };
         let index = track as usize;
         let audio = &stored.tracks[index];
         if selection.range.is_some() || audio.handler != Code::SOUN {
@@ -174,12 +187,27 @@ impl AacStream {
             return Err(ErrorKind::AacRtpTiming);
         }
         let (before, after) = Self::timing(stored, &lane, first.setup, audio.duration)?;
-        let audible = packets * u64::from(Self::FRAME_SAMPLES) - before - after;
+        let audible = packets * u64::from(AacStream::FRAME_SAMPLES) - before - after;
         Self::presentation(stored, audio.presentation_duration, audible, setup.rate)?;
         if stored.other_metadata {
             return Err(ErrorKind::AacGapless);
         }
-        let from = source.origin();
+        Ok(Self {
+            lane,
+            setup,
+            packets,
+            before,
+            after,
+        })
+    }
+
+    fn open(selection: &Selection<'a>) -> Result<(Self, Reading), ErrorKind> {
+        let source = selection.source();
+        let indices = selection.indices()?;
+        let (Stored::Mp4(stored), &[track]) = (source.stored(), indices.as_slice()) else {
+            return Err(ErrorKind::AacRtpInput);
+        };
+        let checked = Self::check(selection, stored, track)?;
         let (file, moov) = Plan::moov(source, stored)?;
 
         // A player may apply gapless metadata even without an edit list.
@@ -187,22 +215,35 @@ impl AacStream {
         if moov.windows(8).any(|w| w.eq_ignore_ascii_case(b"iTunSMPB")) {
             return Err(ErrorKind::AacGapless);
         }
-        drop(moov);
-        let mut input = Input::new(file, source.size(), 1 << 18);
-        let staged = Self::stage(&lane, &mut input);
-        from.check(input.reading())?;
-        let (spool, minimum) = staged?;
-        Ok(Self {
-            from: from.clone(),
-            track,
-            setup,
-            packets,
-            before,
-            after,
-            include_trimmed: false,
-            minimum,
-            spool,
-        })
+        Ok((checked, file))
+    }
+
+    /// DASH puts the priming in the first segment and can only shorten
+    /// the last frame. It has no RTP datagram limit or staging file.
+    pub(crate) fn for_dash(selection: &Selection<'a>) -> Result<Self, ErrorKind> {
+        let (checked, file) = Self::open(selection)?;
+        selection.source().origin().check(&file)?;
+        let frame = u64::from(AacStream::FRAME_SAMPLES);
+        if checked.before > frame || checked.after >= frame {
+            return Err(ErrorKind::DashAudio);
+        }
+        let Stored::Mp4(movie) = selection.source().stored() else {
+            return Err(ErrorKind::DashInput);
+        };
+        let index = checked.lane.described.index as usize;
+        if movie.tracks[index].entries.len() != 1 {
+            return Err(ErrorKind::AacRtpConfig);
+        }
+        Ok(checked)
+    }
+
+    pub(crate) const fn channels(&self) -> u8 {
+        self.setup.channels
+    }
+
+    pub(crate) fn audible(&self) -> Span {
+        let ticks = self.packets * u64::from(AacStream::FRAME_SAMPLES) - self.before - self.after;
+        Span::new(ticks, self.lane.clock())
     }
 
     /// Movie and track headers can independently limit playback. A longer
@@ -257,8 +298,8 @@ impl AacStream {
             if packet.pts != Some(end)
                 || packet.dts != Some(end)
                 || packet.discard != Discard::default()
-                || !(1..=u64::from(Self::FRAME_SAMPLES)).contains(&duration)
-                || (i + 1 != lane.available && duration != u64::from(Self::FRAME_SAMPLES))
+                || !(1..=u64::from(AacStream::FRAME_SAMPLES)).contains(&duration)
+                || (i + 1 != lane.available && duration != u64::from(AacStream::FRAME_SAMPLES))
             {
                 return Err(invalid());
             }
@@ -306,8 +347,44 @@ impl AacStream {
         if start < begin || start >= stop || stop > end {
             return Err(invalid());
         }
-        let encoded = lane.available as u64 * u64::from(Self::FRAME_SAMPLES);
+        let encoded = lane.available as u64 * u64::from(AacStream::FRAME_SAMPLES);
         Ok((start.abs_diff(begin), encoded - stop.abs_diff(begin)))
+    }
+}
+
+impl AacStream {
+    /// Samples per channel in one encoded access unit.
+    pub const FRAME_SAMPLES: u32 = 1024;
+
+    fn prepare(selection: &Selection<'_>) -> Result<Self, ErrorKind> {
+        let source = selection.source();
+        let from = source.origin();
+        let (
+            AacTrack {
+                lane,
+                setup,
+                packets,
+                before,
+                after,
+            },
+            file,
+        ) = AacTrack::open(selection)?;
+        let track = lane.described.index;
+        let mut input = Input::new(file, source.size(), 1 << 18);
+        let staged = Self::stage(&lane, &mut input);
+        from.check(input.reading())?;
+        let (spool, minimum) = staged?;
+        Ok(Self {
+            from: from.clone(),
+            track,
+            setup,
+            packets,
+            before,
+            after,
+            include_trimmed: false,
+            minimum,
+            spool,
+        })
     }
 
     fn stage(lane: &Lane<'_>, input: &mut Input<'_>) -> Result<(Spool, u16), ErrorKind> {

@@ -48,8 +48,9 @@ pub(crate) struct Finish<T> {
     /// Write the movie and any additional delivery information.
     write: fn(Index) -> Result<(Written, T), WriteError>,
 
-    /// Put the initial picture delay in the MPD instead of an edit list.
-    manifest_offset: bool,
+    /// In DASH the MPD describes playback. Shift both packet clocks by
+    /// this many track ticks before writing the unedited fragments.
+    manifest_shift: Option<i64>,
 }
 
 impl<T> Finish<T> {
@@ -61,23 +62,24 @@ impl<T> Finish<T> {
 impl Finish<()> {
     pub(crate) const FILE: Self = Self {
         write: |index| Ok((index.finish()?, ())),
-        manifest_offset: false,
+        manifest_shift: None,
     };
 }
 
 impl Finish<Segments> {
     pub(crate) const HLS: Self = Self {
         write: Index::finish_streaming,
-        manifest_offset: false,
+        manifest_shift: None,
     };
 
-    /// Only for a complete AVC track validated by `Selection::dash_samples`.
-    /// A player seeking within a segment can otherwise apply the movie
-    /// edit differently than when it plays from the beginning.
-    pub(crate) const DASH_AVC: Self = Self {
-        write: Index::finish_streaming,
-        manifest_offset: true,
-    };
+    /// Only for a complete, validated DASH representation. Keep all
+    /// decoder input, including any priming the MPD removes at playback.
+    pub(crate) const fn dash(shift: i64) -> Self {
+        Self {
+            write: Index::finish_streaming,
+            manifest_shift: Some(shift),
+        }
+    }
 }
 
 /// What a new file is made of.
@@ -350,14 +352,15 @@ impl<'a> Splice<'a> {
         finish: Finish<T>,
     ) -> Result<(Spliced, T), ErrorKind> {
         let mut caveats = Vec::new();
-        let (parts, origin, cut) = if fragments.is_some() {
+        let fit_fragments = fragments.is_some() && finish.manifest_shift.is_none();
+        let (parts, origin, cut) = if fit_fragments {
             self.parts_in_fragments(indices, cut, &mut caveats)?
         } else {
             let parts = indices.iter().map(|&index| self.part(index, cut));
             let origin = cut.map_or(Exact::ZERO, |cut| cut.from);
             (parts.collect::<Result<_, _>>()?, origin, cut)
         };
-        let is_whole = cut.is_none() && fragments.is_none();
+        let is_whole = cut.is_none() && !fit_fragments;
         let mut takes = self.takes(parts, is_whole, fragments.is_some(), &mut caveats)?;
         if takes.iter().all(|take| take.range.is_empty()) {
             return Err(if cut.is_some() {
@@ -382,7 +385,7 @@ impl<'a> Splice<'a> {
         let preface = header.movie();
         let prefaces = takes.iter().map(|take| {
             let track = take.lane.described.index;
-            let edits = if finish.manifest_offset {
+            let edits = if finish.manifest_shift.is_some() {
                 &[][..]
             } else {
                 &take.edits
@@ -398,7 +401,12 @@ impl<'a> Splice<'a> {
         };
         let mut index = index.map_err(refused(None))?;
         match fragments {
-            Some(at_least) => Self::add_in_fragments(&mut index, &takes, at_least)?,
+            Some(at_least) => Self::add_in_fragments(
+                &mut index,
+                &takes,
+                at_least,
+                finish.manifest_shift.unwrap_or(0),
+            )?,
             None => Self::add_as_stored(&mut index, &takes)?,
         }
         let (written, layout) = finish.build(index)?;

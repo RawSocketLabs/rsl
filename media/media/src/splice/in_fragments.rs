@@ -434,6 +434,7 @@ impl<'a> Splice<'a> {
         index: &mut Index,
         takes: &[Take<'_>],
         at_least: Duration,
+        shift: i64,
     ) -> Result<(), ErrorKind> {
         let lead = takes.iter().position(Take::is_video);
         let mut queues: Vec<_> = takes.iter().map(Queue::new).collect();
@@ -455,7 +456,7 @@ impl<'a> Splice<'a> {
                 video.has_begun && video.packets.peek().is_some()
             });
             let queue = &mut queues[place as usize];
-            let Some(packet) = queue.packets.next() else {
+            let Some(mut packet) = queue.packets.next() else {
                 continue;
             };
             let (can_start, at_least) = if lead == Some(place as usize) {
@@ -478,6 +479,16 @@ impl<'a> Splice<'a> {
             if lead == Some(place as usize) && queue.packets.peek().is_none() {
                 // The last pictures are decoded a little before the sound that goes with them.
                 *since = now();
+            }
+            // Keep the split decisions on the original clocks. Only
+            // the output index needs the common DASH origin.
+            if shift != 0 {
+                for stamp in [&mut packet.dts, &mut packet.pts] {
+                    let time = stamp
+                        .and_then(|t| t.checked_add(shift))
+                        .ok_or(ErrorKind::TimeRange)?;
+                    *stamp = Some(time);
+                }
             }
             let refused = |reason| ErrorKind::refused(Some(packet.track), reason);
             index.add(place, &packet).map_err(refused)?;

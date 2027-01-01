@@ -4,7 +4,8 @@ use std::ops::Range;
 
 use media::media_types::Segment;
 use media::{
-    Caveat, Codec, Conversion, DashPlan, ElementaryPlan, HlsPlan, Image, Plan, Shown, Thumbnail,
+    Caveat, Codec, Conversion, DashPlan, DashTrack, ElementaryPlan, HlsPlan, Image, Plan, Shown,
+    Thumbnail,
 };
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
@@ -140,38 +141,73 @@ impl Forecast for HlsPlan {
     }
 }
 
-/// Files in the MPD address these ranges in the concatenated movie.
+/// Keep the original video fields at the top level so video-only
+/// plans still compare equal. Audio has its own clock and byte ranges.
 #[derive(Serialize)]
 struct DashSummary<'a, M> {
-    /// Planned content of the assembled initialization and media files.
-    media: M,
-
-    /// Complete static XML, including the relative filenames.
+    /// Complete static XML, including the duration and relative filenames.
     manifest: &'a str,
 
-    /// Where the first picture starts on the unedited track clock.
+    /// Video, when selected.
+    #[serde(flatten)]
+    video: Option<Representation<'a, M>>,
+
+    /// Audio, including its coded and audible start times.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio: Option<Representation<'a, M>>,
+}
+
+/// Files in the MPD address ranges in one concatenated movie per track.
+#[derive(Serialize)]
+struct Representation<'a, M> {
+    /// Planned content of this track's initialization and media files.
+    media: M,
+
+    /// First coded audio timestamp. Video starts at the presentation offset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_timestamp: Option<u64>,
+
+    /// Audio before clipping to a common Period, excluding priming and padding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    playback_span: Option<Value>,
+
+    /// Origin of playback on the unedited track clock.
     presentation_time_offset: u64,
 
-    /// Bits per second declared for the video representation.
+    /// Bits per second declared for this representation.
     bandwidth: u32,
 
-    /// Bytes of init.mp4 at the beginning of the assembled movie.
+    /// Initialization range at the beginning of the assembled movie.
     initialization: &'a Range<u64>,
 
-    /// One range per numbered media file with its cumulative end time.
+    /// One range per numbered media file with its cumulative coded end time.
     #[serde(serialize_with = "ranges")]
     segments: &'a [Segment],
+}
+
+fn representation(track: &DashTrack, audio: bool) -> Representation<'_, impl Serialize> {
+    let span = track.playback_span();
+    Representation {
+        media: track.media().forecast(),
+        first_timestamp: audio.then(|| track.first_timestamp()),
+        playback_span: audio.then(|| {
+            json!({
+                "ticks": span.ticks, "ticks_per_second": span.clock.ticks_per_second(),
+            })
+        }),
+        presentation_time_offset: track.presentation_time_offset(),
+        bandwidth: track.bandwidth(),
+        initialization: &track.segments().initialization,
+        segments: &track.segments().media,
+    }
 }
 
 impl Forecast for DashPlan {
     fn forecast(&self) -> impl Serialize {
         DashSummary {
-            media: self.media().forecast(),
             manifest: self.manifest(),
-            presentation_time_offset: self.presentation_time_offset(),
-            bandwidth: self.bandwidth(),
-            initialization: &self.segments().initialization,
-            segments: &self.segments().media,
+            video: self.video().map(|track| representation(track, false)),
+            audio: self.audio().map(|track| representation(track, true)),
         }
     }
 }

@@ -23,6 +23,9 @@ enum Shape<'a> {
     /// The outcome can have a segment list.
     Expected,
 
+    /// Audio has its own copy forecast and segment array in DASH.
+    Audio,
+
     /// A copy forecast nested in a playlist.
     Media,
 
@@ -115,8 +118,9 @@ impl<'de> Visitor<'de> for Shape<'_> {
                 (Self::Document(budget), "request" | "problem") | (Self::Option(budget), _) => {
                     Self::Option(budget)
                 }
-                (Self::Expected, "segments") => Self::Segments,
-                (Self::Expected, "media") => Self::Media,
+                (Self::Expected, "audio") => Self::Audio,
+                (Self::Expected | Self::Audio, "segments") => Self::Segments,
+                (Self::Expected | Self::Audio, "media") => Self::Media,
                 (Self::Expected | Self::Media, "tracks") => Self::Tracks,
                 (Self::Expected | Self::Media, "result") => Self::Report,
                 (Self::Report, "tracks") | (Self::Expected | Self::Media, "hidden") => {

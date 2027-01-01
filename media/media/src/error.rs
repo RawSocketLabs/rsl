@@ -308,7 +308,7 @@ pub enum ErrorKind {
     AacPresentation,
 
     /// A separate playback trim indication may suppress additional audio.
-    #[error("AAC RTP cannot resolve iTunSMPB or metadata outside the movie")]
+    #[error("AAC delivery cannot resolve iTunSMPB or metadata outside the movie")]
     AacGapless,
 
     /// A sample points outside the contents of a media data box.
@@ -320,11 +320,13 @@ pub enum ErrorKind {
     AacPayloadSize,
 
     /// The setup cannot be signaled by the supported AAC-hbr mapping.
-    #[error("AAC RTP needs one mono or stereo AAC-LC configuration at 44100 or 48000 Hz")]
+    #[error("AAC delivery needs one mono or stereo AAC-LC configuration at 44100 or 48000 Hz")]
     AacRtpConfig,
 
     /// The file cannot be represented as one run of complete raw AAC frames.
-    #[error("AAC RTP needs continuous 1024-sample frames and one sample-aligned playback interval")]
+    #[error(
+        "AAC delivery needs continuous 1024-sample frames and one sample-aligned playback interval"
+    )]
     AacRtpTiming,
 
     /// The session needs a dynamic payload type for MPEG4-GENERIC.
@@ -433,9 +435,23 @@ pub enum ErrorKind {
     )]
     HlsVideos(Vec<u32>),
 
-    /// The source is outside the current single-representation DASH writer.
-    #[error("for DASH select one complete H.264 (avc1) video track from MP4")]
+    /// The source cannot supply a single DASH Period with these tracks.
+    #[error(
+        "for DASH select one complete H.264 (avc1) video track, one AAC-LC audio track or both from MP4"
+    )]
     DashInput,
+
+    /// The sound would need a separate edit, a partial frame or a decoder.
+    #[error(
+        "DASH needs independent AAC frames with at most 1024 priming samples and less than one frame of end padding"
+    )]
+    DashAudio,
+
+    /// Audio and video need a common playback start on their original clocks.
+    #[error(
+        "DASH needs audio and video that start together, select one track to package it separately"
+    )]
+    DashStart,
 
     /// The fragment layout cannot be described in a DASH manifest.
     #[error(transparent)]

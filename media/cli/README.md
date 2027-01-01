@@ -22,7 +22,7 @@ destination. Some plans encode or copy to temporary storage to get the exact res
 | [Encode AV1 and keep the audio](#convert-video-to-av1) | `rmedia convert talk.mp4 av1.mp4 --video av1 --audio copy` |
 | [Compress audio](#make-a-small-ogg-opus-file) | `rmedia convert talk.flac voice.opus` |
 | [Package HLS](#serve-a-video-on-demand-with-hls) | `rmedia hls talk.mp4 stream --segment-duration 1` |
-| [Package DASH](#serve-a-video-on-demand-with-dash) | `rmedia dash talk.mp4 video --video --segment-duration 1` |
+| [Package DASH](#serve-a-video-on-demand-with-dash) | `rmedia dash talk.mp4 show --segment-duration 1` |
 | [Send video over RTP](#send-video-over-rtp) | `rmedia rtp talk.mp4 127.0.0.1:5004 --video --plan` |
 | [Send AAC over RTP](#send-aac-over-rtp) | `rmedia rtp talk.mp4 127.0.0.1:5004 --aac --plan` |
 | [Send Opus over RTP](#send-opus-over-rtp) | `rmedia rtp talk.opus 127.0.0.1:5004 --opus --plan` |
@@ -104,7 +104,7 @@ serial number each time it is written.
 | `remux` | `fragments` | Same as a cut, with `range: null` for the whole source |
 | `extract` | `tracks`, `elementary`, `fragments` | Same as a cut, or `track`, `pid`, PES `packets`, `bytes` and `ends_at_input` for an elementary stream |
 | `hls` | `time`, `tracks`, `segment_duration`, `mpeg_ts` | `media_name`, a copy plan under `media`, `playlist` text, the `initialization` byte range and each segment's `bytes` and cumulative `end` under `segments` |
-| `dash` | `tracks`, `segment_duration` | A copy plan under `media`, `manifest` XML, `bandwidth`, `presentation_time_offset`, `initialization` and the byte ranges and cumulative ends in `segments` |
+| `dash` | `tracks`, `segment_duration` | `manifest` XML. Video has `media`, `bandwidth`, `presentation_time_offset`, `initialization` and `segments`. Sound has the same fields under `audio`, plus `first_timestamp` and `playback_span` |
 | `video` | `time`, `track`, `codec`, `copy_audio`, `quantizer`, `key_interval`, `fragments` | Same fields as a cut, with the encoded video in `result` |
 | `audio` | `time`, `track`, Opus `bitrate` in bits per second | Output `track`, `bytes` (unknown for FLAC, so `null`), `range` and `caveats` |
 | `thumbnail` | `track`, `at`, `keyframe`, `width`, `height`, JPEG `quality` | `format`, actual `width`, `height`, `bytes`, `caveats` and `shown`, either `"image"` or a video `track` with actual `at` and the requested time `instead_of` if a different picture was chosen |
@@ -440,7 +440,59 @@ on every selected audio and video sink for the non-HEVC clips. Omit that option 
 
 ## Serve a video on demand with DASH
 
-This example keeps the video from a file with a soundtrack. Preview it first.
+Package video and sound together. Preview the whole presentation without writing any files.
+
+```console
+$ rmedia dash talk.mp4 show --segment-duration 1 --plan
+show/index.mpd  DASH on demand, 0:02.000 playback
+  video, init.mp4 and 2 media segments, 25887 bit/s
+coded video  MP4, fragmented  0:02.002  7.3 kB  29 kb/s
+  0  video  H.264  160x90, 29.97 fps  0:02.002 from 0:00.067
+copies track 0 of talk.mp4
+  audio, audio-init.mp4 and 2 media segments, 21843 bit/s
+  1024 priming samples, 96000 audible samples per channel in the source
+coded audio  MP4, fragmented  0:02.021  6.2 kB  25 kb/s
+  0  audio  AAC  48000 Hz, 1 channel  0:02.021 from 0:00.046  eng
+copies track 1 of talk.mp4
+```
+
+Run the same command without `--plan` to create `show`. Serve the entire directory.
+The player opens `index.mpd` and downloads initialization and media files separately for
+each track. Video uses `init.mp4` and `1.m4s`, `2.m4s`, etc. Audio uses `audio-init.mp4`
+and `audio-1.m4s`, `audio-2.m4s`, etc. The two tracks can have different segment counts.
+
+Choose one track of each kind at most. With no selection, every track must be supported.
+
+```sh
+rmedia dash talk.mp4 sound --audio
+rmedia dash talk.mp4 show --track 0 --track 1
+```
+
+The video must be progressive H.264 (`avc1`) with square pixels and a constant frame rate.
+Use mono or stereo AAC-LC at 44.1 or 48 kHz. Each track needs one clear configuration.
+A normal-speed edit can remove video reordering delay or trim the audio. Keep at most
+1,024 priming samples and less than one frame of end padding. Planning checks picture
+headers, track timing and sample ranges without decoding. Cuts, gaps, hidden pictures
+and ambiguous playback metadata are unsupported.
+
+**Playback time and file time.** In the example the first picture is at tick 2,005
+on a 30 kHz clock. Audio starts at tick 2,184 on a 48 kHz clock. After 1,024 priming
+samples, tick 3,208 falls at exactly the same instant as the first picture. The MPD
+maps that instant to zero. Original audio and video must already start together.
+The shorter track sets the end of the Period. Both final frames must still overlap it.
+
+The two audio files cover 97,024 ticks. Only 96,000 samples per channel play in the
+two-second Period. The files contain the whole compressed frames, including priming
+and padding. A player that decodes the last frame in full can return extra samples.
+For example, GStreamer returned 256 more samples per channel on this clip.
+
+In a saved plan, `audio.segments` counts ticks from `audio.first_timestamp`, including
+priming. Subtract that first timestamp from `audio.presentation_time_offset` to find the
+priming length. `audio.playback_span` is the source's audible duration before any
+shortening by the video. The MPD gives the shared duration. The audio bandwidth accounts
+for the earlier download deadlines caused by priming.
+
+For a video-only package, select the video explicitly.
 
 ```console
 $ rmedia dash talk.mp4 video --video --segment-duration 1 --plan
@@ -464,16 +516,12 @@ The MPD is static and uses the ISO base media file format live profile with numb
 There is one rendition. Its advertised bandwidth is the highest segment bit rate, rounded up.
 The combined size and average rate in the preview include initialization.
 
-Use `--video` when there is one video and you want to leave out the other tracks.
 With several videos, use a track number from `inspect`, for example `--track 0`.
-Without a selector, the whole input must be a single video track. Use a complete MP4 with
-progressive H.264 (`avc1`), square pixels, a constant frame rate and one decoder configuration.
-A normal-speed edit can remove the initial delay for reordered pictures. Cuts, gaps, hidden
-pictures and audio are unsupported. Planning reads the video and checks timing and picture
-headers without decoding the compressed image data.
+The video-only layout and saved plans use the same fields as earlier versions.
 
 By default the next segment starts at the first sync sample at least six seconds after
-the last boundary in decode time. Use `--segment-duration 0` to try every sync sample.
+the last boundary in decode time. With `--segment-duration 0`, video tries every sync sample
+and audio uses one second.
 The final segment can be shorter. The example above has 30 pictures per segment, so each
 lasts exactly 1.001 seconds. The JSON byte ranges refer to the initialization file and
 numbered segments concatenated in order. Segment ends are measured from playback time zero.
@@ -1467,6 +1515,8 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.mkv -map 0:v -map 0:a -c copy -f mp4 -movflags +frag_keyframe+empty_moov - \| …` | `rmedia remux talk.mkv - --as mp4 \| …` |
 | `ffmpeg -i talk.mp4 -map 0:v:0 -c copy -f hls -hls_playlist_type vod -hls_flags single_file -hls_time 1 hls-ts/index.m3u8` | `rmedia hls talk.mp4 hls-ts --mpeg-ts --video --segment-duration 1` |
 | `ffmpeg -i talk.mp4 -map 0 -c copy -f hls -hls_playlist_type vod -hls_segment_type fmp4 -hls_flags single_file -hls_time 1 stream/index.m3u8` | `rmedia hls talk.mp4 stream --segment-duration 1` |
+| `ffmpeg -i talk.mp4 -map 0:v:0 -map 0:a:0 -c copy -f dash -seg_duration 1 show/index.mpd` | `rmedia dash talk.mp4 show --segment-duration 1` |
+| `ffmpeg -i talk.mp4 -map 0:a:0 -c copy -f dash sound/index.mpd` | `rmedia dash talk.mp4 sound --audio` |
 | `ffmpeg -i talk.mp4 -map 0:v:0 -c copy -f dash -seg_duration 1 video/index.mpd` | `rmedia dash talk.mp4 video --video --segment-duration 1` |
 | `ffmpeg -i talk.mp4 -vn -c copy talk.m4a` | `rmedia extract talk.mp4 talk.m4a --audio` |
 | `ffmpeg -i talk.mp4 -map 0:1 -c copy new.mp4` | `rmedia extract talk.mp4 new.mp4 --track 1` |
