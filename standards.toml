@@ -40,14 +40,18 @@ rfc2250 = "published"
 rfc3533 = "published"
 rfc3550 = "published"
 rfc3551 = "published"
+rfc3556 = "published"
 rfc6184 = "published"
 rfc6716 = "published"
+rfc7022 = "published"
 rfc7587 = "published"
 rfc7845 = "published"
+rfc8083 = "published"
 rfc8216 = "published"
 rfc8251 = "published"
 rfc8486 = "published"
 rfc8794 = "published"
+rfc8866 = "published"
 rfc9559 = "published"
 rfc9639 = "published"
 w3c-png = "2025-06-24"
@@ -89,6 +93,12 @@ access = "open"
 url = "https://www.rfc-editor.org/rfc/rfc3551.txt"
 sha256 = "0b1a7fb6582f0e7ab6493f16d897009f0898600e7a9bcc1ee0d155a1c8157e56"
 
+[document.rfc3556]
+title = "Session Description Protocol (SDP) Bandwidth Modifiers for RTP Control Protocol (RTCP) Bandwidth"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc3556.txt"
+sha256 = "e53acf52d1ddc506b4c2a8e3d30189d5763d48ff6007b1873019f87e749ad1b7"
+
 [document.rfc6184]
 title = "RTP Payload Format for H.264 Video"
 access = "open"
@@ -101,6 +111,12 @@ access = "open"
 url = "https://www.rfc-editor.org/rfc/rfc6716.txt"
 sha256 = "41caac5240a4a22661efd0031d5b7aee48f3c0bde3b2cdcee8165932e485f98c"
 
+[document.rfc7022]
+title = "Guidelines for Choosing RTP Control Protocol (RTCP) Canonical Names (CNAMEs)"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc7022.txt"
+sha256 = "c4cf3b9023b71606b37e519d971fd697f12701f010db318db1dd23d9fc0efdb0"
+
 [document.rfc7587]
 title = "RTP Payload Format for the Opus Speech and Audio Codec"
 access = "open"
@@ -112,6 +128,12 @@ title = "Ogg Encapsulation for the Opus Audio Codec"
 access = "open"
 url = "https://www.rfc-editor.org/rfc/rfc7845.txt"
 sha256 = "c2e6041543a315c4944a8cdf47be7c701fae70f380868d8d538f35b6edb08edd"
+
+[document.rfc8083]
+title = "Multimedia Congestion Control: Circuit Breakers for Unicast RTP Sessions"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc8083.txt"
+sha256 = "f5dab2fc51fd1843dcbd74778b967e12db6dedb2711c71fdb706dba85f3a79d7"
 
 [document.rfc8216]
 title = "HTTP Live Streaming"
@@ -136,6 +158,12 @@ title = "Extensible Binary Meta Language"
 access = "open"
 url = "https://www.rfc-editor.org/rfc/rfc8794.txt"
 sha256 = "3b39e9f494f040e3b7b91d9bbe2441af5f4b4e2ae4a374b8dcf917ab9aecd409"
+
+[document.rfc8866]
+title = "SDP: Session Description Protocol"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc8866.txt"
+sha256 = "3af2bc852fd83a2093dd945b01b2c7f1a38d92cd9a56493fd04dbd72dad0d076"
 
 [document.rfc9559]
 title = "Matroska Media Container Format"
