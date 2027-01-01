@@ -722,3 +722,38 @@ fn aac_udp_preserves_access_units_and_counts_both_au_headers_in_reports() {
     assert_eq!(&report[24..28], &octets.to_be_bytes());
     assert_eq!(&report[56..60], &[0x81, 203, 0, 1]);
 }
+
+#[test]
+fn aac_sdp_tracks_the_configured_sample_rate_and_channels() {
+    // Only inspect signaling. The playback check also sends independently
+    // encoded stereo frames at this rate.
+    let place = folder(&["talk.mp4"]);
+    let mut bytes = std::fs::read(place.path().join("talk.mp4")).unwrap();
+    let mut replace = |from: &[u8], to: &[u8]| {
+        let mut matches = bytes
+            .windows(from.len())
+            .enumerate()
+            .filter_map(|(i, piece)| (piece == from).then_some(i));
+        let at = matches.next().unwrap();
+        assert_eq!(matches.next(), None);
+        bytes[at..at + from.len()].copy_from_slice(to);
+    };
+    replace(&[0x11, 0x88, 0x56, 0xe5, 0], &[0x12, 0x10, 0x56, 0xe5, 0]);
+    replace(
+        &[0, 0, 0xbb, 0x80, 0, 1, 0x7b, 0],
+        &[0, 0, 0xac, 0x44, 0, 1, 0x7b, 0],
+    );
+    replace(
+        &[0, 1, 0, 16, 0, 0, 0, 0, 0xbb, 0x80],
+        &[0, 2, 0, 16, 0, 0, 0, 0, 0xac, 0x44],
+    );
+    let result = pipe(
+        &place,
+        &["rtp", "-", "[::1]:5004", "--aac", "--plan", "--sdp"],
+        &bytes,
+    );
+    assert_eq!(result.2, Some(0), "{result:?}");
+    let sdp = String::from_utf8(result.0).unwrap();
+    assert!(sdp.contains("a=rtpmap:97 MPEG4-GENERIC/44100/2\r\n"));
+    assert!(sdp.contains("config=121056E500;"));
+}

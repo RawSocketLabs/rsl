@@ -634,13 +634,14 @@ rmedia rtp talk.mp4 127.0.0.1:5004 --aac --include-trimmed
 The input must have one continuous, enabled mono or stereo track at 44.1 or
 48 kHz with one AAC-LC configuration. Each frame contains 1024 samples per
 channel. A single sample-aligned playback edit and a short final duration
-are counted together. The sender refuses conflicting durations and any
-`iTunSMPB` marker in the movie metadata, even if unrelated to the selected
-track. It checks that every frame fits inside one media data box, up to
+are counted together. The sender refuses conflicting movie, track or media
+durations. It also refuses metadata outside `moov` and any `iTunSMPB` marker
+inside it, even if unrelated to the selected track. Each frame must fit
+inside one media data box. The reader can verify up to
 65,536 nonempty boxes. It checks the setup and timing without decoding audio.
 
-The payload contains one raw frame without ADTS. Each frame must fit the
-8191-byte size field and the datagram budget after 16 bytes of headers.
+The payload contains one raw frame without ADTS. The 13-bit size field caps
+frames at 8191 bytes. Each must fit the datagram budget after 16 bytes of headers.
 The default budget leaves 1312 bytes for audio. The SDP carries the complete
 `AudioSpecificConfig` in hex and uses the sample rate as the RTP clock.
 
