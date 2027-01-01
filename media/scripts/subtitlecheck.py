@@ -134,6 +134,70 @@ def late_error(binary, source):
         assert not result.stdout and not path.exists()
 
 
+def native_webvtt(binary, folder):
+    """Compare stored global blocks, additions and relative inline timestamps."""
+    header = """WEBVTT
+
+REGION
+id:bottom
+width:80%
+lines:2
+regionanchor:0%,100%
+viewportanchor:5%,95%
+scroll:up
+
+STYLE
+::cue {color: lime}
+
+"""
+    body = """00:00:00.250 --> 00:00:01.500 region:bottom
+Hello.
+
+NOTE Back to <main>
+
+tag-2
+00:00:01.500 --> 00:00:02.200 align:start line:-2
+<v Alice>North &amp; <00:01.750><i>south</i></v>
+雪
+
+"""
+    source = folder / "native.vtt"
+    movie = folder / "native.mkv"
+    reference = folder / "extracted.vtt"
+    source.write_text(header + body, encoding="utf-8")
+    run("mkvmerge", "-q", "-o", movie, source)
+    run("mkvextract", movie, "tracks", f"0:{reference}")
+    whole = run(binary, "extract", movie, "-", "--subtitles", "--as", "vtt")
+    # mkvextract adds a BOM and ends with a single newline.
+    expected = reference.read_text(encoding="utf-8-sig").rstrip("\n")
+    assert whole.decode().rstrip("\n") == expected, whole
+    assert expected == (header + body).replace("<00:01.750>", "<00:00:01.750>").rstrip("\n")
+    clip = folder / "clip.vtt"
+    args = (binary, "extract", movie, clip, "--track", "0", "--from", "1.55", "--to", "1.95")
+    saved = folder / "subtitles.json"
+    saved.write_bytes(run(*args, "--plan", "--json"))
+    assert not clip.exists()
+    run(binary, "run", saved)
+    want = header + """NOTE Back to <main>
+
+tag-2
+00:00:00.000 --> 00:00:00.400 align:start line:-2
+<v Alice>North &amp; <00:00:00.200><i>south</i></v>
+雪
+
+"""
+    assert clip.read_bytes() == want.encode(), clip.read_bytes()
+    for options, message in [
+        (["--as", "srt"], b"preserve"),
+        (["--as", "vtt", "--from", "1.75"], b"clips a WebVTT"),
+    ]:
+        denied = subprocess.run(
+            [binary, "extract", movie, "-", "--subtitles", *options],
+            capture_output=True, timeout=30,
+        )
+        assert denied.returncode > 0 and not denied.stdout and message in denied.stderr
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rmedia", type=Path)
@@ -144,7 +208,8 @@ def main():
             for number, cues in enumerate(TRACKS):
                 count += check(binary, source, number, cues)
             late_error(binary, source)
-    print(f"Verified {count} cues from FFmpeg and MKVToolNix in files and pipes.")
+        native_webvtt(binary, Path(tmp))
+    print(f"Verified {count} plain cues plus native WebVTT, including a replayed clip.")
 
 
 if __name__ == "__main__":

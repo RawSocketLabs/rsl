@@ -257,7 +257,7 @@ under that number. It can be given more than once.
 
 ### Export subtitles
 
-Use `rmedia inspect` to find a Matroska `S_TEXT/UTF8` track. If there is only one
+Use `rmedia inspect` to find a Matroska `S_TEXT/UTF8` or `S_TEXT/WEBVTT` track. If there is only one
 subtitle track, select it with `--subtitles`. Here `lecture.mkv` has three cues.
 Remove `--plan` to write the SubRip file.
 
@@ -285,18 +285,37 @@ For a pipe, choose `--as vtt` or `--as srt`. Here `srt` means SubRip.
 The [`srt` command](#send-video-over-srt) sends media over the network.
 
 Both text formats use UTF-8 and LF and preserve gaps and overlaps. SubRip keeps the
-text and refuses lines over 4,095 bytes or resembling cue times. WebVTT escapes `&`, `<` and `>`
-so markup appears as literal text. Each cue needs an explicit positive duration.
+text and refuses lines over 4,095 bytes or resembling cue times. Converting SubRip to
+WebVTT escapes `&`, `<` and `>` so markup appears as literal text. Each cue needs an explicit positive duration.
 Times must fall on whole milliseconds. The plan checks the entire track, even outside
 the range, before writing. It rejects blank lines within a cue, invalid UTF-8,
 cues over 1 MiB and unsupported tracks such as ASS and bitmap subtitles.
 
+#### Keep native WebVTT formatting
+
+For a Matroska `S_TEXT/WEBVTT` track, choose `.vtt` or `--as vtt`. Extraction keeps
+the global styles and regions, cue IDs, comments, positioning, markup and entities.
+It preserves CSS and markup as written. It checks the cue structure and settings.
+Exporting this track to SubRip would lose that information and is refused.
+
+Inline timestamps move with the clip. Starting at 1.55 seconds moves an inline
+timestamp at 1.75 to 0.20. If an inline timestamp would land on or outside a
+retained cue's start or end, widen the interval. A cue completely outside the
+range can still be dropped.
+
+The header and each block addition have separate 1 MiB limits. Cue IDs must be
+unique, with up to 65,536 IDs and 8 MiB of ID text per track. IDs consisting only
+of whitespace or starting with `NOTE`, `STYLE`, `REGION` or `WEBVTT` fail planning
+because some players skip the entire cue. WebM `D_WEBVTT` tracks use a different
+layout and are unsupported.
+
 #### Check subtitle export locally
 
 With FFmpeg, FFprobe and MKVToolNix installed, run this from the workspace root.
-It makes two Matroska files from scratch, checks each track against `mkvextract`
+It makes Matroska files from scratch, checks each track against `mkvextract`
 and compares the start, duration and text of each exported cue with FFprobe.
-It also checks pipe output and a damaged cue outside the selected interval.
+It also checks pipe output, a damaged cue outside the selected interval and
+native WebVTT metadata and timing after replaying a saved plan.
 
 ```sh
 cargo build -p media-cli
