@@ -545,12 +545,14 @@ Let the closure borrow the container until it returns. For
 and `o.field("items", &items)?`. For computed elements, offer a closure
 that writes one `a.element(&value)?` at a time. The scope owns punctuation.
 
-For handwritten reads, prefer `while let Some((key, value)) = o.next_field()?`
-and `while let Some(n) = a.next_element::<u32>()?`. The first lends one
-value handle. The second can aggregate numbers without building a vector.
-Consume an unwanted value with `value.skip()?`. A real skip must validate
-syntax and respect limits. A callback over fields can reuse the same loop.
-Keep duplicate and unknown key policies separate from this API choice.
+**Decision.** For handwritten object reads, use `o.each(|key, value| …)?`.
+The object scope drives iteration. Each callback must consume its value or
+explicitly skip it before returning success. Skipping must validate syntax
+and respect limits. Duplicate and unknown key policies remain open.
+
+For arrays, keep `while let Some(n) = a.next_element::<u32>()?`. A callback
+handling the `items` field can sum its elements without building a vector.
+An array read that succeeds must consume the entire array.
 
 **Scratch evidence.** Five standalone tests used predecoded tokens and
 an output operation log. Both loop and callback read reordered fields,
