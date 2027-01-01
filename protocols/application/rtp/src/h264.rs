@@ -149,7 +149,13 @@ impl<'a> StapA<'a> {
         while !rest.is_empty() {
             let at = 1 + members.len() - rest.len();
             let (unit, tail) = member(rest).ok_or(Error::H264Aggregate(at))?;
-            let header = nal_header(unit).map_err(|_| Error::H264Aggregate(at + 2))?;
+            let first = *unit.first().ok_or(Error::H264Aggregate(at + 2))?;
+            let header = Indicator::from_raw(first);
+
+            // Reserved NALs still contribute to the aggregate F and NRI.
+            if (24..=29).contains(&header.kind().value()) {
+                return Err(Error::H264Aggregate(at + 2));
+            }
             forbidden |= header.forbidden();
             nri = nri.max(header.nri().value());
             rest = tail;
@@ -162,13 +168,23 @@ impl<'a> StapA<'a> {
 
     /// Iterate in decoding order. The size fields and aggregate indicator
     /// are excluded. Neither a start code nor a length precedes each slice.
+    /// Reserved units (types 0, 30 and 31) are skipped individually.
     pub fn units(self) -> impl Iterator<Item = &'a [u8]> {
         let mut rest = self.members;
-        core::iter::from_fn(move || {
-            let (unit, tail) = member(rest)?;
-            rest = tail;
-            Some(unit)
-        })
+        core::iter::from_fn(move || next_unit(&mut rest))
+    }
+}
+
+/// Consume checked STAP-A members, ignoring only the reserved NALs.
+//~ models rfc6184#5.4
+fn next_unit<'a>(members: &mut &'a [u8]) -> Option<&'a [u8]> {
+    loop {
+        let (unit, tail) = member(members)?;
+        *members = tail;
+        let kind = Indicator::from_raw(*unit.first()?).kind().value();
+        if !matches!(kind, 0 | 30 | 31) {
+            return Some(unit);
+        }
     }
 }
 

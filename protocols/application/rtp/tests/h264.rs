@@ -39,6 +39,28 @@ fn validate_every_member_before_yielding_an_aggregate() {
 }
 
 #[test]
+fn reserved_members_do_not_hide_valid_neighbors() {
+    for kind in [0, 30, 31] {
+        let mut bytes = [0xf8, 0, 2, 9, 240, 0, 1, 0xe0 | kind, 0, 2, 12, 128];
+        let H264::StapA(group) = read(&bytes).unwrap() else {
+            panic!("expected STAP-A")
+        };
+        assert!(group.units().eq([&bytes[3..5], &bytes[10..]]));
+
+        // Only the reserved member carries F and the highest NRI.
+        for wrong in [0x78, 0x98] {
+            bytes[0] = wrong;
+            assert_eq!(read(&bytes), Err(Error::H264Aggregate(0)));
+        }
+        let alone = [24, 0, 1, kind];
+        let H264::StapA(group) = read(&alone).unwrap() else {
+            panic!("expected STAP-A")
+        };
+        assert_eq!(group.units().count(), 0);
+    }
+}
+
+#[test]
 fn a_fragment_can_be_empty_and_receivers_ignore_the_reserved_bit() {
     for reserved in [0, 0x20] {
         for (flags, start, end) in [(0x80, true, false), (0, false, false), (0x40, false, true)] {

@@ -101,8 +101,9 @@ packet on the same packetizer keeps the sequence number and payload.
 Dropping the entire packetizer ends the attempt for that NAL.
 
 `H264::read` also accepts STAP-A and checks the whole aggregate before
-`units()` exposes its members. A receiver must assemble fragments in sequence
-order, including empty fragments, and discard incomplete NAL units on loss.
+`units()` exposes its members, skipping reserved NALs individually. Assemble
+fragments in sequence order, including empty fragments. The simplest way to
+handle loss is to discard the incomplete NAL.
 A marker alone cannot establish that all fragments arrived. Use
 `Packet::decode` for the exact bytes of other mappings and malformed payloads.
 

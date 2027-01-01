@@ -37,7 +37,7 @@ impl Sender {
     /// Packetize one H.264 NAL unit. Pass its header and content, without
     /// a length or start code. Call in decoding order and supply the
     /// sampling timestamp, which may move backwards for reordered pictures.
-    /// Set `ends_access_unit` only for the last NAL of a picture.
+    /// Set `ends_access_unit` only for the last NAL of the access unit.
     ///
     /// The session assigns `payload_type`, typically in 96 through 127.
     /// `datagram_bytes` includes the 12-byte RTP header, excluding IP and UDP.
