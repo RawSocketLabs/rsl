@@ -565,6 +565,43 @@ failure and its index. The output log checked nested operation order only.
 Escaped keys, actual JSON syntax, streaming and retention of non-copyable
 causes were outside the probe.
 
+### Duplicate JSON keys and unknown fields
+
+**Recommendation.** Reject repeated decoded names within each object,
+including unknown names and objects inside skipped values. Compare names
+after escape decoding. For example, `"id"` and `"\u0069d"` collide, while
+`{"id":7,"extra":{"id":9}}` has two separate scopes. Report the second
+key's location before delivering its value to a handwritten callback.
+
+This makes duplicate detection independent of which fields a release knows.
+Checking only known fields can use a bit per field in generated readers.
+Checking every name also requires tracking arbitrary keys in open objects.
+Bound that storage and report a limit error on exhaustion. No performance
+comparison has been made.
+
+**Separate recommendation.** For ordinary generated readers, skip unknown
+fields after validating their contents. Offer explicit rejection or retention.
+Record the resolved policy in each published mapping. XML already distinguishes
+ignore, deny and preserve in its own attribute handling.
+
+If v2 reads a missing `source` and writes `{"id":7,"source":"gps"}`, check
+the following against each supported v1 reader, assuming the other fields agree.
+
+| V1 handling of an unknown key | Consequence for the v2 writer |
+| --- | --- |
+| Reject | Fail even if v2 writes the new key only sometimes. |
+| Skip | Reading succeeds. Forwarding fails if v1 must retain the full value. |
+| Preserve | Verify that re-encoding retains the new key and value when forwarding is promised. |
+
+**Observed.** Seven additional inputs per library used the same typed Event,
+versions and entry points as the comparison below. Isolated offline runs
+confirmed the combined run. All five read an escaped spelling of `id` and
+treated an escaped duplicate like a literal duplicate. All accepted repeated
+unknown keys both at the root and inside an unknown object, and accepted
+an inner `id` distinct from the outer one. For an extra `"x":[1,,2]`,
+Musli and Nanoserde returned ID 7. Serde JSON, Facet JSON and Miniserde
+rejected that input. These are observations about these specific calls.
+
 ## Where the field walk happens
 
 **Exploration.** For a separate two-field example, take `Event { id: u64, timestamp: u64 }`.
