@@ -42,6 +42,7 @@ ms-riff = "1991-08"
 ms-sstr = "2018-09-12"
 rfc1950 = "published"
 rfc1951 = "published"
+rfc2068 = "published"
 rfc2250 = "published"
 rfc2326 = "published"
 rfc3533 = "published"
@@ -78,6 +79,12 @@ title = "DEFLATE Compressed Data Format"
 access = "open"
 url = "https://www.rfc-editor.org/rfc/rfc1951.txt"
 sha256 = "5ebf4b5b7fe1c3a0c0ab9aa3ac8c0f3853a7dc484905e76e03b0b0f301350009"
+
+[document.rfc2068]
+title = "Hypertext Transfer Protocol -- HTTP/1.1 (1997)"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc2068.txt"
+sha256 = "d6c4e471389f2d309ab1f90881576542c742f95b115336a346447d052e0477cf"
 
 [document.rfc2250]
 title = "RTP Payload Format for MPEG1/MPEG2 Video"
