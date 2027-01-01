@@ -243,11 +243,11 @@ explicitly retired through a reviewed policy change. No automatic rolling window
 
 ### Contract snapshots in Git
 
-**Recommendation.** Keep one immutable generated snapshot per published
-contract and version. Store a reviewed `supported = [1, 2]` list separately
-for each contract. Keep retired snapshots for ID history. A new publication
-adds a file. Retirement changes the list. A combined history file can retain
-the same evidence if CI protects every prior entry against edits and deletion.
+**Decision.** Keep one immutable generated JSON snapshot per published
+contract version. Publishing Event v3 adds `Event/v3.json` and leaves all
+earlier snapshots untouched. Review each contract's support list separately.
+For example, retiring v1 changes `supported = [1, 2, 3]` to `supported = [2, 3]`.
+Keep `Event/v1.json` in Git so retired field and variant IDs stay reserved.
 
 Rust declarations remain authoritative for the candidate. A snapshot freezes
 what a release promised. Record the snapshot format version separately from
@@ -268,7 +268,8 @@ versions. Report the failing direction, field, rule and a witness when known.
 
 **Scratch evidence.** An offline fixture compared hand-authored descriptors
 with required keys, emitted keys and missing-value defaults. A latest-only
-file lacked v1 and could not establish coverage. Both complete layouts found
+file lacked v1 and could not establish coverage. Both a combined history
+file and separate per-version snapshots reported
 `Event v1 writer → v3 reader: missing required JSON key "source"`. The
 v2 check alone passed. Adding v3 left prior per-version files unchanged.
 Changing the default from 3 to 5 failed the meaning check even though both
