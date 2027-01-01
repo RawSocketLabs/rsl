@@ -43,6 +43,7 @@ ms-sstr = "2018-09-12"
 rfc1950 = "published"
 rfc1951 = "published"
 rfc2250 = "published"
+rfc2326 = "published"
 rfc3533 = "published"
 rfc3550 = "published"
 rfc3551 = "published"
@@ -53,6 +54,7 @@ rfc6381 = "published"
 rfc6716 = "published"
 rfc7022 = "published"
 rfc7587 = "published"
+rfc7826 = "published"
 rfc7845 = "published"
 rfc8083 = "published"
 rfc8216 = "published"
@@ -82,6 +84,12 @@ title = "RTP Payload Format for MPEG1/MPEG2 Video"
 access = "open"
 url = "https://www.rfc-editor.org/rfc/rfc2250.txt"
 sha256 = "8d6cafb0a9f6ab81f968d1d243ed6c73bd606275bd6558fd8f03e9c1c3ae332d"
+
+[document.rfc2326]
+title = "Real Time Streaming Protocol (RTSP)"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc2326.txt"
+sha256 = "1b72124761d99b8d4ed72fee82d4a3c4a7c153a368702b8221de02a42da93038"
 
 [document.rfc3533]
 title = "The Ogg Encapsulation Format"
@@ -142,6 +150,12 @@ title = "RTP Payload Format for the Opus Speech and Audio Codec"
 access = "open"
 url = "https://www.rfc-editor.org/rfc/rfc7587.txt"
 sha256 = "5afdf22d62f11900166b1b3781c483f429ccb4addebd841b3fa8b77708ff5662"
+
+[document.rfc7826]
+title = "Real-Time Streaming Protocol Version 2.0"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc7826.txt"
+sha256 = "8c4e777cf95f672fbe730712228f4908c7931b785e790520bc7990da6159439f"
 
 [document.rfc7845]
 title = "Ogg Encapsulation for the Opus Audio Codec"
