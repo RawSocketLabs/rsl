@@ -146,6 +146,12 @@ mod tests {
     }
 
     #[test]
+    fn one_rtp_tick_survives_rounding_the_deadline_to_nanoseconds() {
+        let clock = Clock::new(point(2, 0), point(3, 300)).unwrap();
+        assert_eq!(clock.at(188), Some((Duration::from_nanos(11_111), 1)));
+    }
+
+    #[test]
     fn pcr_wrap_and_fractional_lead_do_not_accumulate_per_packet_error() {
         let mut clock = Clock::new(point(2, ClockReference::PERIOD - 1), point(5, 0)).unwrap();
         let target = clock.at(5 * 188).unwrap();

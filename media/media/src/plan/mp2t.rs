@@ -16,8 +16,9 @@ use crate::{Action, Container, Error, ErrorKind, Plan};
 impl Plan<Container> {
     /// Deliver a [prepared transport stream](Container::MpegTs) as RTP/AVP
     /// payload type 33. Each call to `send` receives the time since the
-    /// start of delivery and one complete datagram. The caller supplies the
-    /// clock, waits and transport. Return success only for a complete send.
+    /// start of delivery and a borrowed [`rtp::Prepared`] datagram. The
+    /// caller supplies the clock, waits and transport. Return success only
+    /// after sending all of [`rtp::Prepared::bytes`].
     ///
     /// `datagram_bytes` includes the RTP header and excludes UDP and IP.
     /// For example, 1328 fits seven transport packets. A group ends before
@@ -27,7 +28,10 @@ impl Plan<Container> {
     /// nanoseconds for the callback and 90 kHz for the RTP timestamp.
     ///
     /// Choose the source, sequence and initial timestamp independently at
-    /// random for a real session. Here the caller collects data in memory.
+    /// random for a real session. Reusing a sender requires a continuous
+    /// RTP clock, including ordinary timestamp wrap. For a restart with a
+    /// new clock, choose a fresh SSRC. This method sets no marker bits.
+    /// Here the caller collects data in memory.
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -37,8 +41,8 @@ impl Plan<Container> {
     /// let plan = media::open("talk.mp4")?.only(Kind::Video).plan_as(Container::MpegTs)?;
     /// let mut sender = rtp::Sender::new(42, 1234);
     /// let mut packets = Vec::new();
-    /// plan.send_mp2t(&mut sender, 9000, 1328, |due, bytes| {
-    ///     packets.push((due, bytes.to_vec()));
+    /// plan.send_mp2t(&mut sender, 9000, 1328, |due, packet| {
+    ///     packets.push((due, packet.bytes().to_vec()));
     ///     Ok(())
     /// })?;
     /// assert!(packets[0].0.is_zero());
@@ -57,7 +61,7 @@ impl Plan<Container> {
         sender: &mut Sender,
         initial_timestamp: u32,
         datagram_bytes: u16,
-        send: impl FnMut(Duration, &[u8]) -> io::Result<()>,
+        send: impl FnMut(Duration, &rtp::Prepared<'_>) -> io::Result<()>,
     ) -> Result<(), Error> {
         let failed = |kind| Error::new(Action::Stream, self.from.name(), kind);
         let (Container::MpegTs, Some(Prepared::Copied(spool))) = (&self.to, &self.prepared) else {
@@ -90,7 +94,7 @@ fn deliver(
     sender: &mut Sender,
     initial_timestamp: u32,
     limit: usize,
-    mut send: impl FnMut(Duration, &[u8]) -> io::Result<()>,
+    mut send: impl FnMut(Duration, &rtp::Prepared<'_>) -> io::Result<()>,
 ) -> Result<(), ErrorKind> {
     let mut scan = BufReader::with_capacity(super::BUFFER, spool.read());
     let mut packets = BufReader::with_capacity(super::BUFFER, spool.read());
@@ -117,7 +121,7 @@ fn deliver(
         packets.read_exact(&mut payload[..n])?;
         let group = Mp2t::new(initial_timestamp.wrapping_add(ticks), &payload[..n])?;
         let pending = group.prepare(sender, &mut out)?;
-        send(due, pending.bytes())?;
+        send(due, &pending)?;
         pending.sent();
         at += n as u64;
     }

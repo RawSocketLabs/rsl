@@ -24,7 +24,8 @@ fn compare(plan: &Plan<Container>, budget: u16) -> Vec<Duration> {
     let mut sequence = sender.next_sequence();
     let mut times = Vec::new();
     let mut clocks = Vec::new();
-    plan.send_mp2t(&mut sender, FIRST, budget, |due, datagram| {
+    plan.send_mp2t(&mut sender, FIRST, budget, |due, pending| {
+        let datagram = pending.bytes();
         assert!(datagram.len() <= usize::from(budget));
         let packet = Packet::decode(datagram).unwrap();
         let group = Mp2t::read(&packet).unwrap();
