@@ -580,6 +580,46 @@ edits dominate. The probes measured rebuild scope with
 stub macros, not build speed or production code generation. No layout makes
 separate macro invocations share a parsed item automatically.
 
+### What the host helper should share
+
+**Working recommendation.** Start with functions over borrowed `syn` nodes.
+Use the existing Rust syntax tree as the common representation. Introduce a
+small parsed value only when multiple consumers need the same interpretation,
+such as a numeric ID and its source span. Keep the original type syntax and
+where clause. Each emitter adds its own trait bounds. An alias declaration
+needs its target path and arguments, so it need not pretend to be a struct.
+
+For `#[field(id = 2)] #[json(required)] actor: Option<UserId>`:
+
+| Owner | Responsibility |
+| --- | --- |
+| Host helper | Provide reusable ID parsing and diagnostics. Preserve the field name, type tokens and spans. |
+| JSON macro | Resolve required key and inferred null for `None`. Use that mapping for code generation and pass it to schema when requested. |
+| Schema macro | Describe the optional logical value and retain `UserId` identity. Associate field 2 with the JSON mapping. |
+| Contract tooling | Compare the published descriptor against supported releases. A new required key can reject an old writer's omission. |
+
+Keep XML occurrence rules and binary temporary fields in their existing
+macros. A shared `optional` flag cannot distinguish a nullable JSON value
+from a key that may be absent. The helper does not mediate between running
+macros or hold the runtime schema graph.
+
+**Observed.** In the warmed three-macro fixture, a no-change workspace check
+reported all artifacts fresh. Editing only the helper function body caused
+Cargo to recheck all nine packages, including both consumers. Keep
+format-specific changes local even when they reuse common parsing functions.
+
+In a separate offline XML check, `#[xml(attribute)] id: Option<u32>` compiled.
+Replacing the field type with `Maybe<u32>` for `type Maybe<T> = Option<T>`
+failed with E0277 for `Option<u32>: XmlEncodeValue`. The XML occurrence parser
+matches the final path segment. The two spellings denote the same Rust type,
+but a macro inspecting those tokens alone cannot establish that equivalence.
+This probe covered the existing XML macro only.
+
+**Open.** For new codecs, explore delegating type-dependent behavior to
+compiler-resolved implementations before requiring a hint on aliases.
+Keep explicit field policy such as `required` in the format mapping. Check
+that schema output and actual decoding agree for both spellings.
+
 ## Open design work
 
 1. **Recursive schemas.** Decide how compatibility checks track recursive pairs
