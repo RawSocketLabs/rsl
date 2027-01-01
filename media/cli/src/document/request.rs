@@ -1,7 +1,6 @@
 //! A named job, independent of the caller's working directory and argument spelling.
 
 use std::error::Error;
-use std::fs;
 use std::path;
 use std::time::Duration;
 
@@ -123,11 +122,8 @@ impl Request {
         destination: &Place,
         task: Task,
     ) -> Result<Self, Box<dyn Error>> {
-        let input = name(input)?;
-        let destination = name(destination)?;
-        if !fs::metadata(&input)?.is_file() {
-            return Err(Files::wrong("a JSON plan needs a regular input file"));
-        }
+        let input = name(input, false)?;
+        let destination = name(destination, matches!(task, Task::Hls { .. }))?;
         Ok(Self {
             input,
             destination,
@@ -136,12 +132,27 @@ impl Request {
     }
 }
 
-fn name(place: &Place) -> Result<String, Box<dyn Error>> {
+fn name(place: &Place, directory: bool) -> Result<String, Box<dyn Error>> {
     let Place::Path(path) = place else {
         return Err(Files::wrong(
             "a JSON plan needs names for both input and output. For pipes use --plan alone",
         ));
     };
+    // An absolute path can lose a final "/.". Never turn a name that
+    // requires a directory into one that could create a regular file.
+    let text = path
+        .to_str()
+        .ok_or_else(|| Files::wrong("a JSON plan needs UTF-8 paths"))?;
+    if !directory
+        && matches!(
+            text.rsplit(path::is_separator).next(),
+            Some("" | "." | "..")
+        )
+    {
+        return Err(Files::wrong(
+            "a JSON plan needs a file name here, not a directory",
+        ));
+    }
     path::absolute(path)?
         .into_os_string()
         .into_string()

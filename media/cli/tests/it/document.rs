@@ -104,6 +104,7 @@ fn a_saved_transport_playlist_names_every_range_and_clock() {
     );
     assert_eq!(start["dts"], 18000);
     assert_eq!(start["pts"], 24006);
+    assert_eq!(start["ticks_per_second"], 90_000);
     let mp4 = save(&folder, &["hls", "talk.mp4", "stream"]);
     assert_eq!(
         mp4["request"]["task"]["segment_duration"],
@@ -242,4 +243,22 @@ fn paths_round_trip_control_characters_and_refuse_non_unicode() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(output.stdout, b"");
     assert!(String::from_utf8(output.stderr).unwrap().contains("UTF-8"));
+}
+
+#[test]
+fn absolute_names_preserve_missing_sources_and_directory_requirements() {
+    let folder = folder(&["talk.mp4"]);
+    for dest in ["out.mp4/.", "out.mp4/", "out.mp4/./", "out.mp4/.."] {
+        let (out, error, code) = run_in(&folder, &["remux", "talk.mp4", dest, "--plan", "--json"]);
+        assert_eq!(code, Some(2), "{dest}: {out} {error}");
+        assert_eq!(out, "");
+        assert!(error.contains("file name"), "{error}");
+    }
+    let (out, error, code) = run_in(
+        &folder,
+        &["remux", "missing.mp4", "out.mp4", "--plan", "--json"],
+    );
+    assert_eq!(code, Some(1));
+    assert_eq!(out, "");
+    assert!(error.contains("missing.mp4"), "{error}");
 }

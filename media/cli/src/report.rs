@@ -60,7 +60,7 @@ impl<'a> Report<'a> {
 
     /// JSON that is safe to show in a terminal, whatever the file holds.
     pub(crate) fn to_json(&self) -> serde_json::Result<String> {
-        pretty(self)
+        Ok(terminal_safe(serde_json::to_string_pretty(self)?))
     }
 
     /// The destination is already absolute in the request. Never save the
@@ -74,19 +74,22 @@ impl<'a> Report<'a> {
 }
 
 /// Escape terminal control characters even in JSON strings from paths and metadata.
-pub(crate) fn pretty(value: &impl Serialize) -> serde_json::Result<String> {
-    let json = serde_json::to_string_pretty(value)?;
+pub(crate) fn terminal_safe(json: String) -> String {
+    let escape = |character| character != '\n' && Plain::escapes(character);
+    if !json.chars().any(escape) {
+        return json;
+    }
     let mut safe = String::with_capacity(json.len());
     for character in json.chars() {
         // Line breaks are never part of a text, where they are escaped already. All that is escaped here
         // has at most 16 bits, as JSON needs it.
-        if character != '\n' && Plain::escapes(character) {
+        if escape(character) {
             write!(safe, "\\u{:04x}", u32::from(character)).expect("text takes any text");
         } else {
             safe.push(character);
         }
     }
-    Ok(safe)
+    safe
 }
 
 /// The first program directory in an MPEG transport stream.

@@ -1,6 +1,10 @@
 //! Describe the actual plans, not estimates derived a second time from the arguments.
 
+use std::ops::Range;
+
+use media::media_types::Segment;
 use media::{Caveat, Codec, Conversion, ElementaryPlan, HlsPlan, Image, Plan, Shown, Thumbnail};
+use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
 use super::Task;
@@ -12,11 +16,11 @@ pub(crate) trait Forecast {
     fn defaults(&self, _task: &mut Task) {}
 
     /// Names and numbers that describe the output without embedding the media itself.
-    fn forecast(&self) -> Value;
+    fn forecast(&self) -> impl Serialize;
 }
 
 impl Forecast for Plan {
-    fn forecast(&self) -> Value {
+    fn forecast(&self) -> impl Serialize {
         let hidden: Vec<_> = self.hidden().iter().map(|h| json!({
             "track": h.track, "before": h.before, "between": h.between, "after": h.after, "bytes": h.bytes,
         })).collect();
@@ -31,7 +35,7 @@ impl Forecast for Plan {
 }
 
 impl Forecast for ElementaryPlan {
-    fn forecast(&self) -> Value {
+    fn forecast(&self) -> impl Serialize {
         json!({
             "track": self.track(),
             "pid": self.pid(),
@@ -53,7 +57,7 @@ impl Forecast for Conversion {
         }
     }
 
-    fn forecast(&self) -> Value {
+    fn forecast(&self) -> impl Serialize {
         json!({
             "track": TrackReport::new(self.track()),
             "bytes": self.size(),
@@ -72,7 +76,7 @@ impl Forecast for Thumbnail {
         }
     }
 
-    fn forecast(&self) -> Value {
+    fn forecast(&self) -> impl Serialize {
         let shown = match self.shown() {
             Shown::Video {
                 track,
@@ -93,19 +97,44 @@ impl Forecast for Thumbnail {
     }
 }
 
-impl Forecast for HlsPlan {
-    fn forecast(&self) -> Value {
-        let segments: Vec<_> = self.segments().media.iter().map(|s| json!({
+/// Borrow the full playlist and stream its ranges into the serializer one at a time.
+#[derive(Serialize)]
+struct Delivery<'a, M> {
+    /// Name of the media file relative to the playlist.
+    media_name: &'static str,
+
+    /// Planned content of that file.
+    media: M,
+
+    /// Complete playlist text.
+    playlist: &'a str,
+
+    /// Empty in the absence of a separate initialization range.
+    initialization: &'a Range<u64>,
+
+    /// Ordered media byte ranges and their end times.
+    #[serde(serialize_with = "ranges")]
+    segments: &'a [Segment],
+}
+
+fn ranges<S: Serializer>(segments: &[Segment], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(segments.iter().map(|s| {
+        json!({
             "bytes": s.bytes,
             "end": {"ticks": s.end.ticks, "ticks_per_second": s.end.clock.ticks_per_second()},
-        })).collect();
-        json!({
-            "media_name": self.media_name(),
-            "media": self.media().forecast(),
-            "playlist": self.playlist(),
-            "initialization": self.segments().initialization,
-            "segments": segments,
         })
+    }))
+}
+
+impl Forecast for HlsPlan {
+    fn forecast(&self) -> impl Serialize {
+        Delivery {
+            media_name: self.media_name(),
+            media: self.media().forecast(),
+            playlist: self.playlist(),
+            initialization: &self.segments().initialization,
+            segments: &self.segments().media,
+        }
     }
 }
 
@@ -122,7 +151,7 @@ fn caveat(caveat: &Caveat) -> Value {
             dts,
             pts,
         } => {
-            json!({"code": "transport_start", "track": track, "original": { "ticks": original.ticks, "ticks_per_second": original.clock.ticks_per_second() }, "dts": dts, "pts": pts})
+            json!({"code": "transport_start", "track": track, "original": { "ticks": original.ticks, "ticks_per_second": original.clock.ticks_per_second() }, "dts": dts, "pts": pts, "ticks_per_second": 90_000})
         }
         Caveat::Damaged => json!({"code": "damaged"}),
         Caveat::Wider { before, after } => {

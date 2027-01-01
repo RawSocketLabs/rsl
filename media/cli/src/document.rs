@@ -10,7 +10,6 @@ use std::io::{self, Write};
 use crypto::digest::sha2::sha256::Sha256;
 use media::Source;
 use serde::Serialize;
-use serde_json::Value;
 
 pub(crate) use self::outcome::Forecast;
 pub(crate) use self::request::{Request, Selection, Task};
@@ -21,7 +20,7 @@ const LIMIT: usize = 16 * 1024 * 1024;
 
 /// A plan contains instructions and observations, never a command line to run.
 #[derive(Serialize)]
-struct Document {
+struct Document<E> {
     /// Version of the plan format, independent of the executable's version.
     version: u32,
 
@@ -32,10 +31,29 @@ struct Document {
     source: Identity,
 
     /// What the planner found, down to the tick and byte when known.
-    expected: Value,
+    expected: E,
 
     /// If present, writing the recoverable output still ends with a failure status.
     problem: Option<String>,
+}
+
+/// Bound the serialized output as it is produced. A long playlist can
+/// exceed the limit even when the media itself fits easily on disk.
+#[derive(Default)]
+struct Buffer(Vec<u8>);
+
+impl Write for Buffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() >= LIMIT - self.0.len() {
+            return Err(io::Error::other("the JSON plan would exceed 16 MiB"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A byte count and content digest. This does not authenticate a plan.
@@ -108,7 +126,9 @@ impl<'a> Output<'a> {
             expected: plan.forecast(),
             problem: problem.map(str::to_owned),
         };
-        let json = report::pretty(&document)?;
+        let mut buffer = Buffer::default();
+        serde_json::to_writer_pretty(&mut buffer, &document)?;
+        let json = report::terminal_safe(String::from_utf8(buffer.0)?);
         if json.len() >= LIMIT {
             return Err("the JSON plan would exceed 16 MiB".into());
         }
