@@ -4,6 +4,7 @@
 
 mod convert;
 mod cut;
+mod document;
 mod files;
 mod hls;
 mod inspect;
@@ -22,6 +23,7 @@ use media::{Action, Plain};
 
 use crate::convert::Convert;
 use crate::cut::{Cut, Extract, Remux};
+use crate::document::Output;
 use crate::hls::Hls;
 use crate::inspect::Inspect;
 use crate::thumbnail::Thumbnail;
@@ -60,8 +62,21 @@ impl Cli {
 
 impl Command {
     fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
+        let request = match self {
+            Self::Inspect(inspect) => return inspect.run(out),
+            Self::Cut(cut) => cut.request(),
+            Self::Remux(remux) => remux.request(),
+            Self::Extract(extract) => extract.request(),
+            Self::Hls(hls) => hls.request(),
+            Self::Convert(convert) => convert.request(),
+            Self::Thumbnail(thumbnail) => thumbnail.request(),
+        }?;
+        self.execute(&mut Output::new(out, request))
+    }
+
+    fn execute(&self, out: &mut Output<'_>) -> Result<(), Box<dyn Error>> {
         match self {
-            Self::Inspect(inspect) => inspect.run(out),
+            Self::Inspect(_) => unreachable!("inspection handles its own report"),
             Self::Cut(cut) => cut.run(out),
             Self::Remux(remux) => remux.run(out),
             Self::Extract(extract) => extract.run(out),

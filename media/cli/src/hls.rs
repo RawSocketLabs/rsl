@@ -2,13 +2,13 @@
 
 use std::collections::BTreeSet;
 use std::error::Error;
-use std::io::Write;
 use std::time::Duration;
 
 use clap::Args;
 use media::{Caveat, Codec, ErrorKind, HlsPlan, Kind, Source, Stored};
 
 use crate::cut::{Time, parse_time};
+use crate::document::{Output, Request, Selection as TracksToSave, Task};
 use crate::files::{Files, Place};
 use crate::with_causes;
 
@@ -45,6 +45,10 @@ pub(crate) struct Hls {
     /// Show the plan without creating the directory
     #[arg(long, display_order = 1000)]
     plan: bool,
+
+    /// Print a JSON plan with a digest of the input. Both paths must be named
+    #[arg(long, requires = "plan", display_order = 1001)]
+    json: bool,
 }
 
 /// Which tracks to copy into the one media playlist.
@@ -64,7 +68,29 @@ struct Tracks {
 }
 
 impl Hls {
-    pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn request(&self) -> Result<Option<Request>, Box<dyn Error>> {
+        self.json
+            .then(|| {
+                Request::new(
+                    &self.file,
+                    &self.directory,
+                    Task::Hls {
+                        time: self.time,
+                        tracks: TracksToSave::new(
+                            self.tracks.audio,
+                            self.tracks.video,
+                            false,
+                            &self.tracks.track,
+                        ),
+                        segment_duration: self.segment_duration.unwrap_or(Duration::from_secs(6)),
+                        mpeg_ts: self.mpeg_ts,
+                    },
+                )
+            })
+            .transpose()
+    }
+
+    pub(crate) fn run(&self, out: &mut Output<'_>) -> Result<(), Box<dyn Error>> {
         let range = self.time.range()?;
         let Place::Path(directory) = &self.directory else {
             return Err(Files::wrong(if self.mpeg_ts {
@@ -110,6 +136,9 @@ impl Hls {
         let plan = hls
             .plan(directory)
             .map_err(|error| self.advice(&source, error))?;
+        if out.check(&source, &plan, None)? {
+            return Ok(());
+        }
         if !self.plan {
             if matches!(self.file, Place::Pipe) && plan.media().caveats().contains(&Caveat::Damaged)
             {
@@ -119,7 +148,7 @@ impl Hls {
             }
             plan.run()?;
         }
-        write!(out, "{plan}")?;
+        write!(out.text, "{plan}")?;
         Ok(())
     }
 

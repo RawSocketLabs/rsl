@@ -295,6 +295,8 @@ and makes thumbnails of video and images.
   It checks the name before reading a pipe and refuses to
   publish a playlist for a damaged pipe. `files.rs` has what they share: opening the source and
   making the new file, either of which can be a pipe.
+  For named paths, `--plan --json` in `document.rs` records the request and planned outcome,
+  with a SHA-256 digest of every original byte from `Source::write_original`.
   Its README documents every field, and a test holds the examples there to what is printed.
 
 ## Rules

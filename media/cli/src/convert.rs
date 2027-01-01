@@ -1,13 +1,13 @@
 //! `rmedia convert` decodes sound or pictures and encodes a new file.
 
 use std::error::Error;
-use std::io::Write;
 use std::time::Duration;
 
 use clap::{Args, ValueEnum};
 use media::{Caveat, Container, ErrorKind};
 
 use crate::cut::{Time, parse_time};
+use crate::document::{Output, Request, Selection, Task};
 use crate::files::{FileKind, Files};
 
 /// Convert sound to WAV, FLAC or Ogg Opus, or video to H.264 or AV1
@@ -82,8 +82,9 @@ pub(crate) struct Convert {
 }
 
 /// Requested output video codec.
-#[derive(Clone, Copy, ValueEnum)]
-enum Video {
+#[derive(Clone, Copy, ValueEnum, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Video {
     H264,
     Av1,
 }
@@ -124,6 +125,30 @@ fn parse_bitrate(value: &str) -> Result<u32, &'static str> {
 }
 
 impl Convert {
+    pub(crate) fn request(&self) -> Result<Option<Request>, Box<dyn Error>> {
+        self.files.request(|| match self.video_only.or(self.video) {
+            Some(codec) => Task::Video {
+                time: self.time,
+                track: self.track,
+                codec,
+                copy_audio: self
+                    .audio
+                    .map(|_| Selection::new(false, false, false, &self.audio_track)),
+                quantizer: self.quantizer.unwrap_or(match codec {
+                    Video::H264 => 26,
+                    Video::Av1 => 90,
+                }),
+                key_interval: self.key_interval.unwrap_or(60),
+                fragments: self.fragments,
+            },
+            None => Task::Audio {
+                time: self.time,
+                track: self.track,
+                bitrate: self.bitrate,
+            },
+        })
+    }
+
     /// Check the destination before waiting for a pipe.
     fn container(&self) -> Result<Container, Box<dyn Error>> {
         if matches!(self.video_only.or(self.video), Some(Video::H264)) {
@@ -236,7 +261,7 @@ impl Convert {
         Ok(part.keep(wanted))
     }
 
-    pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn run(&self, out: &mut Output<'_>) -> Result<(), Box<dyn Error>> {
         let range = self.time.range()?;
         let container = self.container()?;
         let source = self.files.open_tracks()?;
@@ -271,13 +296,13 @@ impl Convert {
                 }
             }
             .map_err(|e| self.explain(e, &source))?;
-            return self.files.finish(plan, None, out);
+            return self.files.finish(plan, &source, None, out);
         }
         let new = part
             .convert_as(container)
             .map_err(|e| self.explain(e, &source))?;
         let problem = Self::problem(new.caveats());
-        self.files.finish(new, problem, out)
+        self.files.finish(new, &source, problem, out)
     }
 
     /// Says what to do about it, if that is an option of this command.

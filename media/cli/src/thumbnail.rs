@@ -1,7 +1,6 @@
 //! `rmedia thumbnail`: a picture of a video, or a smaller copy of an image.
 
 use std::error::Error;
-use std::io::Write;
 use std::time::Duration;
 
 use clap::Args;
@@ -9,6 +8,7 @@ use clap::value_parser;
 use media::{Caveat, ErrorKind, Image, Kind, Refusal, Shown};
 
 use crate::cut::parse_time;
+use crate::document::{Output, Request, Task};
 use crate::files::{AsImage, Files};
 use crate::with_causes;
 
@@ -57,7 +57,18 @@ pub(crate) struct Thumbnail {
 }
 
 impl Thumbnail {
-    pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn request(&self) -> Result<Option<Request>, Box<dyn Error>> {
+        self.files.request(|| Task::Thumbnail {
+            track: self.track,
+            at: self.at,
+            keyframe: self.keyframe,
+            width: self.width,
+            height: self.height,
+            quality: self.quality,
+        })
+    }
+
+    pub(crate) fn run(&self, out: &mut Output<'_>) -> Result<(), Box<dyn Error>> {
         let image = self.kind.image(&self.files)?;
         if self.quality.is_some() && image == Image::Png {
             return Err(Files::wrong(
@@ -88,7 +99,7 @@ impl Thumbnail {
         let new = shot.plan_as(image);
         let new = new.map_err(|error| self.explain(error, is_image))?;
         let problem = Self::problem(new.shown(), new.caveats());
-        self.files.finish(new, problem, out)
+        self.files.finish(new, &source, problem, out)
     }
 
     /// Says what to do about it, if that is an option of this command.

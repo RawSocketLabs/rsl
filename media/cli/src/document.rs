@@ -1,0 +1,118 @@
+//! Save the options the user chose and the plan actually built for those bytes.
+
+mod outcome;
+mod request;
+
+use std::error::Error;
+use std::fmt::Write as _;
+use std::io::{self, Write};
+
+use crypto::digest::sha2::sha256::Sha256;
+use media::Source;
+use serde::Serialize;
+use serde_json::Value;
+
+pub(crate) use self::outcome::Forecast;
+pub(crate) use self::request::{Request, Selection, Task};
+use crate::report;
+
+/// Maximum UTF-8 bytes, including the final newline.
+const LIMIT: usize = 16 * 1024 * 1024;
+
+/// A plan contains instructions and observations, never a command line to run.
+#[derive(Serialize)]
+struct Document {
+    /// Version of the plan format, independent of the executable's version.
+    version: u32,
+
+    /// Names and media options with the encoding defaults filled in.
+    request: Request,
+
+    /// Identity of the complete file, including bytes the demuxer skipped.
+    source: Identity,
+
+    /// What the planner found, down to the tick and byte when known.
+    expected: Value,
+
+    /// If present, writing the recoverable output still ends with a failure status.
+    problem: Option<String>,
+}
+
+/// A byte count and content digest. This does not authenticate a plan.
+#[derive(Serialize)]
+struct Identity {
+    bytes: u64,
+    sha256: String,
+}
+
+/// A sink for the same checked byte stream as an original file copy.
+struct Digest(Sha256);
+
+impl Write for Digest {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .update(bytes)
+            .map_err(|_| io::Error::other("input too long for SHA-256"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Identity {
+    fn read(source: &Source) -> Result<Self, media::Error> {
+        let mut digest = Digest(Sha256::new());
+        source.write_original(&mut digest)?;
+        let mut sha256 = String::with_capacity(64);
+        for byte in digest.0.finalize().as_bytes() {
+            write!(sha256, "{byte:02x}").expect("writing to a string");
+        }
+        Ok(Self {
+            bytes: source.size(),
+            sha256,
+        })
+    }
+}
+
+/// Destination for the normal text or a single saved plan.
+pub(crate) struct Output<'a> {
+    /// Standard output, separate from any media written to a pipe.
+    pub(crate) text: &'a mut dyn Write,
+
+    /// Present only for named jobs with --plan --json.
+    request: Option<Request>,
+}
+
+impl<'a> Output<'a> {
+    pub(crate) fn new(text: &'a mut dyn Write, request: Option<Request>) -> Self {
+        Self { text, request }
+    }
+
+    /// Called after planning and before publication. True if the JSON is the entire output.
+    pub(crate) fn check(
+        &mut self,
+        source: &Source,
+        plan: &impl Forecast,
+        problem: Option<&str>,
+    ) -> Result<bool, Box<dyn Error>> {
+        let Some(mut request) = self.request.take() else {
+            return Ok(false);
+        };
+        plan.defaults(&mut request.task);
+        let document = Document {
+            version: 1,
+            request,
+            source: Identity::read(source)?,
+            expected: plan.forecast(),
+            problem: problem.map(str::to_owned),
+        };
+        let json = report::pretty(&document)?;
+        if json.len() >= LIMIT {
+            return Err("the JSON plan would exceed 16 MiB".into());
+        }
+        writeln!(self.text, "{json}")?;
+        Ok(true)
+    }
+}

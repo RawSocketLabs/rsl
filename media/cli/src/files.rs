@@ -15,6 +15,7 @@ use clap::error::ErrorKind;
 use clap::{Args, ValueEnum};
 use media::{Container, Conversion, ElementaryPlan, Image, Plan, Source, Thumbnail};
 
+use crate::document::{Forecast, Output, Request, Task};
 use crate::with_causes;
 
 /// What every command that makes a file is given.
@@ -32,6 +33,10 @@ pub(crate) struct Files {
     /// Only say what the new file would be
     #[arg(long, display_order = 1000)]
     plan: bool,
+
+    /// Print a JSON plan with a digest of the input. Both paths must be named
+    #[arg(long, requires = "plan", display_order = 1001)]
+    json: bool,
 }
 
 /// Output choice for commands that make pictures.
@@ -77,7 +82,7 @@ enum ImageKind {
 /// A new file that is worked out, and neither made yet nor named.
 pub(crate) trait Unnamed: Display {
     /// The same with a name.
-    type Named: Display;
+    type Named: Display + Forecast;
 
     fn named(self, path: &Path) -> Result<Self::Named, media::Error>;
 
@@ -261,6 +266,15 @@ impl AsImage {
 }
 
 impl Files {
+    pub(crate) fn request(
+        &self,
+        task: impl FnOnce() -> Task,
+    ) -> Result<Option<Request>, Box<dyn Error>> {
+        self.json
+            .then(|| Request::new(&self.file, &self.new, task()))
+            .transpose()
+    }
+
     /// What kind of file to make, if the command says so. Whatever can be wrong with the new file is found here, before
     /// anything is read, so that nobody waits in vain for all that comes through a pipe.
     pub(crate) fn container(
@@ -334,17 +348,21 @@ impl Files {
     pub(crate) fn finish<New: Unnamed>(
         &self,
         new: New,
+        source: &Source,
         problem: Option<&str>,
-        out: &mut impl Write,
+        out: &mut Output<'_>,
     ) -> Result<(), Box<dyn Error>> {
         let is_real = !self.plan;
         let printed = match &self.new {
             Place::Path(path) => {
                 let new = new.named(path)?;
+                if out.check(source, &new, problem)? {
+                    return Ok(());
+                }
                 if is_real {
                     New::run(&new)?;
                 }
-                write!(out, "{new}")
+                write!(out.text, "{new}")
             }
             Place::Pipe if is_real => {
                 new.write(Self::out()?)?;
@@ -352,7 +370,7 @@ impl Files {
                 write!(io::stderr(), "{new}").ok();
                 Ok(())
             }
-            Place::Pipe => write!(out, "{new}"),
+            Place::Pipe => write!(out.text, "{new}"),
         };
         // This matters more than whether the plan could be printed.
         if let Some(problem) = problem.filter(|_| is_real) {

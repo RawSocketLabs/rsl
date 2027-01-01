@@ -1,0 +1,149 @@
+//! A named job, independent of the caller's working directory and argument spelling.
+
+use std::error::Error;
+use std::fs;
+use std::path;
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::convert::Video;
+use crate::cut::Time;
+use crate::files::{Files, Place};
+
+/// The operation to repeat. Output formats follow the destination extension.
+#[derive(Serialize)]
+pub(crate) struct Request {
+    /// Absolute UTF-8 name, preserving symbolic links and parent components.
+    input: String,
+
+    /// A new file or, for HLS, a new directory.
+    destination: String,
+
+    /// Options that affect the media.
+    pub(super) task: Task,
+}
+
+/// What to make. Times are seconds and nanoseconds, never rounded to a floating-point value.
+#[derive(Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub(crate) enum Task {
+    /// Keep a time interval without changing the codecs.
+    Cut {
+        time: Time,
+        fragments: Option<Duration>,
+    },
+
+    /// Copy complete tracks.
+    Remux { fragments: Option<Duration> },
+
+    /// Copy selected tracks, optionally stripping the transport container.
+    Extract {
+        tracks: Selection,
+        elementary: bool,
+        fragments: Option<Duration>,
+    },
+
+    /// Write one playlist and its media.
+    Hls {
+        time: Time,
+        tracks: Selection,
+        segment_duration: Duration,
+        mpeg_ts: bool,
+    },
+
+    /// Encode one video track, optionally copying sound.
+    Video {
+        time: Time,
+        track: Option<u32>,
+        codec: Video,
+        copy_audio: Option<Selection>,
+        quantizer: u8,
+        key_interval: u32,
+        fragments: Option<Duration>,
+    },
+
+    /// Decode and export one audio track.
+    Audio {
+        time: Time,
+        track: Option<u32>,
+        bitrate: Option<u32>,
+    },
+
+    /// Make a still image at the requested size and time.
+    Thumbnail {
+        track: Option<u32>,
+        at: Option<Duration>,
+        keyframe: bool,
+        width: Option<u32>,
+        height: Option<u32>,
+        quality: Option<u8>,
+    },
+}
+
+/// Which tracks to take, before resolving indexes against the source.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Selection {
+    /// Every track.
+    All,
+
+    /// Every sound track.
+    Audio,
+
+    /// Every video track.
+    Video,
+
+    /// All subtitles.
+    Subtitles,
+
+    /// Explicit source indexes in command-line order.
+    Numbers(Vec<u32>),
+}
+
+impl Selection {
+    pub(crate) fn new(audio: bool, video: bool, subtitles: bool, tracks: &[u32]) -> Self {
+        if audio {
+            Self::Audio
+        } else if video {
+            Self::Video
+        } else if subtitles {
+            Self::Subtitles
+        } else if tracks.is_empty() {
+            Self::All
+        } else {
+            Self::Numbers(tracks.to_vec())
+        }
+    }
+}
+
+impl Request {
+    pub(crate) fn new(
+        input: &Place,
+        destination: &Place,
+        task: Task,
+    ) -> Result<Self, Box<dyn Error>> {
+        let input = name(input)?;
+        let destination = name(destination)?;
+        if !fs::metadata(&input)?.is_file() {
+            return Err(Files::wrong("a JSON plan needs a regular input file"));
+        }
+        Ok(Self {
+            input,
+            destination,
+            task,
+        })
+    }
+}
+
+fn name(place: &Place) -> Result<String, Box<dyn Error>> {
+    let Place::Path(path) = place else {
+        return Err(Files::wrong(
+            "a JSON plan needs names for both input and output. For pipes use --plan alone",
+        ));
+    };
+    path::absolute(path)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| Files::wrong("a JSON plan needs UTF-8 paths"))
+}

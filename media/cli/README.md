@@ -16,6 +16,7 @@ destination. Some plans encode or copy to temporary storage to get the exact res
 | --- | --- |
 | [Find track numbers](#look-into-a-file) | `rmedia inspect talk.mp4 --json` |
 | [Copy a time range](#cut-out-a-part) | `rmedia cut talk.mp4 clip.mp4 --from 0.7 --to 1.7` |
+| [Save a plan as JSON](#save-a-plan-as-json) | `rmedia cut talk.mp4 clip.mp4 --from 1 --plan --json > cut.json` |
 | [Save a frame](#make-a-picture-of-a-video) | `rmedia thumbnail talk.mp4 cover.png --at 1.2 --width 100` |
 | [Encode AV1 and keep the audio](#convert-video-to-av1) | `rmedia convert talk.mp4 av1.mp4 --video av1 --audio copy` |
 | [Compress audio](#make-a-small-ogg-opus-file) | `rmedia convert talk.flac voice.opus` |
@@ -23,6 +24,58 @@ destination. Some plans encode or copy to temporary storage to get the exact res
 
 For another workflow, see the [FFmpeg and ffprobe equivalents](#instead-of-ffmpeg-and-ffprobe)
 and [current limits](#what-it-cant-do-yet).
+
+## Save a plan as JSON
+
+Add `--plan --json` to `cut`, `remux`, `extract`, `hls`, `convert` or `thumbnail`. Redirect
+the report to a separate file. The shell opens that file before starting rmedia, so
+never redirect it to the input or the planned destination.
+
+```sh
+rmedia cut talk.mp4 clip.mp4 --from 1.000000001 --to 1.9 --plan --json > cut.json
+```
+
+The requested start in `.request.task.time.from` is `{"secs":1,"nanos":1}`.
+The MP4 clock puts the first visible frame at `.expected.range.start`,
+`{"secs":1,"nanos":1000000}`. The plan keeps both values.
+
+A saved plan needs a regular input file and UTF-8 names for both paths.
+Use plain `--plan` for pipes. Saving reads every source byte to identify
+the input, including metadata and padding. It never creates the planned
+file or directory. The JSON document is limited to 16 MiB.
+
+### Plan version 1
+
+- `version` is the integer 1. `source.bytes` and `source.sha256` identify the original file.
+  The digest is 64 lowercase hexadecimal digits.
+- `request.input` and `request.destination` are absolute paths. The destination
+  extension selects the output format, except for elementary streams and HLS.
+  Treat the document as private if its paths or media metadata are private.
+- `request.task.action` names the operation. Time bounds `time.from` and `time.to`,
+  the fragment target `fragments` and other durations are objects with integer
+  `secs` and `nanos`. A missing bound is `null`. Track indexes start at zero.
+- `expected` describes the planned output. Ranges include `start` and exclude
+  `end`. A time in media ticks carries its own `ticks_per_second`.
+  Each item in `caveats` has a machine-readable `code`, a human-readable
+  `message` and the values involved, such as a track number or a gap length.
+- `problem` is normally `null`. A message here means rmedia can write the
+  recoverable part but will exit with status 1 when it does.
+
+| Action | Requested options | What to read in `expected` |
+| --- | --- | --- |
+| `cut` | `time`, `fragments` | Source `tracks`, actual `range`, `hidden` durations before, between and after visible samples and hidden `bytes` per track, `result` and `caveats` |
+| `remux` | `fragments` | Same as a cut, with `range: null` for the whole source |
+| `extract` | `tracks`, `elementary`, `fragments` | Same as a cut, or `track`, `pid`, PES `packets`, `bytes` and `ends_at_input` for an elementary stream |
+| `hls` | `time`, `tracks`, `segment_duration`, `mpeg_ts` | `media_name`, a copy plan under `media`, `playlist` text, the `initialization` byte range and each segment's `bytes` and cumulative `end` under `segments` |
+| `video` | `time`, `track`, `codec`, `copy_audio`, `quantizer`, `key_interval`, `fragments` | Same fields as a cut, with the encoded video in `result` |
+| `audio` | `time`, `track`, Opus `bitrate` in bits per second | Output `track`, `bytes` (unknown for FLAC, so `null`), `range` and `caveats` |
+| `thumbnail` | `track`, `at`, `keyframe`, `width`, `height`, JPEG `quality` | `format`, actual `width`, `height`, `bytes`, `caveats` and `shown`, either `"image"` or a video `track` with actual `at` and the requested time `instead_of` if a different picture was chosen |
+
+A track selection is `"all"`, `"audio"`, `"video"`, `"subtitles"` or a list such
+as `{"numbers":[0,2]}`. For video encoding `copy_audio` is `null` for silent output,
+`"all"` for all soundtracks or a list of track numbers. A single `track` is
+`null` when automatic. `result` follows the [inspection format](#the-same-for-programs)
+with `path` set to `null`. Use `request.destination` for the name.
 
 ## Look into a file
 

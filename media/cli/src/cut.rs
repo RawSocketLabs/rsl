@@ -1,7 +1,6 @@
 //! `rmedia cut`, `rmedia remux` and `rmedia extract`: new files from what is in others.
 
 use std::error::Error;
-use std::io::Write;
 use std::iter;
 use std::ops::Bound;
 use std::time::Duration;
@@ -9,6 +8,7 @@ use std::time::Duration;
 use clap::{ArgGroup, Args};
 use media::{Caveat, Container, ElementaryPlan, Kind, Selection, Source};
 
+use crate::document::{Output, Request, Selection as TracksToSave, Task};
 use crate::files::{FileKind, Files};
 
 /// Copy a stretch of time into a new file
@@ -99,7 +99,7 @@ struct CopyFiles {
 }
 
 /// What time of the source to take.
-#[derive(Args)]
+#[derive(Args, Clone, Copy, serde::Serialize)]
 pub(crate) struct Time {
     /// When to start, as in 1:02:03.5, 1:30 or 90
     #[arg(long, value_name = "TIME", value_parser = parse_time)]
@@ -118,7 +118,14 @@ struct Job<'a> {
 }
 
 impl Cut {
-    pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn request(&self) -> Result<Option<Request>, Box<dyn Error>> {
+        self.files.files.request(|| Task::Cut {
+            time: self.time,
+            fragments: self.files.fragments,
+        })
+    }
+
+    pub(crate) fn run(&self, out: &mut Output<'_>) -> Result<(), Box<dyn Error>> {
         let range = self.time.range()?;
         let target = self.files.target()?;
         if target == Some(Container::MpegTs) {
@@ -132,14 +139,29 @@ impl Cut {
 }
 
 impl Remux {
-    pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn request(&self) -> Result<Option<Request>, Box<dyn Error>> {
+        self.files.files.request(|| Task::Remux {
+            fragments: self.files.fragments,
+        })
+    }
+
+    pub(crate) fn run(&self, out: &mut Output<'_>) -> Result<(), Box<dyn Error>> {
         let job = self.files.open(self.files.target()?)?;
         job.finish(&job.source.range(..), out)
     }
 }
 
 impl Extract {
-    pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn request(&self) -> Result<Option<Request>, Box<dyn Error>> {
+        let tracks = &self.selection;
+        self.files.files.request(|| Task::Extract {
+            tracks: TracksToSave::new(tracks.audio, tracks.video, tracks.subtitles, &tracks.track),
+            elementary: self.elementary,
+            fragments: self.files.fragments,
+        })
+    }
+
+    pub(crate) fn run(&self, out: &mut Output<'_>) -> Result<(), Box<dyn Error>> {
         if self.elementary {
             let [track] = self.selection.track.as_slice() else {
                 return Err(Files::wrong("--elementary needs exactly one --track"));
@@ -148,8 +170,9 @@ impl Extract {
             if let Some(path) = files.path()? {
                 ElementaryPlan::check_destination(path)?;
             }
-            let plan = files.open_tracks()?.elementary(*track)?;
-            return files.finish(plan, None, out);
+            let source = files.open_tracks()?;
+            let plan = source.elementary(*track)?;
+            return files.finish(plan, &source, None, out);
         }
         let target = self.files.target()?;
         if target == Some(Container::MpegTs)
@@ -224,14 +247,14 @@ impl Time {
 
 impl Job<'_> {
     /// Makes the new file of `part`.
-    fn finish(&self, part: &Selection<'_>, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
+    fn finish(&self, part: &Selection<'_>, out: &mut Output<'_>) -> Result<(), Box<dyn Error>> {
         let plan = part.plan_as(self.container)?;
         // A program that fails ends its pipe as any other does, so nobody else may notice.
         let is_cut_off = self.files.is_piped_in() && plan.caveats().contains(&Caveat::Damaged);
         let problem = is_cut_off.then_some(
             "what was piped in is damaged or ended too early: the new file has the rest",
         );
-        self.files.finish(plan, problem, out)
+        self.files.finish(plan, &self.source, problem, out)
     }
 }
 

@@ -60,19 +60,33 @@ impl<'a> Report<'a> {
 
     /// JSON that is safe to show in a terminal, whatever the file holds.
     pub(crate) fn to_json(&self) -> serde_json::Result<String> {
-        let json = serde_json::to_string_pretty(self)?;
-        let mut safe = String::with_capacity(json.len());
-        for character in json.chars() {
-            // Line breaks are never part of a text, where they are escaped already. All that is escaped here
-            // has at most 16 bits, as JSON needs it.
-            if character != '\n' && Plain::escapes(character) {
-                write!(safe, "\\u{:04x}", u32::from(character)).expect("text takes any text");
-            } else {
-                safe.push(character);
-            }
-        }
-        Ok(safe)
+        pretty(self)
     }
+
+    /// The destination is already absolute in the request. Never save the
+    /// differently spelled name from a relative invocation.
+    pub(crate) fn planned(source: &'a Source) -> Self {
+        Self {
+            path: None,
+            ..Self::new(source)
+        }
+    }
+}
+
+/// Escape terminal control characters even in JSON strings from paths and metadata.
+pub(crate) fn pretty(value: &impl Serialize) -> serde_json::Result<String> {
+    let json = serde_json::to_string_pretty(value)?;
+    let mut safe = String::with_capacity(json.len());
+    for character in json.chars() {
+        // Line breaks are never part of a text, where they are escaped already. All that is escaped here
+        // has at most 16 bits, as JSON needs it.
+        if character != '\n' && Plain::escapes(character) {
+            write!(safe, "\\u{:04x}", u32::from(character)).expect("text takes any text");
+        } else {
+            safe.push(character);
+        }
+    }
+    Ok(safe)
 }
 
 /// The first program directory in an MPEG transport stream.
@@ -236,7 +250,7 @@ impl Rate {
 
 /// A track.
 #[derive(Serialize)]
-struct TrackReport<'a> {
+pub(crate) struct TrackReport<'a> {
     index: u32,
     kind: String,
     language: Option<&'a str>,
@@ -248,7 +262,7 @@ struct TrackReport<'a> {
 }
 
 impl<'a> TrackReport<'a> {
-    fn new(track: &'a Track) -> Self {
+    pub(crate) fn new(track: &'a Track) -> Self {
         Self {
             index: track.index,
             kind: track.kind.to_string(),
