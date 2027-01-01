@@ -69,7 +69,7 @@ pub(super) fn serve(
     // without confirming the unsent packet.
     if !connection.stopped {
         result?;
-        if connection.ready(duration, &sender, true)? {
+        if connection.ready(duration, &sender, true)? && connection.schedule.reports_left() > 0 {
             connection.report(&sender, true)?;
         }
     }
@@ -158,13 +158,16 @@ impl Connection<'_> {
             let now = self.origin.elapsed();
             let mut wait = if playing {
                 let elapsed = self.clock.elapsed(now);
-                if ending && self.schedule.finish_due(elapsed, due) {
+                if ending && elapsed >= due {
                     return Ok(true);
                 }
                 match self.schedule.action(elapsed, due) {
                     Action::Wait(delay) => delay,
                     Action::Report => {
-                        self.report(sender, false)?;
+                        // The second report after the final RTP packet
+                        // also carries BYE. Continue servicing RTSP until
+                        // the last picture's presentation interval ends.
+                        self.report(sender, ending && self.schedule.reports_left() == 1)?;
                         self.schedule.reported(self.elapsed(), jitter()?);
                         continue;
                     }
@@ -224,9 +227,9 @@ impl Connection<'_> {
         };
         let received = self.origin.elapsed();
         while !input.is_empty() {
-            let Some(item) = self.decoder.feed(&mut input).map_err(io::Error::other)? else {
+            let Some(item) = feed(&mut self.decoder, &mut input)? else {
                 self.partial = partial_since(&self.decoder, self.partial, received);
-                break;
+                continue;
             };
             self.partial = None;
             match item {
@@ -265,6 +268,19 @@ impl Connection<'_> {
         }
         Ok(())
     }
+}
+
+/// Expose the boundary when a split blank line precedes a partial
+/// request. An LF inside an unfinished item simply continues that item.
+fn feed<'a>(decoder: &'a mut Decoder, input: &mut &[u8]) -> io::Result<Option<Item<'a>>> {
+    if !decoder.is_empty() && input.starts_with(b"\n") {
+        let (mut byte, rest) = input.split_at(1);
+        *input = rest;
+        decoder.feed(&mut byte)
+    } else {
+        decoder.feed(input)
+    }
+    .map_err(io::Error::other)
 }
 
 /// A standalone CRLF can arrive in two reads. Once it has been
@@ -312,6 +328,24 @@ fn write(socket: &mut TcpStream, mut bytes: &mut [IoSlice<'_>]) -> io::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_new_item_gets_a_fresh_deadline_after_a_split_line() {
+        let start = Duration::from_secs(1);
+        let later = Duration::from_secs(59);
+        for (prefix, expected) in [(&b"\r"[..], later), (b"OPTIONS * RTSP/1.0\r", start)] {
+            let mut decoder = Decoder::new();
+            let mut head = prefix;
+            assert!(feed(&mut decoder, &mut head).unwrap().is_none());
+            let mut partial = partial_since(&decoder, None, start);
+            let mut rest = &b"\nGET_"[..];
+            while !rest.is_empty() {
+                assert!(feed(&mut decoder, &mut rest).unwrap().is_none());
+                partial = partial_since(&decoder, partial, later);
+            }
+            assert_eq!(partial, Some(expected));
+        }
+    }
 
     #[test]
     fn a_blank_line_releases_the_partial_request_deadline_at_every_split() {
