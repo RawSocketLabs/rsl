@@ -109,16 +109,14 @@ def check_reports(packets, reports, zero):
         sizes.append(sizes[-1] + len(packet) - 12)
     names = set()
     last_count = 0
-    idle = 0
     for index, (when, packet) in enumerate(reports):
         last = index + 1 == len(reports)
         assert len(packet) == (64 if last else 56)
         flags, kind, words, who, ntp, stamp, count, octets = struct.unpack_from("!BBHIQIII", packet)
         assert (flags, kind, words, who) == (0x80, 200, 6, ssrc)
         assert ntp and abs((when - first) - ((stamp - zero) % 2**32) / 90_000) < 0.15
-        assert 0 < count <= len(packets) and last_count <= count and octets == sizes[count]
-        idle = idle + 1 if count == last_count else 0
-        assert idle < 2  # At most two sender reports between packets.
+        # These fixtures all have continuous media between reports.
+        assert last_count < count <= len(packets) and octets == sizes[count]
         last_count = count
         assert struct.unpack_from("!BBHIBB", packet, 28) == (0x81, 202, 6, ssrc, 1, 16)
         names.add(base64.b64decode(packet[38:54], validate=True))
@@ -138,7 +136,8 @@ def h264(packets, reports, limit, reference):
     origin = pictures[0][1]
     zero = (stamp - (pictures[0][0] - origin)) % 2**32
     result = bytearray()
-    current = bytearray()
+    start_code = b"\0\0\0\1"
+    units = []
     fragment = None
     index = 0
     for i, (when, packet) in enumerate(packets):
@@ -156,23 +155,26 @@ def h264(packets, reports, limit, reference):
             header = (nal[0] & 224) | (nal[1] & 31)
             if nal[1] & 128:
                 assert fragment is None and not nal[1] & 64
-                fragment = header
-                current.extend(b"\0\0\0\1")
-                current.append(header)
-            assert header == fragment
-            current.extend(nal[2:])
+                fragment = bytearray([header])
+            assert fragment is not None and header == fragment[0]
+            fragment.extend(nal[2:])
             if nal[1] & 64:
+                units.append(bytes(fragment))
                 fragment = None
         else:
             assert 1 <= kind <= 23 and fragment is None
-            current.extend(b"\0\0\0\1")
-            current.extend(nal)
+            units.append(nal)
         if payload & 128:
-            assert fragment is None and current == expected, (index, len(current), len(expected))
-            result.extend(current)
-            current.clear()
+            # The reference writer prefixes each unit with a four-byte start code.
+            # Compare boundaries too, so joining two units in one payload fails.
+            assert fragment is None and expected.startswith(start_code)
+            assert units == expected.split(start_code)[1:], (index, [len(unit) for unit in units])
+            for unit in units:
+                result.extend(start_code)
+                result.extend(unit)
+            units.clear()
             index += 1
-    assert index == len(pictures) and not current and fragment is None
+    assert index == len(pictures) and not units and fragment is None
     check_reports(packets, reports, zero)
     return bytes(result)
 
