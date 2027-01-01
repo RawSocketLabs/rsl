@@ -36,8 +36,13 @@ ms-riff = "1991-08"
 ms-sstr = "2018-09-12"
 rfc1950 = "published"
 rfc1951 = "published"
+rfc2250 = "published"
 rfc3533 = "published"
+rfc3550 = "published"
+rfc3551 = "published"
+rfc6184 = "published"
 rfc6716 = "published"
+rfc7587 = "published"
 rfc7845 = "published"
 rfc8216 = "published"
 rfc8251 = "published"
@@ -60,17 +65,47 @@ access = "open"
 url = "https://www.rfc-editor.org/rfc/rfc1951.txt"
 sha256 = "5ebf4b5b7fe1c3a0c0ab9aa3ac8c0f3853a7dc484905e76e03b0b0f301350009"
 
+[document.rfc2250]
+title = "RTP Payload Format for MPEG1/MPEG2 Video"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc2250.txt"
+sha256 = "8d6cafb0a9f6ab81f968d1d243ed6c73bd606275bd6558fd8f03e9c1c3ae332d"
+
 [document.rfc3533]
 title = "The Ogg Encapsulation Format"
 access = "open"
 url = "https://www.rfc-editor.org/rfc/rfc3533.txt"
 sha256 = "f170265303dd32d026611f7e080338d15d5456643d1d4c22f2c32046860c5476"
 
+[document.rfc3550]
+title = "RTP: A Transport Protocol for Real-Time Applications"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc3550.txt"
+sha256 = "4c210e9434b5b4c029e8536ad8991f3709bc3cbfa0999e951bcb4c2143c539e8"
+
+[document.rfc3551]
+title = "RTP Profile for Audio and Video Conferences with Minimal Control"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc3551.txt"
+sha256 = "0b1a7fb6582f0e7ab6493f16d897009f0898600e7a9bcc1ee0d155a1c8157e56"
+
+[document.rfc6184]
+title = "RTP Payload Format for H.264 Video"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc6184.txt"
+sha256 = "6a78cf97bb1aadc36b47ceb14825d4a61c75196c0c7fee7e9c7af4d22152c2be"
+
 [document.rfc6716]
 title = "Definition of the Opus Audio Codec"
 access = "open"
 url = "https://www.rfc-editor.org/rfc/rfc6716.txt"
 sha256 = "41caac5240a4a22661efd0031d5b7aee48f3c0bde3b2cdcee8165932e485f98c"
+
+[document.rfc7587]
+title = "RTP Payload Format for the Opus Speech and Audio Codec"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc7587.txt"
+sha256 = "5afdf22d62f11900166b1b3781c483f429ccb4addebd841b3fa8b77708ff5662"
 
 [document.rfc7845]
 title = "Ogg Encapsulation for the Opus Audio Codec"
