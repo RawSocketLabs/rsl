@@ -66,7 +66,28 @@ pub(crate) struct Field {
     pub unit: Nullable<String>,
 }
 
-/// Format 1 always emits every key, rejects null and skips unknown keys.
+/// Additional policies only for fields outside the original scalar rules.
+#[codec(json)]
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Wire flags mirror schema inspection.
+pub(crate) struct Presence {
+    /// Reject missing keys.
+    pub required: bool,
+
+    /// Outer None is absent on the wire.
+    pub omit_none: bool,
+
+    /// Null selects the numeric fallback.
+    pub null_as_default: bool,
+
+    /// Omit the numeric fallback when writing.
+    pub omit_if_default: bool,
+
+    /// A present null denotes Some(None).
+    pub three_state: bool,
+}
+
+/// One mapped JSON key.
 #[codec(json)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Member {
@@ -76,8 +97,11 @@ pub(crate) struct Member {
     /// Decoded JSON key used for reading and writing.
     pub key: String,
 
-    /// Missing-key fallback. Null means required.
+    /// Unsigned fallback for a missing key.
     pub default: Nullable<u128>,
+
+    /// Absent for original always-emitted non-nullable members.
+    pub presence: Option<Presence>,
 }
 
 /// Restrict publication names to single portable directory components.
@@ -100,6 +124,9 @@ pub(crate) struct Node {
 
     /// Sequences have exactly one argument, the element.
     pub sequence: bool,
+
+    /// Additional logical kinds, absent for original graph nodes.
+    pub kind: Option<String>,
 
     /// Concrete generic arguments in parameter order.
     pub arguments: Vec<u32>,
@@ -148,6 +175,7 @@ impl Node {
             owner: String::new(),
             unsigned,
             sequence: false,
+            kind: None,
             arguments: vec![],
             fields: vec![],
             json: Nullable(None),
@@ -186,13 +214,21 @@ fn mapping(ty: Type<'_>) -> Result<Vec<Member>> {
     fields
         .iter()
         .map(|m| {
+            let field = ty.field(m.field).ok_or("unknown JSON field")?;
             Ok(Member {
-                id: ty
-                    .field(m.field)
-                    .and_then(published::schema::Field::id)
-                    .ok_or("missing JSON field ID")?,
+                id: field.id().ok_or("missing JSON field ID")?,
                 key: m.key.into(),
                 default: Nullable(m.default),
+                presence: (field.ty().kind() == Kind::Optional
+                    || m.null_as_default
+                    || m.omit_if_default)
+                    .then_some(Presence {
+                        required: m.required,
+                        omit_none: m.omit_none,
+                        null_as_default: m.null_as_default,
+                        omit_if_default: m.omit_if_default,
+                        three_state: m.three_state,
+                    }),
             })
         })
         .collect()
@@ -218,6 +254,8 @@ impl Snapshot {
             match ty.kind() {
                 Kind::Unsigned(bits) => node.unsigned = bits,
                 Kind::Sequence => node.sequence = true,
+                Kind::Optional => node.kind = Some("option".into()),
+                Kind::Text => node.kind = Some("text".into()),
                 Kind::Struct => {
                     node.owner = if legacy {
                         d.name
@@ -244,6 +282,13 @@ impl Snapshot {
             }
             nodes.push(node);
         }
+        let legacy = legacy
+            && nodes[0]
+                .json
+                .0
+                .iter()
+                .flatten()
+                .all(|m| m.presence.is_none());
         let snapshot = Self {
             format: if legacy { 1 } else { 2 },
             name: d.name.into(),
@@ -252,6 +297,52 @@ impl Snapshot {
         };
         snapshot.validate()?;
         Ok(snapshot)
+    }
+
+    fn valid_binding(&self, m: &Member, mut index: u32) -> bool {
+        let mut depth = 0;
+        let width = loop {
+            let Some(node) = self.nodes.get(index as usize) else {
+                return false;
+            };
+            if node.kind.as_deref() != Some("option") {
+                break node.unsigned;
+            }
+            let [arg] = node.arguments.as_slice() else {
+                return false;
+            };
+            depth += 1;
+            if depth > 2 {
+                return false;
+            }
+            index = *arg;
+        };
+        let fallback = m.default.0;
+        if fallback.is_some_and(|n| width == 0 || (width < 128 && n >= 1u128 << width)) {
+            return false;
+        }
+        let Some(p) = &m.presence else {
+            return depth == 0;
+        };
+        if self.format == 1
+            || p.three_state != (depth == 2)
+            || (p.omit_if_default && fallback.is_none())
+        {
+            return false;
+        }
+        match depth {
+            0 => {
+                fallback.is_some()
+                    && !p.required
+                    && !p.omit_none
+                    && (p.null_as_default || p.omit_if_default)
+            }
+            1 => {
+                let exclusive = [p.required, fallback.is_some(), p.omit_none];
+                !p.null_as_default && exclusive.into_iter().filter(|v| *v).count() <= 1
+            }
+            _ => p.omit_none && !p.required && !p.null_as_default && fallback.is_none(),
+        }
     }
 
     /// Validate every index before compatibility traversal.
@@ -280,17 +371,38 @@ impl Snapshot {
                 reached.insert(*target as usize);
             }
             if node.owner.is_empty() {
-                let shape = if node.sequence {
+                let shape = if let Some(kind) = &node.kind {
+                    !node.sequence
+                        && node.unsigned == 0
+                        && match kind.as_str() {
+                            "option" => node.arguments.len() == 1,
+                            "text" => node.arguments.is_empty(),
+                            _ => false,
+                        }
+                } else if node.sequence {
                     node.arguments.len() == 1 && node.unsigned == 0
                 } else {
                     node.arguments.is_empty() && matches!(node.unsigned, 8 | 16 | 32 | 64 | 128)
                 };
+                if node.sequence && self.nodes[0].json.0.is_some() {
+                    let element = node.arguments.first().map(|i| &self.nodes[*i as usize]);
+                    if let Some(option) = element.filter(|n| n.kind.as_deref() == Some("option")) {
+                        let inner = option
+                            .arguments
+                            .first()
+                            .and_then(|i| self.nodes.get(*i as usize));
+                        if inner.is_some_and(|n| n.kind.as_deref() == Some("option")) {
+                            return Err("nested options require a three_state object field".into());
+                        }
+                    }
+                }
                 if !shape || !node.fields.is_empty() || node.json.0.is_some() {
                     return Err("invalid leaf or sequence".into());
                 }
                 continue;
             }
-            if !valid_name(&node.owner)
+            if node.kind.is_some()
+                || !valid_name(&node.owner)
                 || node.sequence
                 || node.unsigned != 0
                 || !node.fields.windows(2).all(|p| p[0].id < p[1].id)
@@ -306,12 +418,7 @@ impl Snapshot {
                 }
                 for m in json {
                     let f = node.field(m.id).ok_or("unknown JSON field ID")?;
-                    let width = self.nodes[f.target as usize].unsigned;
-                    if !ids.insert(m.id)
-                        || !keys.insert(&m.key)
-                        || m.default
-                            .0
-                            .is_some_and(|n| width == 0 || (width < 128 && n >= 1u128 << width))
+                    if !ids.insert(m.id) || !keys.insert(&m.key) || !self.valid_binding(m, f.target)
                     {
                         return Err("invalid JSON binding".into());
                     }

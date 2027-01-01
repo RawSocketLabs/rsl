@@ -1,0 +1,69 @@
+error: JSON presence policy would lose a state
+  --> tests/ui/presence.rs:14:5
+   |
+14 | /     #[json(default = 3, none = omit)]
+15 | |     retries: Option<u32>,
+   | |________________________^
+
+error: JSON presence policy would lose a state
+  --> tests/ui/presence.rs:20:5
+   |
+20 | /     #[json(three_state, required)]
+21 | |     actor: Option<Option<u32>>,
+   | |______________________________^
+
+error[E0080]: evaluation panicked: nested options require #[json(three_state)]
+ --> tests/ui/presence.rs:7:1
+  |
+7 | #[codec(json)]
+  | ^^^^^^^^^^^^^^ evaluation of `<Ambiguous as codec::json::Encode>::CHECK_FIELDS` failed here
+
+note: erroneous constant encountered
+ --> tests/ui/presence.rs:7:1
+  |
+7 | #[codec(json)]
+  | ^^^^^^^^^^^^^^
+  |
+  = note: this note originates in the attribute macro `codec` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0080]: evaluation panicked: JSON default exceeds field range
+  --> tests/ui/presence.rs:24:1
+   |
+24 | #[codec(json)]
+   | ^^^^^^^^^^^^^^ evaluation of `<Overflow as codec::json::Encode>::CHECK_FIELDS` failed here
+
+note: erroneous constant encountered
+  --> tests/ui/presence.rs:24:1
+   |
+24 | #[codec(json)]
+   | ^^^^^^^^^^^^^^
+   |
+   = note: this note originates in the attribute macro `codec` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0080]: evaluation panicked: null_as_default would lose None
+  --> tests/ui/presence.rs:30:1
+   |
+30 | #[codec(json)]
+   | ^^^^^^^^^^^^^^ evaluation of `<LossyNull as codec::json::Encode>::CHECK_FIELDS` failed here
+
+note: erroneous constant encountered
+  --> tests/ui/presence.rs:30:1
+   |
+30 | #[codec(json)]
+   | ^^^^^^^^^^^^^^
+   |
+   = note: this note originates in the attribute macro `codec` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0080]: evaluation panicked: JSON default exceeds field range
+  --> tests/ui/presence.rs:39:1
+   |
+39 | #[codec(json)]
+   | ^^^^^^^^^^^^^^ evaluation of `<ScalarOverflow as codec::json::Encode>::CHECK_FIELDS` failed here
+
+note: erroneous constant encountered
+  --> tests/ui/presence.rs:39:1
+   |
+39 | #[codec(json)]
+   | ^^^^^^^^^^^^^^
+   |
+   = note: this note originates in the attribute macro `codec` (in Nightly builds, run with -Z macro-backtrace for more info)

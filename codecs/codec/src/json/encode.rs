@@ -34,6 +34,25 @@ impl core::error::Error for EncodeError {}
 
 /// Write a single JSON value.
 pub trait Encode {
+    /// Static checks for generated concrete object fields.
+    #[doc(hidden)]
+    const CHECK_FIELDS: () = ();
+
+    /// Number of consecutive option wrappers at this use.
+    #[doc(hidden)]
+    const OPTION_DEPTH: usize = 0;
+
+    /// Emit a generated field, allowing the outer option to control presence.
+    #[doc(hidden)]
+    fn encode_field(
+        &self,
+        object: &mut ObjectEncoder<'_>,
+        key: &str,
+        _omit_none: bool,
+    ) -> Result<(), EncodeError> {
+        object.field(key, self)
+    }
+
     /// Consume the supplied slot exactly once.
     ///
     /// # Errors
@@ -74,6 +93,7 @@ fn write_value(
     value.encode(Encoder {
         out,
         depth,
+        allow_null: true,
         status: &mut status,
     })?;
     status
@@ -86,6 +106,9 @@ pub struct Encoder<'a> {
 
     /// Number of enclosing containers.
     depth: usize,
+
+    /// False inside Some, where null would decode as None.
+    allow_null: bool,
 
     /// Result observed by the parent when the implementation returns.
     status: &'a mut Result<(), EncodeError>,
@@ -114,8 +137,12 @@ impl Encoder<'_> {
     /// Write JSON null.
     ///
     /// # Errors
-    /// Infallible for a vector destination.
+    /// Rejects a null payload inside Some because the reader would lose a state.
     pub fn null(self) -> Result<(), EncodeError> {
+        if !self.allow_null {
+            *self.status = Err(EncodeError::Invalid("Some payload cannot be null"));
+            return *self.status;
+        }
         self.literal(b"null");
         Ok(())
     }
@@ -333,5 +360,37 @@ impl<T: Encode> Encode for [T] {
 impl<T: Encode> Encode for Vec<T> {
     fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {
         self.as_slice().encode(out)
+    }
+}
+
+impl<T: Encode> Encode for Option<T> {
+    const OPTION_DEPTH: usize = T::OPTION_DEPTH + 1;
+
+    fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {
+        if T::OPTION_DEPTH != 0 {
+            return Err(EncodeError::Invalid(
+                "nested options require a three_state field",
+            ));
+        }
+        match self {
+            Some(value) => value.encode(Encoder {
+                allow_null: false,
+                ..out
+            }),
+            None => out.null(),
+        }
+    }
+
+    fn encode_field(
+        &self,
+        object: &mut ObjectEncoder<'_>,
+        key: &str,
+        omit_none: bool,
+    ) -> Result<(), EncodeError> {
+        match self {
+            Some(value) if T::OPTION_DEPTH == 1 => object.field(key, value),
+            None if omit_none => Ok(()),
+            _ => object.field(key, self),
+        }
     }
 }

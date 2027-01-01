@@ -1,0 +1,39 @@
+error[E0080]: evaluation panicked: JSON presence policy does not match option depth
+ --> tests/ui/generic_presence.rs:5:10
+  |
+5 | #[derive(Schema)]
+  |          ^^^^^^ evaluation of `<Patch<u32> as contract::schema::Schema>::REPRESENTATIONS::{constant#0}` failed here
+
+note: erroneous constant encountered
+ --> tests/ui/generic_presence.rs:5:10
+  |
+5 | #[derive(Schema)]
+  |          ^^^^^^
+  |
+  = note: this note originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+note: erroneous constant encountered
+  --> tests/ui/generic_presence.rs:17:49
+   |
+17 | const _: &[published::schema::Representation] = Patch::<u32>::REPRESENTATIONS;
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0080]: evaluation panicked: JSON presence policy does not match option depth
+  --> tests/ui/generic_presence.rs:12:10
+   |
+12 | #[derive(Schema)]
+   |          ^^^^^^ evaluation of `<Record<std::option::Option<std::option::Option<u32>>> as contract::schema::Schema>::REPRESENTATIONS::{constant#0}` failed here
+
+note: erroneous constant encountered
+  --> tests/ui/generic_presence.rs:12:10
+   |
+12 | #[derive(Schema)]
+   |          ^^^^^^
+   |
+   = note: this note originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+note: erroneous constant encountered
+  --> tests/ui/generic_presence.rs:18:49
+   |
+18 | const _: &[published::schema::Representation] = Record::<Option<Option<u32>>>::REPRESENTATIONS;
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

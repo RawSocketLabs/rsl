@@ -1,5 +1,5 @@
 //! Directional compatibility rules, independent of Git and the filesystem.
-use crate::model::{Node, Snapshot};
+use crate::model::{Member, Node, Snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 use wire::json;
 
@@ -64,6 +64,61 @@ fn check_keys(
     }
 }
 
+impl Member {
+    fn required(&self) -> bool {
+        self.presence
+            .as_ref()
+            .map_or(self.default.0.is_none(), |p| p.required)
+    }
+
+    fn may_omit(&self) -> bool {
+        self.presence
+            .as_ref()
+            .is_some_and(|p| p.omit_none || p.omit_if_default)
+    }
+}
+
+/// Compare emitted omissions in each direction and shared input meanings once.
+fn check_presence(
+    a: &Member,
+    b: &Member,
+    pair: &str,
+    older: bool,
+    flat: Option<&Node>,
+    errors: &mut Vec<String>,
+) {
+    let id = a.id;
+    if a.may_omit() && b.required() {
+        errors.push(format!(
+            "{pair} JSON field {id} ({}): writer may omit required key",
+            b.key
+        ));
+    }
+    if !older {
+        return;
+    }
+    if !a.required() && !b.required() && a.default != b.default {
+        let meaning = |v: Option<u128>| v.map_or_else(|| "None".to_owned(), |n| n.to_string());
+        let old = meaning(a.default.0);
+        let new = meaning(b.default.0);
+        let witness = flat
+            .and_then(|node| example(node, id))
+            .map_or_else(String::new, |v| format!(". Witness {v}"));
+        errors.push(format!(
+            "{pair} JSON field {id} ({}): missing key changes meaning from {old} to {new}{witness}",
+            b.key
+        ));
+    }
+    if a.presence.as_ref().is_some_and(|p| p.three_state)
+        != b.presence.as_ref().is_some_and(|p| p.three_state)
+    {
+        errors.push(format!(
+            "{pair} JSON field {id} ({}): null changes meaning",
+            b.key
+        ));
+    }
+}
+
 /// Match by ID before comparing accepted and emitted keys.
 fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
     let pair = format!(
@@ -89,6 +144,7 @@ fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
         remaining = left;
         let pair = format!("{pair}{path}");
         if writer.owner != reader.owner
+            || writer.kind != reader.kind
             || writer.sequence != reader.sequence
             || (writer.unsigned == 0) != (reader.unsigned == 0)
         {
@@ -101,7 +157,7 @@ fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
                 writer.unsigned, reader.unsigned
             ));
         }
-        if writer.sequence {
+        if writer.sequence || writer.kind.as_deref() == Some("option") {
             queue.push_back((
                 writer.arguments[0],
                 reader.arguments[0],
@@ -124,7 +180,7 @@ fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
             });
             let Some(source) = writer.field(id) else {
                 if let Some((_, member)) = json {
-                    if member.default.0.is_none() {
+                    if member.required() {
                         errors.push(format!(
                             "{pair} JSON field {id} ({}): required key missing",
                             member.key
@@ -146,19 +202,7 @@ fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
                         a.key, b.key
                     ));
                 }
-                if let (Some(old), Some(new)) = (a.default.0, b.default.0) {
-                    if old != new && older {
-                        let witness = if flat {
-                            format!(". Witness {}", example(writer, id).unwrap_or_default())
-                        } else {
-                            String::new()
-                        };
-                        errors.push(format!(
-                        "{pair} JSON field {id} ({}): missing key changes meaning from {old} to {new}{witness}",
-                        b.key
-                    ));
-                    }
-                }
+                check_presence(a, b, &pair, older, flat.then_some(writer), errors);
             }
         }
     }
@@ -179,7 +223,7 @@ fn example(snapshot: &Node, omit: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Edge, Member, Nullable};
+    use crate::model::{Edge, Nullable};
 
     fn event() -> Snapshot {
         Snapshot::parse(include_bytes!("../../../contracts/Event/v1.json")).unwrap()
@@ -215,6 +259,7 @@ mod tests {
             id: 3,
             key: "source".into(),
             default: Nullable(Some(0)),
+            presence: None,
         });
         let mut history = BTreeMap::from([(1, v1)]);
         assert_eq!(
@@ -319,6 +364,7 @@ mod graph_tests {
             id: 3,
             key: "required".into(),
             default: crate::model::Nullable(None),
+            presence: None,
         });
         draft.validate().unwrap();
         let errors = compare(&BTreeMap::from([(2, old)]), &BTreeSet::from([2]), &draft);
@@ -326,5 +372,97 @@ mod graph_tests {
             errors,
             ["BatchEvent writer v2 -> reader v3.2 JSON field 3 (required): required key missing"]
         );
+    }
+
+    fn update() -> Snapshot {
+        Snapshot::parse(include_bytes!("../../../contracts/Update/v1.json")).unwrap()
+    }
+
+    #[test]
+    fn presence_compatibility_is_directional() {
+        let old = update();
+        let mut new = old.clone();
+        new.version = 2;
+        let members = new.nodes[0].json.0.as_mut().unwrap();
+        let name = members[0].presence.as_mut().unwrap();
+        name.required = true;
+        name.omit_none = false;
+        let source = members[3].presence.as_mut().unwrap();
+        source.required = false;
+        source.omit_none = true;
+        new.validate().unwrap();
+        let errors = compare(&BTreeMap::from([(1, old)]), &BTreeSet::from([1]), &new);
+        assert_eq!(
+            errors,
+            [
+                "Update writer v1 -> reader v2 JSON field 1 (name): writer may omit required key",
+                "Update writer v2 -> reader v1 JSON field 4 (source): writer may omit required key",
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_and_null_have_independent_meanings() {
+        let old = update();
+        let mut new = old.clone();
+        new.version = 2;
+        new.nodes[2].arguments = new.nodes[3].arguments.clone();
+        let root = &mut new.nodes[0];
+        let members = root.json.0.as_mut().unwrap();
+        members[1].presence.as_mut().unwrap().three_state = false;
+        members[2].default = crate::model::Nullable(None);
+        members[2].presence.as_mut().unwrap().omit_if_default = false;
+        new.validate().unwrap();
+        let errors = compare(&BTreeMap::from([(1, old)]), &BTreeSet::from([1]), &new);
+        assert!(errors.iter().any(|e| e.contains("null changes meaning")));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("missing key changes meaning from 3 to None"))
+        );
+    }
+
+    #[test]
+    fn invalid_snapshot_presence_is_rejected() {
+        let mut old = update();
+        old.nodes[0].json.0.as_mut().unwrap()[2]
+            .presence
+            .as_mut()
+            .unwrap()
+            .omit_none = true;
+        assert!(old.validate().is_err());
+        let mut old = update();
+        old.nodes[0].json.0.as_mut().unwrap()[1].presence = None;
+        assert!(old.validate().is_err());
+    }
+
+    #[test]
+    fn nested_options_need_an_object_key() {
+        let mut graph = update();
+        let mut sequence = Node::scalar(0);
+        sequence.sequence = true;
+        sequence.arguments.push(2);
+        let target = u32::try_from(graph.nodes.len()).unwrap();
+        graph.nodes.push(sequence);
+        graph.nodes[0].fields.push(crate::model::Edge {
+            id: 6,
+            target,
+            unit: crate::model::Nullable(None),
+        });
+        graph.nodes[0].json.0.as_mut().unwrap().push(Member {
+            id: 6,
+            key: "extra".into(),
+            default: crate::model::Nullable(None),
+            presence: None,
+        });
+        assert!(
+            graph
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("three_state")
+        );
+        graph.nodes[0].json.0 = None;
+        graph.validate().unwrap();
     }
 }

@@ -483,3 +483,93 @@ mod generated {
         );
     }
 }
+
+#[cfg(feature = "derive")]
+mod presence {
+    use codec::{codec, json};
+
+    type Maybe<T> = Option<T>;
+
+    #[codec(json)]
+    struct Record<T> {
+        value: T,
+    }
+
+    #[codec(json)]
+    struct Patch<T> {
+        /// The outer option controls omission, even through aliases.
+        #[json(three_state)]
+        actor: Maybe<T>,
+    }
+
+    #[codec(json)]
+    struct Defaults {
+        /// Explicit null is a value distinct from missing.
+        #[json(default = 3)]
+        retries: Maybe<u8>,
+
+        /// Always write a key even if absent on input.
+        #[json(none = null)]
+        name: Option<String>,
+
+        /// Both overrides can be explicit.
+        #[json(required, none = null)]
+        source: Option<u32>,
+    }
+
+    #[test]
+    fn type_selected_presence() {
+        for input in ["{}", r#"{"value":null}"#] {
+            let v: Record<Maybe<String>> = json::decode(input.as_bytes()).unwrap();
+            assert_eq!(v.value, None);
+            assert_eq!(json::encode(&v).unwrap(), b"{}");
+        }
+        assert!(json::decode::<Record<String>>(b"{}").is_err());
+        let v: Record<Maybe<String>> = json::decode(br#"{"value":""}"#).unwrap();
+        assert_eq!(v.value.as_deref(), Some(""));
+        for (input, expected) in [
+            ("{}", None),
+            (r#"{"actor":null}"#, Some(None)),
+            (r#"{"actor":7}"#, Some(Some(7))),
+        ] {
+            let v: Patch<Maybe<u32>> = json::decode(input.as_bytes()).unwrap();
+            assert_eq!(v.actor, expected);
+            let bytes = json::encode(&v).unwrap();
+            assert_eq!(bytes, input.as_bytes());
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                serde_json::from_str::<serde_json::Value>(input).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_null_and_default() {
+        assert!(json::decode::<Defaults>(b"{}").is_err());
+        let mut v: Defaults = json::decode(br#"{"source":null}"#).unwrap();
+        assert_eq!(v.retries, Some(3));
+        assert_eq!(
+            json::encode(&v).unwrap(),
+            br#"{"retries":3,"name":null,"source":null}"#
+        );
+        v.retries = None;
+        let bytes = json::encode(&v).unwrap();
+        assert_eq!(bytes, br#"{"retries":null,"name":null,"source":null}"#);
+        assert_eq!(json::decode::<Defaults>(&bytes).unwrap().retries, None);
+    }
+
+    #[test]
+    fn standalone_and_array_options() {
+        assert_eq!(
+            json::decode::<Vec<Option<u8>>>(b"[null,1]").unwrap(),
+            [None, Some(1)]
+        );
+        assert_eq!(json::encode(&vec![None, Some(1u8)]).unwrap(), b"[null,1]");
+        assert!(json::decode::<Option<Option<u8>>>(b"null").is_err());
+        assert!(json::encode(&Some(None::<u8>)).is_err());
+        assert!(json::encode(&Some(())).is_err());
+        assert!(json::encode(&Record { value: Some(()) }).is_err());
+        assert!(json::encode(&vec![Some(())]).is_err());
+        assert_eq!(json::encode(&Some(vec![None::<u8>])).unwrap(), b"[null]");
+    }
+}

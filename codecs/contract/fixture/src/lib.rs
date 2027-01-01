@@ -43,7 +43,7 @@ pub struct Local {
 
 /// Explicit list of typed publication roots for a host exporter.
 #[must_use]
-pub fn catalog() -> [published::Descriptor; 6] {
+pub fn catalog() -> [published::Descriptor; 7] {
     [
         EventContract::descriptor(),
         DelayContract::descriptor(),
@@ -51,6 +51,7 @@ pub fn catalog() -> [published::Descriptor; 6] {
         BatchEventContract::descriptor(),
         AlertEventContract::descriptor(),
         ArchivedBatchContract::descriptor(),
+        UpdateContract::descriptor(),
     ]
 }
 
@@ -104,3 +105,33 @@ pub type AlertEvent = Envelope<u8>;
 /// Same concrete type with a logical-only guarantee.
 #[contract(version = 1, exclude(json))]
 pub type ArchivedBatch = Envelope<Batch>;
+
+/// Update protocol with distinct missing, null and present values.
+#[contract(version = 1)]
+#[codec(json)]
+#[derive(Debug, PartialEq)]
+pub struct Update {
+    /// Optional display name.
+    #[field(id = 1)]
+    pub name: Option<alloc::string::String>,
+
+    /// Missing leaves the actor alone. Null clears it.
+    #[field(id = 2)]
+    #[json(three_state)]
+    pub actor: Option<Option<u32>>,
+
+    /// Missing selects three attempts. Null disables retries.
+    #[field(id = 3)]
+    #[json(default = 3, omit_if_default)]
+    pub retries: Option<Counter>,
+
+    /// A required key with a nullable value.
+    #[field(id = 4)]
+    #[json(required)]
+    pub source: Option<u32>,
+
+    /// Both missing and null select zero.
+    #[field(id = 5)]
+    #[json(default = 0, null_as_default, omit_if_default)]
+    pub delay: u16,
+}

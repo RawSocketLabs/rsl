@@ -15,40 +15,82 @@ pub fn codec(args: TokenStream, input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Resolved policy for one always-emitted JSON member.
+/// Overrides for one JSON object member.
+#[allow(clippy::struct_excessive_bools)] // Independent attribute switches.
+#[derive(Default)]
 struct Policy {
-    /// Decoded JSON name.
-    key: LitStr,
+    /// Explicit wire name.
+    name: Option<LitStr>,
 
-    /// Absent means the field is required.
+    /// Unsigned fallback for absent keys.
     default: Option<LitInt>,
+
+    /// Explicit presence requirement.
+    required: bool,
+
+    /// True for null, false for omission.
+    none: Option<bool>,
+
+    /// Map null to the scalar fallback.
+    null_as_default: bool,
+
+    /// Suppress values equal to the fallback.
+    omit_if_default: bool,
+
+    /// Distinguish absent, null and present.
+    three_state: bool,
 }
 
 fn policy(field: &mut syn::Field) -> Result<Policy> {
-    let ident = field.ident.as_ref().expect("named field");
-    let mut name = None;
-    let mut default = None;
-    let mut required = false;
+    let mut p = Policy::default();
     for attr in field.attrs.iter().filter(|a| a.path().is_ident("json")) {
-        attr.parse_nested_meta(|m|{
-            if m.path.is_ident("name")&&name.is_none(){
-                name=Some(m.value()?.parse::<LitStr>()?);
-            }else if m.path.is_ident("default")&&default.is_none()&&!required{
-                let value=m.value()?.parse::<LitInt>()?;
-                if !value.suffix().is_empty(){return Err(m.error("use an unsuffixed unsigned default"));}
+        attr.parse_nested_meta(|m| {
+            if m.path.is_ident("name") && p.name.is_none() {
+                p.name = Some(m.value()?.parse()?);
+            } else if m.path.is_ident("default") && p.default.is_none() && !p.required {
+                let value = m.value()?.parse::<LitInt>()?;
+                if !value.suffix().is_empty() {
+                    return Err(m.error("use an unsuffixed unsigned default"));
+                }
                 value.base10_parse::<u128>()?;
-                default=Some(value);
-            }else if m.path.is_ident("required")&&!required&&default.is_none(){
-                required=true;
-            }else{return Err(m.error("unsupported or conflicting JSON option, expected name and either required or default"));}
+                p.default = Some(value);
+            } else if m.path.is_ident("required") && !p.required && p.default.is_none() {
+                p.required = true;
+            } else if m.path.is_ident("none") && p.none.is_none() {
+                let mode = m.value()?.parse::<syn::Ident>()?;
+                p.none = Some(match mode.to_string().as_str() {
+                    "null" => true,
+                    "omit" => false,
+                    _ => return Err(m.error("expected none = null or none = omit")),
+                });
+            } else if m.path.is_ident("three_state") && !p.three_state {
+                p.three_state = true;
+            } else if m.path.is_ident("null_as_default") && !p.null_as_default {
+                p.null_as_default = true;
+            } else if m.path.is_ident("omit_if_default") && !p.omit_if_default {
+                p.omit_if_default = true;
+            } else {
+                return Err(m.error("unsupported or conflicting JSON option"));
+            }
             Ok(())
         })?;
     }
+    if (p.null_as_default || p.omit_if_default) && p.default.is_none() {
+        return Err(Error::new_spanned(
+            field,
+            "null_as_default and omit_if_default require a default",
+        ));
+    }
+    if (p.required || p.default.is_some()) && (p.none == Some(false) || p.three_state)
+        || p.three_state && p.none == Some(true)
+    {
+        return Err(Error::new_spanned(
+            field,
+            "JSON presence policy would lose a state",
+        ));
+    }
     field.attrs.retain(|a| !a.path().is_ident("json"));
-    Ok(Policy {
-        key: name.unwrap_or_else(|| LitStr::new(&ident.unraw().to_string(), ident.span())),
-        default,
-    })
+    Ok(p)
 }
 
 fn declaration(args: TokenStream, input: TokenStream) -> Result<DeriveInput> {
@@ -83,56 +125,17 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
     item.attrs
         .push(syn::parse_quote!(#[derive(#rt::__JsonMapping)]));
     item.attrs.push(syn::parse_quote!(#[__schema_json]));
-    let mut checks = Tokens::new();
     let json = quote!(#rt::json);
-    let mut keys = BTreeSet::new();
-    let mut declarations = Tokens::new();
-    let mut reads = Tokens::new();
-    let mut writes = Tokens::new();
-    let mut init = Tokens::new();
-    for (index, field) in macro_support::fields(&mut item)?
-        .named
-        .iter_mut()
-        .enumerate()
-    {
-        if let Some(attr) = field
-            .attrs
-            .iter()
-            .find(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
-        {
-            return Err(Error::new_spanned(
-                attr,
-                "conditional JSON fields are not supported",
-            ));
-        }
-        let Policy { key, default } = policy(field)?;
-        if !keys.insert(key.value()) {
-            return Err(Error::new_spanned(key, "duplicate JSON key"));
-        }
-        {
-            let fallback = default.as_ref().map(|n| quote!(,#n));
-            field
-                .attrs
-                .push(syn::parse_quote!(#[__schema_json(#key #fallback)]));
-        }
-        let ident = field.ident.as_ref().expect("named field");
-        let ty = &field.ty;
-        let slot = format_ident!("__slot_{index}");
-        declarations.extend(quote! {let mut #slot=::core::option::Option::None;});
-        reads.extend(quote!{#key=>{#slot=::core::option::Option::Some(<#ty as #json::Decode<'de>>::decode(value)?);},});
-        writes.extend(quote! {object.field(#key,&self.#ident)?;});
-        let resolved = if let Some(n) = default {
-            let wide = n.base10_parse::<u128>()?;
-            checks.extend(quote! {
-                const _: () = ::core::assert!(#wide <= <#ty>::MAX as u128,
-                    "JSON default exceeds field range");
-            });
-            quote!(#slot.unwrap_or(#n))
-        } else {
-            quote!(#slot.ok_or_else(||object.missing(#key))?)
-        };
-        init.extend(quote!(#ident:#resolved,));
-    }
+    let concrete = item.generics.params.is_empty();
+    let Generated {
+        checks,
+        declarations,
+        reads,
+        writes,
+        init,
+    } = fields(&mut item, &json, concrete)?;
+    let ty = &item.ident;
+    let check = concrete.then(|| quote!(const _: () = <#ty as #json::Encode>::CHECK_FIELDS;));
     let mut write = item.generics.clone();
     for p in write.type_params_mut() {
         p.bounds.push(syn::parse_quote!(#json::Encode));
@@ -144,11 +147,11 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
     read.params.insert(0, syn::parse_quote!('de));
     let (encode, types, clause) = write.split_for_impl();
     let (decode, _, _) = read.split_for_impl();
-    let ty = &item.ident;
     Ok(quote! {
         #item
-        #checks
+        #check
         impl #encode #json::Encode for #ty #types #clause {
+            const CHECK_FIELDS: () = {#checks};
             fn encode(&self,out:#json::Encoder<'_>)->::core::result::Result<(),#json::EncodeError>{
                 out.object(|object|{#writes ::core::result::Result::Ok(())})
             }
@@ -173,4 +176,110 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
 #[proc_macro_derive(__JsonMapping, attributes(__schema_json))]
 pub fn mapping(_: TokenStream) -> TokenStream {
     TokenStream::new()
+}
+
+/// Code fragments assembled in field order.
+struct Generated {
+    /// Static assertions for concrete structs.
+    checks: Tokens,
+
+    /// Temporary slots for decoded members.
+    declarations: Tokens,
+
+    /// Dispatch arms.
+    reads: Tokens,
+
+    /// Object field emission.
+    writes: Tokens,
+
+    /// Final struct construction.
+    init: Tokens,
+}
+
+fn fields(item: &mut DeriveInput, json: &Tokens, concrete: bool) -> Result<Generated> {
+    let mut checks = Tokens::new();
+    let mut keys = BTreeSet::new();
+    let mut declarations = Tokens::new();
+    let mut reads = Tokens::new();
+    let mut writes = Tokens::new();
+    let mut init = Tokens::new();
+    for (index, field) in macro_support::fields(item)?.named.iter_mut().enumerate() {
+        if let Some(attr) = field
+            .attrs
+            .iter()
+            .find(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
+        {
+            return Err(Error::new_spanned(
+                attr,
+                "conditional JSON fields are not supported",
+            ));
+        }
+        let Policy {
+            name,
+            default,
+            required,
+            none,
+            three_state,
+            null_as_default,
+            omit_if_default,
+        } = policy(field)?;
+        let ident = field.ident.as_ref().expect("named field");
+        let key = name.unwrap_or_else(|| LitStr::new(&ident.unraw().to_string(), ident.span()));
+        if !keys.insert(key.value()) {
+            return Err(Error::new_spanned(key, "duplicate JSON key"));
+        }
+        let omit_none = !none.unwrap_or(required || default.is_some());
+        let explicit_none = none.is_some();
+        let fallback = default.as_ref().map(|n| quote!(,#n));
+        field.attrs.push(syn::parse_quote!(#[__schema_json(#key,#required,#omit_none,#null_as_default,#omit_if_default,#three_state,#explicit_none #fallback)]));
+        let ty = &field.ty;
+        let slot = format_ident!("__slot_{index}");
+        let decode = quote!(<#ty as #json::Decode<'de>>);
+        let encode = quote!(<#ty as #json::Encode>);
+        let mut validate = if three_state {
+            quote!(::core::assert!(depth == 2, "three_state requires Option<Option<T>>");)
+        } else if none.is_some() {
+            quote!(::core::assert!(depth == 1, "none requires Option<T>");)
+        } else {
+            quote!(::core::assert!(depth <= 1, "nested options require #[json(three_state)]");)
+        };
+        let mut read = quote!(#decode::decode_field(value)?);
+        let mut write = quote!(#encode::encode_field(&self.#ident,object,#key,#omit_none)?;);
+        let resolved = if let Some(n) = default {
+            let wide = n.base10_parse::<u128>()?;
+            let value = quote!(<#ty as #json::UnsignedDefault>::from_default(#wide));
+            validate.extend(quote!(::core::assert!(#wide <= <#ty as #json::UnsignedDefault>::MAX,"JSON default exceeds field range");));
+            if null_as_default {
+                validate
+                    .extend(quote!(::core::assert!(depth == 0,"null_as_default would lose None");));
+                read = quote!(if value.starts_null() {value.null()?; #value} else {#read});
+            }
+            if omit_if_default {
+                write = quote!(if self.#ident != #value {#write});
+            }
+            quote!(#slot.unwrap_or_else(|| #value))
+        } else if required {
+            quote!(#slot.ok_or_else(||object.missing(#key))?)
+        } else {
+            quote!(#slot.or_else(#decode::missing).ok_or_else(||object.missing(#key))?)
+        };
+        let check = quote!(const {let depth=#encode::OPTION_DEPTH; #validate};);
+        if concrete {
+            checks.extend(quote!({let depth=#encode::OPTION_DEPTH; #validate}));
+        } else {
+            writes.extend(check);
+            declarations.extend(quote!(const {let depth=#decode::OPTION_DEPTH; #validate};));
+        }
+        declarations.extend(quote! {let mut #slot=::core::option::Option::None;});
+        reads.extend(quote! {#key=>{#slot=::core::option::Option::Some(#read);},});
+        writes.extend(write);
+        init.extend(quote!(#ident:#resolved,));
+    }
+    Ok(Generated {
+        checks,
+        declarations,
+        reads,
+        writes,
+        init,
+    })
 }

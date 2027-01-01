@@ -90,3 +90,47 @@ fn concrete_uses_and_recursion() {
             .id()
     );
 }
+
+#[test]
+fn update_matches_published_presence() {
+    use contract_fixture::Update;
+    let graph = Update::schema();
+    let root = graph.root();
+    let [Representation::Json(fields)] = root.representations() else {
+        panic!()
+    };
+    assert_eq!(
+        root.field("name")
+            .unwrap()
+            .ty()
+            .arguments()
+            .next()
+            .unwrap()
+            .kind(),
+        Kind::Text
+    );
+    assert!(fields[0].omit_none && !fields[0].required);
+    assert!(fields[1].three_state && fields[1].omit_none);
+    assert!(fields[2].omit_if_default && !fields[2].omit_none);
+    assert!(fields[3].required && !fields[3].omit_none);
+    assert!(fields[4].null_as_default);
+    let value: Update = json::decode(br#"{"source":null,"name":null,"delay":null}"#).unwrap();
+    assert_eq!(
+        value,
+        Update {
+            name: None,
+            actor: None,
+            retries: Some(3),
+            source: None,
+            delay: 0
+        }
+    );
+    assert_eq!(json::encode(&value).unwrap(), br#"{"source":null}"#);
+    let bytes = br#"{"name":"","actor":null,"retries":null,"source":7,"delay":1}"#;
+    let value: Update = json::decode(bytes).unwrap();
+    assert_eq!(value.actor, Some(None));
+    assert_eq!(value.retries, None);
+    assert_eq!(json::encode(&value).unwrap(), bytes);
+    assert!(json::decode::<Update>(br#"{"source":null,"delay":nulx}"#).is_err());
+    assert!(json::decode::<Update>(b"{}").is_err());
+}

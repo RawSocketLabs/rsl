@@ -4,6 +4,23 @@ use alloc::{borrow::Cow, collections::BTreeSet, string::String, vec::Vec};
 
 /// Decode one value with optional borrows from the original input.
 pub trait Decode<'de>: Sized {
+    /// Number of consecutive option wrappers at this use.
+    #[doc(hidden)]
+    const OPTION_DEPTH: usize = 0;
+
+    /// Value for a missing field without an explicit policy.
+    #[doc(hidden)]
+    #[must_use]
+    fn missing() -> Option<Self> {
+        None
+    }
+
+    /// A present object member can carry one more state than a standalone value.
+    #[doc(hidden)]
+    fn decode_field(input: Decoder<'de, '_>) -> Result<Self, DecodeError> {
+        Self::decode(input)
+    }
+
     /// Consume the entire supplied slot or return an error.
     ///
     /// # Errors
@@ -415,5 +432,33 @@ impl<'de, T: Decode<'de>> Decode<'de> for Vec<T> {
             }
             Ok(items)
         })
+    }
+}
+
+impl<'de, T: Decode<'de>> Decode<'de> for Option<T> {
+    const OPTION_DEPTH: usize = T::OPTION_DEPTH + 1;
+
+    fn missing() -> Option<Self> {
+        Some(None)
+    }
+
+    fn decode_field(input: Decoder<'de, '_>) -> Result<Self, DecodeError> {
+        if T::OPTION_DEPTH == 0 {
+            Self::decode(input)
+        } else {
+            T::decode(input).map(Some)
+        }
+    }
+
+    fn decode(input: Decoder<'de, '_>) -> Result<Self, DecodeError> {
+        if T::OPTION_DEPTH != 0 {
+            return input.read(|r| Err(r.error(ErrorKind::Expected("three_state object field"))));
+        }
+        if input.starts_null() {
+            input.null()?;
+            Ok(None)
+        } else {
+            T::decode(input).map(Some)
+        }
     }
 }

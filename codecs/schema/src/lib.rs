@@ -57,6 +57,10 @@ pub trait Schema: Sized + 'static {
     /// Logical category.
     const KIND: Kind = Kind::Struct;
 
+    /// Consecutive option wrappers for validating generic field mappings.
+    #[doc(hidden)]
+    const OPTION_DEPTH: usize = 0;
+
     /// Resolved mappings supplied by participating codecs.
     const REPRESENTATIONS: &'static [Representation] = &[];
 
@@ -82,6 +86,12 @@ pub enum Kind {
     /// An unsigned integer of the given width in bits.
     Unsigned(u32),
 
+    /// One nullable value, with the inner type as its argument.
+    Optional,
+
+    /// UTF-8 text.
+    Text,
+
     /// Variable-length sequence.
     Sequence,
 }
@@ -97,6 +107,24 @@ macro_rules! unsigned {
 }
 
 unsigned!(u8, u16, u32, u64, u128);
+
+impl Schema for alloc::string::String {
+    const NAME: &'static str = "String";
+    const KIND: Kind = Kind::Text;
+    fn describe(_: &mut Fields<'_>) {}
+}
+
+impl<T: Schema> Schema for Option<T> {
+    const NAME: &'static str = "Option";
+    const KIND: Kind = Kind::Optional;
+    const OPTION_DEPTH: usize = T::OPTION_DEPTH + 1;
+    fn declaration() -> TypeId {
+        TypeId::of::<Option<()>>()
+    }
+    fn describe(fields: &mut Fields<'_>) {
+        fields.argument::<T>();
+    }
+}
 
 impl<T: Schema> Schema for Vec<T> {
     const NAME: &'static str = "Vec";
@@ -117,8 +145,9 @@ pub enum Representation {
     Json(&'static [JsonField]),
 }
 
-/// JSON mapping of one logical field. The writer always emits the key.
+/// JSON mapping of one logical field.
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // Independent JSON field policies.
 pub struct JsonField {
     /// Rust field name in the owning type.
     pub field: &'static str,
@@ -126,8 +155,23 @@ pub struct JsonField {
     /// Decoded object key used in both directions.
     pub key: &'static str,
 
-    /// Missing-key fallback. None means required. Null is never a fallback.
+    /// Unsigned fallback for an absent key.
     pub default: Option<u128>,
+
+    /// Reject a missing key.
+    pub required: bool,
+
+    /// Omit the key for outer None.
+    pub omit_none: bool,
+
+    /// Interpret explicit null as the unsigned fallback.
+    pub null_as_default: bool,
+
+    /// Suppress a value equal to the declared fallback.
+    pub omit_if_default: bool,
+
+    /// A present null clears the inner option.
+    pub three_state: bool,
 }
 
 /// Opaque position within one graph. Never persist this as a contract ID.

@@ -148,3 +148,30 @@ impl fmt::Display for DecodeError {
 }
 
 impl core::error::Error for DecodeError {}
+
+/// Unsigned literals accepted in generated field defaults.
+#[doc(hidden)]
+pub trait UnsignedDefault: PartialEq {
+    /// Maximum representable default.
+    const MAX: u128;
+    /// Convert a range-checked default.
+    fn from_default(value: u128) -> Self;
+}
+
+macro_rules! defaults {
+    ($($ty:ty),*) => {$(
+        impl UnsignedDefault for $ty {
+            const MAX: u128 = <$ty>::MAX as u128;
+            fn from_default(value: u128) -> Self {
+                Self::try_from(value).expect("range checked JSON default")
+            }
+        }
+        impl UnsignedDefault for Option<$ty> {
+            const MAX: u128 = <$ty>::MAX as u128;
+            fn from_default(value: u128) -> Self {
+                Some(<$ty>::from_default(value))
+            }
+        }
+    )*};
+}
+defaults!(u8, u16, u32, u64, u128);

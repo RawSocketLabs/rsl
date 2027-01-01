@@ -16,7 +16,7 @@ error: duplicate JSON key
 19 |     #[json(name = "id")]
    |                   ^^^^
 
-error: unsupported or conflicting JSON option, expected name and either required or default
+error: unsupported or conflicting JSON option
   --> tests/ui/invalid.rs:25:22
    |
 25 |     #[json(required, default = 3)]

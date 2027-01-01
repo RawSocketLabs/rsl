@@ -23,7 +23,7 @@ in a separate policy change. An explicit empty list retires every version.
 The checker compares both directions against the accepted support list and
 continues checking retired field IDs across the entire history.
 
-A JSON mapping lists all emitted keys in order. Readers reject null, require
+A JSON mapping lists keys in writer order. Format 1 readers reject null, require
 keys with a null default, substitute integer defaults for absent keys and
 validate then skip unknown fields. A null mapping means logical coverage only.
 Widths and units belong to logical fields. Renaming a Rust member while
@@ -33,6 +33,21 @@ The checker verifies declared semantics. It cannot infer a change of business
 meaning under an identical ID and mapping. Review such edits explicitly.
 Local byte limits are uncovered. Custom conversion evidence and published
 resource guarantees require later snapshot formats.
+
+## JSON presence
+
+Format 2 records text and option nodes and stores extra field policies under
+`presence`. Existing mappings without this extension retain their original
+bytes. A plain `Option<T>` accepts missing or null and omits `None`. Use
+`#[json(required)]` to require a nullable key or `#[json(none = null)]` to
+write it even when missing on input. Only `#[json(three_state)]` permits
+`Option<Option<T>>` on a field. The outer option controls omission.
+
+An unsigned default applies to missing keys. On a scalar, `null_as_default`
+also accepts null. On an option, null always means `None`. Only
+`omit_if_default` suppresses the default value. The checker compares possible
+omissions against required keys in both directions and checks that shared
+missing and null inputs keep their meanings. See the Update fixture.
 
 ## Shared declarations
 
