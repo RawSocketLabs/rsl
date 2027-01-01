@@ -1258,6 +1258,20 @@ encodes track 0 of talk.mp4
 - A saved plan keeps the requested bound in `request.task.width` and
   the encoded dimensions in `expected.result.tracks[0].setups[0]`.
 
+### Check resized pictures locally
+
+From the workspace root, build the program and both direct encoders.
+These optional checks use PyAV and FFmpeg to decode, and NumPy to
+calculate each output sample from the exact overlaps of the input and
+output cells. The generated cases need libvpx and the AV1 comparison
+also uses libaom.
+
+```sh
+cargo build --release -p media-cli --bin rmedia -p media-h264 --example encode -p media-av1 --example av1_encode
+uv run media/scripts/videocheck.py target/release --generate --width 81
+uv run media/scripts/videocheck.py target/release --generate --width 81 --video av1 --aom
+```
+
 ## Convert video to AV1
 
 To encode video as AV1 and keep the AAC packets from an MP4, use `--video av1 --audio copy`.

@@ -10,6 +10,7 @@ Pass their parent directory (usually target/release). Use --generate to add
 8 and 10 bit synthetic inputs produced by libx264, libx265, libvpx and SVT-AV1.
 The 10-bit and odd-sized VP9 cases use the system ffmpeg with libvpx.
 With --video av1, --aom checks every file with libaom as well as dav1d.
+Add --width 81 to compare resized output against exact pixel overlap matrices.
 All generated files are temporary. No network access or external clips needed.
 """
 
@@ -89,13 +90,71 @@ def generated(folder, codec):
             yield path
 
 
-def decoded(path, interval=None):
+def dimensions(w, h, limit, even):
+    if limit is None or w <= limit:
+        return w, h
+    unit = 2 if even else 1
+    width = limit // unit * unit
+    rows = floor(Fraction(width * h, unit * w) + Fraction(1, 2))
+    return width, min(h // unit, max(1, rows)) * unit
+
+
+def overlaps(before, after, step, center):
+    """Intersect every pair of cells. Coordinates are in half-luma samples."""
+    def edges(length, multiplier):
+        count = ceil(Fraction(length, step))
+        return (2 * step * np.arange(count + 1, dtype=np.int64) + center - step) * multiplier
+
+    # Place the grids over the same extent. Extend the two outer
+    # cells when the mapped footprint continues past the source.
+    original = edges(before, after)
+    scaled = edges(after, before)
+    original[0] = min(original[0], scaled[0])
+    original[-1] = max(original[-1], scaled[-1])
+    left = np.maximum(original[None, :-1], scaled[:-1, None])
+    right = np.minimum(original[None, 1:], scaled[1:, None])
+    weights = np.maximum(right - left, 0)
+    if not np.all(weights.sum(axis=1) == 2 * step * before):
+        raise ValueError("incomplete reference coverage")
+    return weights
+
+
+def samples(frame, size, location):
+    """Apply the reference area matrices directly to native PyAV planes."""
+    if frame.format.name == "yuv420p10le":
+        dtype = np.dtype("<u2")
+        factor, divisor = (255, 1023) if frame.color_range == 2 else (1, 4)
+    elif frame.format.name in ("yuv420p", "yuvj420p"):
+        dtype = np.dtype("u1")
+        factor, divisor = 1, 1
+    else:
+        raise ValueError(f"unexpected pixel format {frame.format.name}")
+    # FFmpeg's chroma locations in order from unspecified through bottom.
+    center = [(1, 2), (1, 2), (2, 2), (1, 1), (2, 1), (1, 3), (2, 3)][location]
+    parts = []
+    for i, plane in enumerate(frame.planes):
+        values = np.frombuffer(plane, dtype).reshape(plane.height, -1)[:, :plane.width]
+        area = 1
+        if size != (frame.width, frame.height):
+            step, (x, y) = (1, (1, 1)) if i == 0 else (2, center)
+            across = overlaps(frame.width, size[0], step, x)
+            down = overlaps(frame.height, size[1], step, y)
+            values = down @ values @ across.T
+            area = down[0].sum() * across[0].sum()
+        denominator = divisor * area
+        rounded = (values.astype(np.int64) * factor + denominator // 2) // denominator
+        parts.append(np.minimum(255, rounded).astype(np.uint8).tobytes())
+    return b"".join(parts)
+
+
+def decoded(path, interval=None, *, limit=None, even=False):
     """Presentation times and pixels, rounded only when converting deeper inputs."""
     with av.open(str(path)) as movie:
         video = movie.streams.video[0]
         video.codec_context.thread_count = 1
         pixels, times = [], []
-        color = None
+        color = size = None
+        vp9 = video.codec_context.codec.canonical_name == "vp9"
         for frame in movie.decode(video):
             if frame.is_corrupt or frame.pts is None:
                 raise ValueError(f"{path.name}: unusable picture {len(pixels)}")
@@ -105,6 +164,10 @@ def decoded(path, interval=None):
                 frame.color_range or 1, frame.colorspace, frame.color_trc, frame.color_primaries,
                 frame.chroma_location,
             )
+            # The VP9 fixtures use top-left chroma. FFmpeg can leave
+            # this unset if the container does not specify a location.
+            if vp9 and not picture_color[4]:
+                picture_color = (*picture_color[:4], 3)
             if color is not None and picture_color != color:
                 raise ValueError(f"{path.name}: unexpected color change")
             color = picture_color
@@ -112,30 +175,15 @@ def decoded(path, interval=None):
                 raise ValueError(f"{path.name}: expected 10 bits, got {frame.format.name}")
             if (interval is not None or path.stem.endswith("-8")) and frame.format.name not in ("yuv420p", "yuvj420p"):
                 raise ValueError(f"{path.name}: expected 8 bits, got {frame.format.name}")
-            if frame.width % 2 or frame.height % 2:
-                image = np.frombuffer(av1encode.visible(frame, frame.width, frame.height), np.uint8)
-            else:
-                image = frame.to_ndarray()
-            if frame.format.name == "yuv420p10le":
-                if frame.color_range == 2:
-                    image = (image.astype(np.uint32) * 255 + 511) // 1023
-                else:
-                    image = np.minimum(255, (image + 2) // 4)
-            elif frame.format.name not in ("yuv420p", "yuvj420p"):
-                raise ValueError(f"{path.name}: unexpected pixel format {frame.format.name}")
-            pixels.append(image.astype(np.uint8).tobytes())
+            size = dimensions(frame.width, frame.height, limit, even)
+            pixels.append(samples(frame, size, color[4]))
             times.append(frame.time_base * frame.pts)
             last = frame.time_base * frame.duration
         if not times or not last:
             raise ValueError(f"{path.name}: no display interval")
         times.append(times[-1] + last)
-        codec = video.codec_context
-        # The VP9 4:2:0 fixtures use top-left chroma. FFmpeg reports
-        # no location when the container omits it.
-        if codec.codec.canonical_name == "vp9" and not color[4]:
-            color = (*color[:4], 3)
         origin = Fraction(movie.start_time, av.time_base) if movie.start_time is not None else times[0]
-        return codec.width, codec.height, pixels, [t - origin for t in times], color
+        return *size, pixels, [t - origin for t in times], color
 
 
 def select(pixels, times, start, end):
@@ -280,8 +328,8 @@ def check_aom(path, expected, tick):
     h264encode.compare(f"{path.name} libaom", samples, b"".join(expected))
 
 
-def check(build, folder, source, codec, aom):
-    w, h, pixels, times, color = decoded(source)
+def check(build, folder, source, codec, aom, width):
+    w, h, pixels, times, color = decoded(source, limit=width, even=codec == "h264")
     source_tick, times = timeline(source, times)
     files = pictures = samples = 0
     av1 = codec == "av1"
@@ -295,6 +343,8 @@ def check(build, folder, source, codec, aom):
         cases.append(("wait", 23, 4))
     for cut, qp, interval in cases:
         options = ["--video-only", codec, "--quantizer", str(qp), "--key-interval", str(interval)]
+        if width is not None:
+            options.extend(["--width", str(width)])
         if cut == "first":
             options.extend(["--from", "0.032", "--to", "0.81"])
             frames, boundaries = select(pixels, times, Fraction(32, 1000), Fraction(81, 100))
@@ -343,9 +393,12 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("--video", choices=("h264", "av1"), default="h264")
+    parser.add_argument("--width", type=int, help="maximum video width in pixels")
     parser.add_argument("--generate", action="store_true")
     parser.add_argument("--aom", action="store_true")
     args = parser.parse_args()
+    if args.width is not None and not (1 + (args.video == "h264") <= args.width <= 0xffffffff):
+        parser.error("expected a positive u32 width, at least 2 for H.264")
     if args.aom and args.video != "av1":
         parser.error("--aom needs --video av1")
     clips = Path(__file__).resolve().parents[1] / "media/tests/clips"
@@ -358,7 +411,7 @@ def main():
         counts = []
         for source in sources:
             try:
-                counts.append(check(args.build, folder, source, args.video, args.aom))
+                counts.append(check(args.build, folder, source, args.video, args.aom, args.width))
             except Exception as error:
                 error.add_note(f"{source.name} to {args.video}")
                 raise

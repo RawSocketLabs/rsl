@@ -507,6 +507,7 @@ cargo build --release -p media-h264 --example encode --example decode
 uv run media/scripts/h264encode.py target/release/examples --openh264 --quality
 cargo build --release -p media-cli
 uv run media/scripts/videocheck.py target/release --generate  # compare rmedia video with a direct encode of independently decoded samples
+uv run media/scripts/videocheck.py target/release --generate --width 81  # 80-pixel H.264, native-depth area averages
 uv run media/scripts/hlscheck.py target/release/rmedia --gstreamer  # local HTTP ranges in MP4 and TS, PyAV and GStreamer
 uv run media/scripts/dashcheck.py target/release/rmedia --large --aac --gstreamer --seek-python /usr/bin/python3  # HTTP packets, segment starts, PCM, pictures and seeks
 uv run media/scripts/srtcheck.py target/release/rmedia --ipv6  # transport bytes, lost packets, final delivery and decoded pictures
@@ -523,6 +524,7 @@ media/scripts/h264pictures.py --random 10000   # and decode streams that the scr
 cargo build --release -p media-av1 --example headers --example av1_encode --example decode
 uv run media/scripts/av1encode.py target/release/examples --aom --quality
 uv run media/scripts/videocheck.py target/release --video av1 --generate --aom  # MP4, fragments, Matroska and WebM with dav1d and libaom
+uv run media/scripts/videocheck.py target/release --video av1 --generate --aom --width 81  # odd width, including exact lossless samples
 uv run media/scripts/soundcheck.py target/release/rmedia --video av1  # MP4 with copied audio
 media/scripts/av1check.py target/release/examples/headers "$TMPDIR/av1" --random 3000    # media-av1 must read what ffmpeg does
 media/scripts/av1pictures.py target/release/examples/decode "$TMPDIR/av1p" --random 3000    # and decode what dav1d does
