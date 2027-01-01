@@ -16,10 +16,12 @@ use crate::output::Output;
 use crate::scan::Scan;
 use crate::{Caveat, ErrorKind, Hidden, Matroska, Source};
 
+mod aac;
 mod from_mp4;
 mod losses;
 mod transport;
 
+pub use aac::AacStream;
 pub(crate) use from_mp4::FromMp4;
 pub use transport::AvcStream;
 

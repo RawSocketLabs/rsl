@@ -109,7 +109,13 @@
 //! The first picture carries its parameter sets. The receiver needs the
 //! negotiated payload type and `packetization-mode=1`.
 //!
-//! For audio, [`Selection::prepare_opus`] checks a complete mono or stereo
+//! For MP4 audio, [`Selection::prepare_aac`] checks one AAC-LC track. Use
+//! [`AacStream::audio_specific_config`] to signal its original setup and
+//! [`AacStream::send_aac`] for one raw frame per AAC-hbr RTP packet.
+//! Before opting into [`AacStream::include_trimmed`], check how many samples
+//! are excluded by the edit list and final sample duration.
+//!
+//! For Ogg audio, [`Selection::prepare_opus`] checks a complete mono or stereo
 //! Ogg Opus track. [`OpusStream::send_opus`] sends one original packet per
 //! datagram, with a 48 kHz sample clock. RTP cannot tell a player to skip
 //! samples at either end. Inspect the trim counts before explicitly allowing
@@ -329,7 +335,7 @@ pub use mpegts::{ElementaryPlan, MpegTs, MpegTsFault};
 pub use note::{Coverage, Fault, Note};
 pub use ogg::{Ogg, OggFault, OggStream, OpusStream};
 pub use plan::{Caveat, Hidden, Plan};
-pub use remux::AvcStream;
+pub use remux::{AacStream, AvcStream};
 pub use rtp;
 pub use selection::Selection;
 pub use show::Plain;

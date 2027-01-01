@@ -1,6 +1,7 @@
 //! Opens small clips made with ffmpeg, as they are and with a few bytes changed. The expected values are
 //! those that ffprobe gives, unless a test says otherwise.
 
+mod aac_rtp;
 mod clip;
 mod codec_string;
 mod codecs;

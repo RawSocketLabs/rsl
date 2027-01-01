@@ -48,6 +48,10 @@ and makes thumbnails of video and images.
   `send_h264` schedules by decode time and byte position, stamps by presentation time and
   marks just the last packet of each access unit. MPEG-TS clock lead and the 700 ms interval
   restriction apply only to program output.
+  `Selection::prepare_aac` in `media/src/remux/aac.rs` accepts a continuous MP4 AAC-LC
+  track at 44.1 or 48 kHz. It retains the complete codec setup and sends a single raw
+  access unit per marked AAC-hbr packet. The edit and shortened last sample duration
+  jointly determine the hidden samples. Require `include_trimmed` before sending them.
   `Selection::prepare_opus` in `media/src/ogg/stream.rs` stages a complete Ogg Opus
   track for direct RTP. It checks every packet and page position without the recovery
   heuristics used for decoding. Each packet gets its own timestamp on the 48 kHz

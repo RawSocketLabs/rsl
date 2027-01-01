@@ -295,6 +295,44 @@ pub enum ErrorKind {
     #[error("choose an RTP payload type from 96 through 127 for H.264, got {0}")]
     H264PayloadType(u8),
 
+    /// AAC packet copy needs a complete MPEG-4 audio track.
+    #[error("select one complete AAC-LC track from MP4 or MOV without a range")]
+    AacRtpInput,
+
+    /// The setup cannot be signaled by the supported AAC-hbr mapping.
+    #[error("AAC RTP needs one mono or stereo AAC-LC configuration at 44100 or 48000 Hz")]
+    AacRtpConfig,
+
+    /// The file cannot be represented as one run of complete raw AAC frames.
+    #[error("AAC RTP needs continuous 1024-sample frames and one sample-aligned playback interval")]
+    AacRtpTiming,
+
+    /// The session needs a dynamic payload type for MPEG4-GENERIC.
+    #[error("choose an RTP payload type from 96 through 127 for AAC, got {0}")]
+    AacPayloadType(u8),
+
+    /// The largest AAC frame must fit a single RTP packet.
+    #[error("AAC needs at least {needed} bytes per RTP datagram, got {available}")]
+    AacBudget {
+        /// Largest packet including both headers.
+        needed: u16,
+
+        /// Maximum bytes the caller can send.
+        available: u16,
+    },
+
+    /// RTP cannot convey a file's edits or the shortened last sample duration.
+    #[error(
+        "RTP would expose {before} leading and {after} trailing samples per channel hidden by MP4"
+    )]
+    AacTrimmed {
+        /// Encoded samples before the playback interval.
+        before: u64,
+
+        /// Encoded samples after the playback interval.
+        after: u64,
+    },
+
     /// Opus packet copy needs one complete Ogg Opus track.
     #[error("select one complete Ogg Opus track without a range")]
     OpusRtpInput,
