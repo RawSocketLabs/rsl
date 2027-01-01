@@ -225,6 +225,17 @@ impl Totals {
             return Err(Fault::Text);
         }
         format.check_plain(text)?;
+        self.cue(format, out, output, |out| format.text(out, text))
+    }
+
+    /// Write the common framing only after validation of the entire body.
+    pub(super) fn cue(
+        &mut self,
+        format: SubtitleFormat,
+        out: &mut String,
+        output: Option<Range<u64>>,
+        body: impl FnOnce(&mut String),
+    ) -> Result<(), Fault> {
         let Some(span) = &output else {
             return Ok(());
         };
@@ -237,7 +248,7 @@ impl Totals {
         }
         format.times(out, span);
         out.push('\n');
-        format.text(out, text);
+        body(out);
         out.push_str("\n\n");
         self.record(output, out)
     }
@@ -341,14 +352,19 @@ impl SubtitleFormat {
             Self::WebVtt => {
                 // A literal arrow, tag or entity must not change cue syntax.
                 for ch in text.chars() {
-                    match ch {
-                        '&' => out.push_str("&amp;"),
-                        '<' => out.push_str("&lt;"),
-                        '>' => out.push_str("&gt;"),
-                        c => out.push(c),
-                    }
+                    escape(out, ch);
                 }
             }
         }
+    }
+}
+
+/// Append one literal character to the body of a `WebVTT` cue.
+pub(super) fn escape(out: &mut String, ch: char) {
+    match ch {
+        '&' => out.push_str("&amp;"),
+        '<' => out.push_str("&lt;"),
+        '>' => out.push_str("&gt;"),
+        c => out.push(c),
     }
 }

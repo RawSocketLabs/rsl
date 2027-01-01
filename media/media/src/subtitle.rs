@@ -68,8 +68,8 @@ pub enum SubtitleFault {
     #[error("expected a complete MP4 text track with readable sample tables")]
     Movie,
 
-    /// The sample description is not a plain local text setup.
-    #[error("expected one self-contained tx3g sample description for plain text")]
+    /// The sample description is not a local text setup we can represent.
+    #[error("expected one supported self-contained tx3g sample description")]
     Description,
 
     /// A sample would interrupt another one or fall outside the declared presentation.
@@ -84,9 +84,13 @@ pub enum SubtitleFault {
     #[error("expected a byte count and valid UTF-8 or BOM-marked UTF-16 text")]
     Sample,
 
-    /// Extra sample boxes would be lost by exporting just the string.
-    #[error("tx3g sample modifiers such as styling or karaoke cannot be exported as plain text")]
+    /// Extra boxes would be lost in the requested subtitle syntax.
+    #[error("unsupported tx3g modifiers, use WebVTT for bold, italic and underline")]
     Modifiers,
+
+    /// An emphasis run is malformed or changes attributes we cannot carry.
+    #[error("expected ordered tx3g styles within the text, keeping the font, size and color")]
+    Style,
 
     /// The track has an unsupported setup or frame packing.
     #[error("expected Matroska text with no transformations except a stripped header")]
@@ -236,11 +240,13 @@ impl Selection<'_> {
     /// # }
     /// ```
     ///
-    /// A plain MP4 `tx3g` track exports its text, without the default font,
-    /// colors or layout. Empty samples clear the display. Apply the track's
-    /// edit list before taking the requested range. Refuse per-sample styles,
-    /// other modifiers and edits beyond a single normal-speed play after
-    /// an optional empty edit.
+    /// MP4 `tx3g` exports text and carries default and per-sample bold, italic
+    /// and underline into `WebVTT`. Style offsets count Unicode scalars before
+    /// line endings are normalized. Style runs must be ordered, disjoint and
+    /// preserve the default font, size and color. Styled tracks require
+    /// `WebVTT`. Other sample modifiers are unsupported. Empty samples clear
+    /// the display. The track's edit list applies before clipping and supports
+    /// one normal-speed play after an optional empty edit.
     ///
     /// A [range](Selection::range) clips cues at both ends and shifts
     /// them to the start of the range. Keep initial gaps and Matroska

@@ -1,6 +1,7 @@
 //! Play local MP4 timed text on the movie clock before applying the requested range.
 
 mod sample;
+mod style;
 
 use std::io::{self, Write};
 use std::ops::Range;
@@ -9,7 +10,7 @@ use std::path::Path;
 use media_isobmff::{Movie, Samples, Track};
 use media_types::{Clock, Edit, Packet};
 
-use super::{Selected, SubtitleFault as Fault, Totals};
+use super::{Selected, SubtitleFault as Fault, SubtitleFormat, Totals};
 use crate::exact::Exact;
 use crate::input::Input;
 use crate::note::Notes;
@@ -54,7 +55,7 @@ impl Selected {
         if count > bytes_left / 2 {
             return Err(refused(at, Fault::Movie));
         }
-        sample::description(track).map_err(|kind| refused(at, kind))?;
+        let default = sample::description(track, self.format).map_err(|kind| refused(at, kind))?;
         let mut playback = Playback::new(&movie.movie, track).map_err(|kind| refused(at, kind))?;
         let mut text = String::new();
         let mut totals = Totals::default();
@@ -65,7 +66,8 @@ impl Selected {
                 extent(&movie, &packet, &mut bytes_left).map_err(|kind| refused(at, kind))?;
             let offset = bytes.start;
             let data = input.get(bytes).map_err(|e| reading(e.into()))?;
-            let value = sample::decode(data).map_err(|kind| refused(offset, kind))?;
+            let value =
+                sample::decode(data, default, self.format).map_err(|kind| refused(offset, kind))?;
             let span = playback
                 .advance(&packet, value.is_none())
                 .map_err(|kind| refused(offset, kind))?;
@@ -73,9 +75,17 @@ impl Selected {
             if let Some(value) = value {
                 text.clear();
                 let output = span.and_then(|s| self.window.keep(&s));
-                totals
-                    .plain(self.format, &mut text, output, &value)
-                    .map_err(|kind| refused(offset, kind))?;
+                match value {
+                    sample::Text::Plain(body) => {
+                        totals.plain(self.format, &mut text, output, &body)
+                    }
+                    sample::Text::WebVtt(body) => {
+                        totals.cue(SubtitleFormat::WebVtt, &mut text, output, |s| {
+                            s.push_str(&body);
+                        })
+                    }
+                }
+                .map_err(|kind| refused(offset, kind))?;
                 out.write_all(text.as_bytes())
                     .map_err(|e: io::Error| Error::new(Action::Write, path, e))?;
             }
@@ -101,7 +111,7 @@ fn extent(movie: &Mp4, packet: &Packet, budget: &mut u64) -> Result<Range<u64>, 
         return Err(Fault::Movie);
     }
     let len = bytes.end - bytes.start;
-    if len > 2 + u64::from(u16::MAX) {
+    if len > sample::MAX_BYTES {
         return Err(Fault::Modifiers);
     }
     *budget = budget.checked_sub(len).ok_or(Fault::Movie)?;

@@ -149,7 +149,7 @@ fn check_entry_extensions_and_the_sample_clock() {
         )
         .clip()
     };
-    for index in [11, 26, 32, 45, 50] {
+    for index in [11, 26, 45, 50] {
         let mut head = entry();
         head[index] = 2;
         assert_eq!(refused(&file(head)), Fault::Description, "{index}");
@@ -202,4 +202,133 @@ fn visible_end_must_fit_the_movie_and_track_durations_after_editing() {
         clip.0[i..i + 4].copy_from_slice(&1549_u32.to_be_bytes());
         assert_eq!(refused(&clip), Fault::Timeline);
     }
+}
+
+fn styled(data: &[u8], ranges: &[(u16, u16, u8)]) -> Sample {
+    let mut result = sample(100, data);
+    let mut runs = u16::try_from(ranges.len()).unwrap().to_be_bytes().to_vec();
+    for &(start, end, face) in ranges {
+        runs.extend(start.to_be_bytes());
+        runs.extend(end.to_be_bytes());
+        runs.extend([0, 1, face, 16, 255, 255, 255, 255]);
+    }
+    result.body.extend(atom(*b"styl", &runs));
+    result
+}
+
+fn with_default(face: u8, samples: Vec<Sample>) -> super::Clip {
+    let mut head = entry();
+    head[32] = face;
+    let track = Strip::new(*b"text", atom(*b"tx3g", &head), 1000, samples);
+    Movie::new(1000, [track]).clip()
+}
+
+#[test]
+fn style_offsets_count_scalars_before_line_ending_conversion() {
+    let s = "A🎤e\u{301}é\r\n<&>\u{2028}end";
+    for bytes in [s.as_bytes().to_vec(), utf16(s, true), utf16(s, false)] {
+        let runs = [(1, 2, 2), (4, 5, 1), (6, 10, 7), (11, 14, 4)];
+        let clip = with_default(0, vec![styled(&bytes, &runs)]);
+        let vtt = plan(&clip, SubtitleFormat::WebVtt).unwrap();
+        assert_eq!(
+            text(&vtt),
+            concat!(
+                "WEBVTT\n\n00:00:00.000 --> 00:00:00.100\n",
+                "A<i>🎤</i>e\u{301}<b>é</b>\n",
+                "<b><i><u>&lt;&amp;&gt;</u></i></b>\n<u>end</u>\n\n",
+            )
+        );
+        let srt = plan(&clip, SubtitleFormat::SubRip).unwrap_err();
+        assert!(matches!(
+            srt.kind,
+            ErrorKind::Refused {
+                reason: Refusal::Subtitle {
+                    kind: Fault::Modifiers,
+                    ..
+                },
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn styles_replace_the_default_and_never_inject_markup() {
+    let clip = with_default(
+        1,
+        vec![
+            sample(100, b"one\n<i>\n"),
+            sample(100, b""),
+            styled(b"apple", &[(1, 3, 0), (3, 4, 6)]),
+        ],
+    );
+    let vtt = plan(&clip, SubtitleFormat::WebVtt).unwrap();
+    assert_eq!(
+        text(&vtt),
+        concat!(
+            "WEBVTT\n\n00:00:00.000 --> 00:00:00.100\n<b>one</b>\n<b>&lt;i&gt;</b>\n\n",
+            "00:00:00.200 --> 00:00:00.300\n<b>a</b>pp<i><u>l</u></i><b>e</b>\n\n",
+        )
+    );
+    assert_eq!(
+        refused(&with_default(8, vec![sample(1, b"x")])),
+        Fault::Description
+    );
+}
+
+#[test]
+fn reject_bad_runs_or_changed_appearance_even_after_the_cut() {
+    let mut bad = vec![
+        styled(b"x", &[(1, 0, 1)]),
+        styled(b"xy", &[(0, 2, 1), (1, 2, 2)]),
+        styled("🎤".as_bytes(), &[(0, 2, 2)]),
+        styled(b"x", &[(0, 1, 8)]),
+    ];
+    // Count, font, size, color and alpha.
+    for at in [12, 18, 20, 21, 24] {
+        let mut changed = styled(b"x", &[(0, 1, 2)]);
+        changed.body[at] ^= 1;
+        bad.push(changed);
+    }
+    for last in bad {
+        let clip = with_default(0, vec![sample(1, b"first"), last]);
+        let error = media::spool(&clip.0[..])
+            .unwrap()
+            .keep([0])
+            .range(..Duration::from_millis(1))
+            .subtitles_as(SubtitleFormat::WebVtt)
+            .unwrap_err();
+        assert!(
+            matches!(
+                error.kind,
+                ErrorKind::Refused {
+                    reason: Refusal::Subtitle {
+                        kind: Fault::Style,
+                        ..
+                    },
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+
+    let mut twice = styled(b"x", &[(0, 1, 2)]);
+    twice.body.extend(atom(*b"styl", &[0, 0]));
+    assert_eq!(refused(&with_default(0, vec![twice])), Fault::Modifiers);
+    for bytes in [&b" \nfirst"[..], b"one\n \t", b"two\r\n\n"] {
+        assert_eq!(
+            refused(&with_default(1, vec![sample(1, bytes)])),
+            Fault::Text
+        );
+    }
+}
+
+#[test]
+fn bound_markup_generated_by_many_short_styles() {
+    let ranges = (0..u16::MAX)
+        .map(|i| (i, i + 1, if i % 2 == 0 { 7 } else { 6 }))
+        .collect::<Vec<_>>();
+    let dense = styled(&vec![b'x'; usize::from(u16::MAX)], &ranges);
+    assert_eq!(refused(&with_default(0, vec![dense])), Fault::Size);
 }
