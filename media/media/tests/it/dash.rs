@@ -10,8 +10,8 @@ use crate::movie::Movie;
 use crate::mpegts::avc_track;
 
 #[test]
-fn the_offset_accounts_for_the_output_edit_exactly_once() {
-    for (file, offset) in [("talk.mp4", 0), ("talk.frag.mp4", 2002)] {
+fn the_manifest_alone_removes_the_picture_reordering_delay() {
+    for file in ["talk.mp4", "talk.frag.mp4"] {
         let source = media::open(Clip::path(file)).unwrap();
         let plan = source
             .only(Kind::Video)
@@ -19,7 +19,14 @@ fn the_offset_accounts_for_the_output_edit_exactly_once() {
             .segment_duration(Duration::from_secs(1))
             .prepare()
             .unwrap();
+        let offset = 2002;
         assert_eq!(plan.presentation_time_offset(), offset);
+        let media::Stored::Mp4(stored) = plan.media().result().stored() else {
+            panic!()
+        };
+        assert_eq!(stored.tracks[0].timing.edits, []);
+        let first = stored.samples[0].packets().next().unwrap();
+        assert_eq!((first.dts, first.pts), (Some(0), Some(2002)));
         assert_eq!(plan.media().tracks(), [0]);
         assert_eq!(plan.bandwidth(), 25_887);
         assert_eq!(plan.segments().media.len(), 2);

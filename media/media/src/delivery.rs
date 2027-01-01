@@ -10,10 +10,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use media_isobmff::{Code, Index};
+use media_isobmff::Code;
 use media_types::Segments;
 
 use crate::new_file::NewFile;
+use crate::splice::Finish;
 use crate::{Action, Container, Error, ErrorKind, Kind, Plan, Selection, Stored};
 
 const MP4: &str = "media.mp4";
@@ -192,7 +193,7 @@ impl<'a> Hls<'a> {
         let to = Container::Mp4 {
             fragments: Some(self.interval),
         };
-        Plan::movie(&self.selection, to, Index::finish_streaming)
+        Plan::movie(&self.selection, to, Finish::HLS)
     }
 }
 

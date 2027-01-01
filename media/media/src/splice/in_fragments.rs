@@ -52,13 +52,40 @@ struct Boundary {
     nanos: i128,
 
     /// Fractional nanosecond in units of 1 / rate.
-    remainder: i128,
+    remainder: u128,
 
-    /// Track ticks per second. Both rates in a comparison fit in u32.
-    rate: i128,
+    /// Product of at most two u32 clock rates. Cross products fit in u128.
+    rate: u128,
 }
 
 impl Boundary {
+    /// Add any initial wait before rounding, even when it has a separate
+    /// movie clock. Each product uses at most 64 + 32 + 30 bits, so
+    /// their sum fits in a signed 128-bit numerator.
+    fn of(packet: &Packet, start: i64, clock: Clock, wait: Option<media_types::Span>) -> Self {
+        // An untimed packet is refused when added to the index. Hidden
+        // audio stays with the first audible sample.
+        let ticks = i128::from(packet.dts.unwrap_or(start)) - i128::from(start);
+        let ticks = if packet.pts < Some(start) {
+            ticks.max(0)
+        } else {
+            ticks
+        };
+        let rate = i128::from(clock.ticks_per_second());
+        let (ticks, rate) = if let Some(wait) = wait {
+            let other = i128::from(wait.clock.ticks_per_second());
+            (ticks * other + i128::from(wait.ticks) * rate, rate * other)
+        } else {
+            (ticks, rate)
+        };
+        let scaled = ticks * 1_000_000_000;
+        Self {
+            nanos: scaled.div_euclid(rate),
+            remainder: scaled.rem_euclid(rate).unsigned_abs(),
+            rate: rate.unsigned_abs(),
+        }
+    }
+
     /// A positive interval of at least this many nanoseconds. Compare
     /// the fractions only for a tie, including two times in the same ns.
     fn reaches(self, start: Self, minimum: i128) -> bool {
@@ -81,8 +108,8 @@ pub(super) struct Queue<I: Iterator<Item = Packet>> {
     /// The time of the first packet that is shown.
     start: i64,
 
-    /// When that is on in the new file, in nanoseconds.
-    shows: i128,
+    /// Exact duration of any leading empty edit.
+    wait: Option<media_types::Span>,
 
     /// Whether some of its packets were taken already.
     has_begun: bool,
@@ -438,7 +465,7 @@ impl<'a> Splice<'a> {
                 let is_heard = packet.pts >= Some(queue.start) || !queue.has_begun;
                 (!is_led && is_heard, without_video)
             };
-            let now = || queue.boundary(&packet, time);
+            let now = || Boundary::of(&packet, queue.start, queue.clock, queue.wait);
             let since = since.get_or_insert_with(now);
             if can_start && time - since.nanos >= at_least {
                 let next = now();
@@ -450,7 +477,7 @@ impl<'a> Splice<'a> {
             queue.has_begun = true;
             if lead == Some(place as usize) && queue.packets.peek().is_none() {
                 // The last pictures are decoded a little before the sound that goes with them.
-                *since = queue.boundary(&packet, time);
+                *since = now();
             }
             let refused = |reason| ErrorKind::refused(Some(packet.track), reason);
             index.add(place, &packet).map_err(refused)?;
@@ -462,14 +489,16 @@ impl<'a> Splice<'a> {
 
 impl<'a> Queue<Box<dyn Iterator<Item = Packet> + 'a>> {
     pub(super) fn new(take: &Take<'a>) -> Self {
-        let wait = Lane::wait(&take.edits);
-        let wait = wait.and_then(|wait| wait.ticks_of(Clock::NANOSECONDS));
+        let wait = match take.edits.first() {
+            Some(&Edit::Empty(length)) => Some(length),
+            _ => None,
+        };
         let packets: Box<dyn Iterator<Item = Packet>> = Box::new(take.packets());
         Self {
             packets: packets.peekable(),
             clock: take.lane.clock(),
             start: take.edits.iter().find_map(Edit::start).unwrap_or(0),
-            shows: wait.unwrap_or(0).into(),
+            wait,
             has_begun: false,
         }
     }
@@ -480,31 +509,7 @@ impl<I: Iterator<Item = Packet>> Queue<I> {
     /// the first is that is, so that all of those stay together.
     pub(super) fn next_time(&mut self) -> Option<i128> {
         let next = self.packets.peek()?;
-        let rate = i128::from(self.clock.ticks_per_second());
-        Some(self.shows + Self::scaled(next, self.start).div_euclid(rate))
-    }
-
-    fn boundary(&self, packet: &Packet, nanos: i128) -> Boundary {
-        let rate = i128::from(self.clock.ticks_per_second());
-        let remainder = Self::scaled(packet, self.start).rem_euclid(rate);
-        Boundary {
-            nanos,
-            remainder,
-            rate,
-        }
-    }
-
-    /// Signed nanoseconds multiplied by the track rate. Hidden audio
-    /// must stay with the first audible sample even if decoded earlier.
-    fn scaled(packet: &Packet, start: i64) -> i128 {
-        // An untimed packet is refused when added to the index.
-        let ticks = i128::from(packet.dts.unwrap_or(start)) - i128::from(start);
-        let ticks = if packet.pts < Some(start) {
-            ticks.max(0)
-        } else {
-            ticks
-        };
-        ticks * 1_000_000_000
+        Some(Boundary::of(next, self.start, self.clock, self.wait).nanos)
     }
 }
 

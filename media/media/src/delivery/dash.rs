@@ -8,11 +8,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use media_isobmff::Index;
 use media_types::Segments;
 
 use self::files::Files;
 use crate::show::Plain;
+use crate::splice::Finish;
 use crate::{Action, Container, Error, ErrorKind, Plan, Selection};
 
 const MANIFEST: &str = "index.mpd";
@@ -96,10 +96,11 @@ impl<'a> Dash<'a> {
         let container = Container::Mp4 {
             fragments: Some(self.interval),
         };
-        let (media, mut layout) = Plan::movie(&self.selection, container, Index::finish_streaming)?;
+        let (media, mut layout) = Plan::movie(&self.selection, container, Finish::DASH_AVC)?;
         let (video, offset) = media.dash_video(&mut layout, count)?;
         let first = layout.media.first().ok_or(dash::Error::Empty)?;
         let scale = first.end.clock.ticks_per_second();
+        join_short_fragments(&mut layout, self.interval, scale);
         let mut start = 0;
         let parts: Vec<_> = layout
             .media
@@ -125,6 +126,23 @@ impl<'a> Dash<'a> {
     }
 }
 
+/// The MP4 index may have to split a fragment early to bound its tables
+/// or data offsets. Keep those internal boundaries out of the MPD until
+/// the requested duration has elapsed. The final file can be shorter.
+fn join_short_fragments(layout: &mut Segments, minimum: Duration, scale: u32) {
+    let ticks = (minimum.as_nanos() * u128::from(scale)).div_ceil(1_000_000_000);
+    let mut start = 0;
+    layout.media.dedup_by(|next, current| {
+        if u128::from(current.end.ticks - start) >= ticks {
+            start = current.end.ticks;
+            return false;
+        }
+        current.bytes.end = next.bytes.end;
+        current.end = next.end;
+        true
+    });
+}
+
 /// A checked DASH presentation with a manifest, initialization file and
 /// numbered media segments. A plan returned by [`Dash::prepare`] has no
 /// destination yet. Use [`DashPlan::named`] to choose a directory.
@@ -140,7 +158,7 @@ pub struct DashPlan<To = PathBuf> {
     /// Ranges in the virtual MP4 and times since the start of playback.
     layout: Segments,
 
-    /// Time of the first displayed picture on the edited track clock.
+    /// Time of the first displayed picture on the unedited media clock.
     offset: u64,
 
     /// Peak per-segment bit rate.
@@ -164,7 +182,8 @@ impl<To> DashPlan<To> {
     }
 
     /// Add this many track ticks to a playback time to get the
-    /// corresponding time on the MPD segment timeline.
+    /// corresponding time on the MPD segment timeline. The MPD alone
+    /// accounts for picture reordering delay. The MP4 contains no edits.
     pub const fn presentation_time_offset(&self) -> u64 {
         self.offset
     }
@@ -306,5 +325,37 @@ impl fmt::Display for DashPlan<()> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(MANIFEST)?;
         self.describe(f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use media_types::{Clock, Segment, Segments, Span};
+
+    use super::join_short_fragments;
+
+    #[test]
+    fn forced_splits_do_not_shorten_the_next_dash_file() {
+        let mut layout = Segments::default();
+        layout.initialization = 0..100;
+        let segment =
+            |bytes, ticks| Segment::new(bytes, Span::new(ticks, Clock::per_second(30_000)));
+        layout.media = (1..=5)
+            .map(|i| segment(i * 100..(i + 1) * 100, i * 1001))
+            .collect();
+        join_short_fragments(&mut layout, Duration::from_nanos(33_366_667), 30_000);
+        assert_eq!(
+            layout.media,
+            [
+                segment(100..300, 2002),
+                segment(300..500, 4004),
+                segment(500..600, 5005),
+            ]
+        );
+        join_short_fragments(&mut layout, Duration::MAX, 30_000);
+        assert_eq!(layout.media, [segment(100..600, 5005)]);
+        assert_eq!(layout.initialization, 0..100);
     }
 }

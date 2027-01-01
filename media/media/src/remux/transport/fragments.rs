@@ -90,6 +90,9 @@ impl Plan<Container> {
         let mut packets = movie.samples.iter().flat_map(Samples::packets).peekable();
         let first = packets.peek().ok_or_else(|| refused(Refusal::EmptyFrame))?;
         let timing = &movie.tracks[0].timing;
+        if !timing.edits.is_empty() {
+            return Err(refused(Refusal::Edits));
+        }
         let mut times =
             Pictures::new(first, count, timing.clock, &timing.edits).map_err(refused)?;
         let video = dash::Avc {
@@ -176,7 +179,7 @@ struct Pictures {
     /// Presentation time of the first picture, before movie edits.
     present: i64,
 
-    /// The same presentation time after applying the output edit.
+    /// Presentation time after applying any source edit.
     offset: u64,
 
     /// Length of one picture, in track ticks.

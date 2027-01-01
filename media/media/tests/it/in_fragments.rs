@@ -376,6 +376,20 @@ fn fragments_start_with_keyframes() {
 }
 
 #[test]
+fn the_final_video_decode_time_includes_the_exact_empty_edit() {
+    let video = Strip::video(30, [1; 2]).with_edits(&[[2, u32::MAX, 1 << 16], [2, 0, 1 << 16]]);
+    let clip = Movie::new(30, [video, opus(111)]).clip();
+    let made = Made::in_fragments(&clip, 1000, |source| source.range(..));
+
+    // The final picture decodes at 2/30 + 1/30 = 0.1 s. The final
+    // audio packet at 1.1 s starts a new fragment exactly one second later.
+    assert_eq!(
+        made.fragments(),
+        [vec![(0, 0..2), (1, 0..110)], vec![(1, 110..111)]]
+    );
+}
+
+#[test]
 fn sound_alone_is_divided_by_time() {
     let clip = film(20, 200).clip();
     let made = Made::in_fragments(&clip, 500, |source| source.only(Kind::Audio));

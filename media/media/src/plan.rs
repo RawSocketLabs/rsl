@@ -455,7 +455,7 @@ impl Plan<Container> {
         let plan = match (source.stored(), to) {
             (_, Container::MpegTs) => Self::transport(selection, None).map(|(plan, _)| plan),
             (_, Container::Mp4 { .. } | Container::QuickTime) => {
-                Self::movie(selection, to, |index| Ok((index.finish()?, ()))).map(|(plan, ())| plan)
+                Self::movie(selection, to, Finish::FILE).map(|(plan, ())| plan)
             }
             (Stored::Mp4(stored), Container::Matroska) => {
                 Self::from_mp4(selection, stored, DocType::Matroska, to)

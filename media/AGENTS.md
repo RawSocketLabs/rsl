@@ -248,9 +248,10 @@ and makes thumbnails of video and images.
   and media plan. `media_name()` gives the relative URI for callers writing their own files. Directory output
   stages both files in a private sibling directory and publishes the complete package with an exclusive rename.
   `Dash` (`delivery/dash.rs`) uses the same fragmented MP4 index for a single uncut constant-rate AVC track.
-  `remux/transport/fragments.rs` checks the planned samples, sync flags, IDRs, byte ranges and presentation slots.
-  Segment ends use track ticks relative to the first displayed frame. The manifest adds the post-edit offset
-  once. `DashPlan::write` opens one file at a time and the manifest last. Directory output shares the HLS
+  `remux/transport/fragments.rs` checks the original clock and edits, then the planned samples, sync flags,
+  IDRs, byte ranges and presentation slots. Segment ends use track ticks relative to the first displayed frame.
+  Only DASH AVC omits the validated reordering edit. Its MPD carries the first PTS as the offset for seeking.
+  `DashPlan::write` opens one file at a time and the manifest last. Directory output shares the HLS
   staging and exclusive rename.
   A `Conversion` is the same for sound that is decoded. It goes through the source twice: once to find out how
   long the new file will be and what is wrong with it, and once more to write. `conversion/frames.rs` finds the

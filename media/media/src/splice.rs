@@ -16,7 +16,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use media_isobmff::{Code, Index, Plan as Written, WriteError};
-use media_types::{Clock, Edit, Packet, Span, Track as Timing};
+use media_types::{Clock, Edit, Packet, Segments, Span, Track as Timing};
 
 use crate::exact::Exact;
 use crate::hevc::{Facts, Headers};
@@ -44,7 +44,41 @@ pub(crate) struct Cut {
 
 /// A file needs only the MP4 bytes. Streaming also needs a segment map.
 /// Keep the two return types distinct throughout selection and remuxing.
-pub(crate) type Finish<T> = fn(Index) -> Result<(Written, T), WriteError>;
+pub(crate) struct Finish<T> {
+    /// Write the movie and any additional delivery information.
+    write: fn(Index) -> Result<(Written, T), WriteError>,
+
+    /// Put the initial picture delay in the MPD instead of an edit list.
+    manifest_offset: bool,
+}
+
+impl<T> Finish<T> {
+    fn build(self, index: Index) -> Result<(Written, T), ErrorKind> {
+        (self.write)(index).map_err(|why| ErrorKind::refused(None, why))
+    }
+}
+
+impl Finish<()> {
+    pub(crate) const FILE: Self = Self {
+        write: |index| Ok((index.finish()?, ())),
+        manifest_offset: false,
+    };
+}
+
+impl Finish<Segments> {
+    pub(crate) const HLS: Self = Self {
+        write: Index::finish_streaming,
+        manifest_offset: false,
+    };
+
+    /// Only for a complete AVC track validated by `Selection::dash_samples`.
+    /// A player seeking within a segment can otherwise apply the movie
+    /// edit differently than when it plays from the beginning.
+    pub(crate) const DASH_AVC: Self = Self {
+        write: Index::finish_streaming,
+        manifest_offset: true,
+    };
+}
 
 /// What a new file is made of.
 pub(crate) struct Spliced {
@@ -348,7 +382,12 @@ impl<'a> Splice<'a> {
         let preface = header.movie();
         let prefaces = takes.iter().map(|take| {
             let track = take.lane.described.index;
-            let preface = header.track(track, &take.edits);
+            let edits = if finish.manifest_offset {
+                &[][..]
+            } else {
+                &take.edits
+            };
+            let preface = header.track(track, edits);
             preface.map_err(refused(Some(track)))
         });
         let prefaces = prefaces.collect::<Result<_, _>>()?;
@@ -362,7 +401,7 @@ impl<'a> Splice<'a> {
             Some(at_least) => Self::add_in_fragments(&mut index, &takes, at_least)?,
             None => Self::add_as_stored(&mut index, &takes)?,
         }
-        let (written, layout) = finish(index).map_err(refused(None))?;
+        let (written, layout) = finish.build(index)?;
 
         Self::note_losses(&takes, &written, &mut caveats);
         Ok((
