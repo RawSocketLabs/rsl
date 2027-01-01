@@ -537,6 +537,47 @@ or enforcement of complete nested scopes. When a custom method ignored the
 sink error and returned success, the completion flag detected a missing
 value but lost the original cause. Preserving that cause remains open.
 
+### Resource limits
+
+**Observed.** [XML limits](../../codecs/xml/src/reader.rs) default to 8 MiB
+per document, depth 64, 128 attributes per tag, 100,000 elements and 1 MiB
+per text or CDATA event before normalization. [BitBuf](../../codecs/bitsandbytes/bnb/src/bitstream/bitbuf.rs)
+distinguishes reserved capacity from a hard bound on live input. These
+controls measure different resources.
+
+Three offline scratch tests exercised the existing codecs. XML accepted
+an exact fit and rejected one less byte, level, element or attribute for
+both ignored and preserved extensions. Zero depth was an invalid configuration.
+A bounded five-byte buffer rejected an oversized push without losing a partial
+command, then decoded two successive five-byte commands. A five-byte reservation
+alone accepted ten bytes.
+
+**Recommendation for new JSON readers.** Give `json::decode::<Event>(input)`
+finite defaults. Offer a reusable decoder with selective overrides, following
+XML's builder pattern. Keep the units explicit and the limits format-specific.
+Choose numbers after measuring representative inputs.
+
+| Resource | Scope |
+| --- | --- |
+| Input bytes and total values | Per complete message. Retrying incomplete input must not charge the same value twice. |
+| Nesting depth | Simultaneously open objects and arrays. A root container counts as one. |
+| Array elements and object members | Per container, including skipped content. |
+| String and key length | Decoded UTF-8 bytes per string or key. The input limit also bounds the escaped spelling. |
+| Duplicate tracking | Per-object bound plus a cap across all open objects. Release storage when an object closes. |
+| Buffered input | Live unread bytes, independent of the number of messages already processed. |
+
+Check before growing codec-owned storage. Apply the same checks during
+ordinary reads, skips and capture. Report the exhausted resource, bound and
+location. Keep a policy violation distinct from incomplete input, insufficient
+caller scratch and a full transport buffer. Input size alone cannot bound
+heap use by decoded values, allocator overhead or custom conversions.
+
+**Open.** Keep local budgets separate from published guarantees. For example,
+a reader may accept 1 MiB in its published configuration while a particular
+endpoint admits only 64 KiB. If v2 lowers the published maximum to 64 KiB,
+check whether a supported writer can emit a larger message. Decide whether
+limits enter compatibility history only through explicit declarations.
+
 ### JSON objects and arrays
 
 **Recommendation.** Consume the value handle with `object` or `array`.
