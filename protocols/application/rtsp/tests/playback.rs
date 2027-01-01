@@ -389,6 +389,17 @@ fn unsupported_operations_leave_the_session_at_the_same_packet() {
 }
 
 #[test]
+fn a_player_can_echo_the_whole_presentation_but_cannot_rewind() {
+    let mut play = service();
+    setup(&mut play);
+    let request = [SESSION, ("Range", "npt=0-2.002000000")];
+    exchange(&mut play, Method::Play, BASE, &request, START, 200);
+    exchange(&mut play, Method::Play, BASE, &request, START, 456);
+    exchange(&mut play, Method::Pause, BASE, &[SESSION], START, 200);
+    exchange(&mut play, Method::Play, BASE, &request, START, 456);
+}
+
+#[test]
 fn play_from_zero_and_echo_scale_and_timestamp() {
     for zero in ["00:00:00.000", "0:0:0", "000:00:0.0", "00.00", "0."] {
         let mut play = service();

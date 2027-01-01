@@ -97,6 +97,10 @@ impl Playback<'_> {
             }
             if !end.is_empty() {
                 return Ok(match point(end) {
+                    // Players can echo the full range from DESCRIBE.
+                    Some(stop) if self.state == State::Ready && start == zero && stop == limit => {
+                        Decision::Play
+                    }
                     Some(stop) if stop > start && stop <= limit => UNSUPPORTED,
                     _ => RANGE,
                 });

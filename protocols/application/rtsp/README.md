@@ -108,6 +108,7 @@ The service accepts OPTIONS, DESCRIBE, SETUP, PLAY, PAUSE, TEARDOWN and empty
 `GET_PARAMETER` or `SET_PARAMETER` requests. It chooses interleaved unicast
 `RTP/AVP/TCP` for one track. A client can specify the start as `npt=0-`
 on the initial PLAY, including clock forms such as `npt=00:00:00.000-`.
+It can also send the entire range from the description, such as `npt=0-2.002`.
 The server echoes Timestamp and accepts Scale and Speed at the normal rate.
 It returns 456 for unsupported seeks and timed pauses and 457 for a range
 outside the presentation. Recording, authentication and multiple presentations
