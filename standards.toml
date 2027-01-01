@@ -1,19 +1,23 @@
 # The editions of the audio and video standards this repository works from, and how to get each one.
 #
-#   scripts/standards.py          what is here, what can be downloaded, what must be bought
+#   scripts/standards.py          what is here and how to obtain each missing edition
 #   scripts/standards.py fetch    download every open document and check its hash
 #
 # Never commit a standard's text. Most publishers allow reading but not redistribution, so this
 # file holds names, links and hashes only, and downloads go outside the repository.
 #
 # access = "open": anyone can download it from `url`; `sha256` pins the exact bytes.
+# access = "manual": obtain a personal copy from the publisher at `url`. No public file to hash.
 # access = "paid": `url` is the publisher's page. Copies are sold per reader, so there is no hash.
 
 [baseline]
 adobe-tiff = "6.0"
 aomedia-av1 = "1.0"
 apple-qtff = "2001-03"
+dash-if-iop = "4.3"
+dash-if-timing = "2024-10-24"
 ebu-tech3306 = "2009-07"
+etsi-ts-103-285 = "1.4.1"
 etsi-ts-126-244 = "19.1.0"
 icc-1 = "2022"
 ietf-cellar-codec = "22"
@@ -25,6 +29,7 @@ iso-iec-14496-14 = "2020"
 iso-iec-14496-15 = "2024"
 iso-iec-14496-3 = "2019"
 iso-iec-23003-5 = "2020"
+iso-iec-23009-1 = "2026"
 itu-r-bs2088 = "2"
 itu-t-h222-0 = "2023.8"
 itu-t-h264 = "16.0"
@@ -259,6 +264,26 @@ url = "https://developer.apple.com/standards/qtff-2001.pdf"
 sha256 = "fbd57904da54174e86df1aca03b3099af45166690f5eb9a59543d8de7c1649a3"
 note = "Version 2 sound entries are only in https://developer.apple.com/documentation/quicktime-file-format"
 
+[document.dash-if-iop]
+title = "DASH-IF Interoperability Points"
+access = "open"
+url = "https://dashif.org/docs/DASH-IF-IOP-v4.3.pdf"
+sha256 = "068e69c6de9720019ea683b813cf38825a8a39c18057749c5bfc17d65cc2a8c0"
+note = "See the ISO BMFF live profile and the static presentation examples."
+
+[document.dash-if-timing]
+title = "DASH-IF restricted timing model"
+access = "open"
+url = "https://dashif.org/Guidelines-TimingModel/"
+sha256 = "e040716834f4b8e294042dfc687d45cebd11ed768334c4c303489fa21541ed30"
+note = "Snapshot of the implementation guidelines, including explicit segment addressing."
+
+[document.etsi-ts-103-285]
+title = "DVB MPEG-DASH profile for ISO BMFF services over IP"
+access = "open"
+url = "https://www.etsi.org/deliver/etsi_ts/103200_103299/103285/01.04.01_60/ts_103285v010401p.pdf"
+sha256 = "d37be8a9e899350ab00dd21a23aa0201022708074a6bbbd885ed4c572455ce10"
+
 [document.etsi-ts-126-244]
 title = "3GPP file format; describes the MP4 boxes tfdt and sidx"
 access = "open"
@@ -330,3 +355,9 @@ url = "https://www.iso.org/standard/89118.html"
 title = "Uncompressed audio in MP4"
 access = "paid"
 url = "https://www.iso.org/standard/77752.html"
+
+[document.iso-iec-23009-1]
+title = "MPEG-DASH media presentation description and segment formats"
+access = "manual"
+url = "https://webstore.iec.ch/en/publication/114980"
+note = "Select the 2026 edition through the IEC webstore. DASH-IF and DVB publish open guidance."

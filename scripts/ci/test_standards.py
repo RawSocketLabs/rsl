@@ -20,6 +20,7 @@ TEXT = b"the pinned document"
 OPEN = {"id": "a", "file": "a@1.pdf", "access": "open", "url": "https://example.org/a.pdf",
         "sha256": hashlib.sha256(TEXT).hexdigest()}
 PAID = {"id": "b", "file": "b@1.pdf", "access": "paid", "url": "https://example.org/b"}
+MANUAL = {"id": "c", "file": "c@1.pdf", "access": "manual", "url": "https://example.org/c"}
 
 
 class StandardsTest(unittest.TestCase):
@@ -41,7 +42,7 @@ class StandardsTest(unittest.TestCase):
         out = io.StringIO()
         with (mock.patch.dict(os.environ, {"RSL_STANDARDS_DIR": str(self.folder)}),
               mock.patch.object(standards, "load", lambda path: [
-                  {"title": d["id"], **d} for d in (OPEN, PAID)]),
+                  {"title": d["id"], **d} for d in (OPEN, PAID, MANUAL)]),
               mock.patch.object(standards, "download", side_effect=lambda url: reply),
               contextlib.redirect_stdout(out), contextlib.redirect_stderr(out)):
             return standards.main(argv), out.getvalue()
@@ -97,6 +98,24 @@ class StandardsTest(unittest.TestCase):
     def test_a_paid_document_fails_a_fetch_only_when_named(self):
         self.assertEqual(self.run_main("fetch")[0], 0)
         self.assertEqual(self.run_main("fetch", "b")[0], 1)
+
+    def test_a_manual_copy_needs_no_purchase_claim_or_automatic_download(self):
+        with mock.patch.object(standards, "download") as download:
+            with self.assertRaises(standards.Problem):
+                standards.fetch(MANUAL, self.folder)
+            download.assert_not_called()
+        self.assertIn(MANUAL["url"], standards.status(MANUAL, self.folder))
+        self.assertEqual(self.run_main("fetch")[0], 0)
+        code, output = self.run_main("fetch", "c")
+        self.assertEqual(code, 1)
+        self.assertIn(MANUAL["url"], output)
+        self.assertNotIn("bought", output)
+        copy = self.folder / MANUAL["file"]
+        self.assertIn(str(copy), output)
+        self.assertFalse(copy.exists())
+        copy.write_bytes(TEXT)
+        self.assertEqual(self.run_main("fetch", "c")[0], 0)
+        self.assertIn("edition not checked", standards.status(MANUAL, self.folder))
 
     def test_a_failed_fetch_is_not_also_listed_as_free_to_fetch(self):
         code, output = self.run_main("fetch", reply=b"a newer edition")

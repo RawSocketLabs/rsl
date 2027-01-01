@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """List and download the standards pinned in standards.toml. Nothing is stored in the repository.
 
-  scripts/standards.py                what is here, what can be downloaded, what must be bought
+  scripts/standards.py                what is here and how to obtain each missing edition
   scripts/standards.py fetch [id...]  download open documents (all by default) and check hashes
 
-Files go to $RSL_STANDARDS_DIR, or ~/.cache/rsl/standards. To use a document you bought, save it
+Files go to $RSL_STANDARDS_DIR, or ~/.cache/rsl/standards. To use a personal copy, save it
 there under the name `list` prints. Needs Python 3.11 or newer.
 """
 
@@ -42,10 +42,10 @@ def load(path):
     documents = []
     for name in sorted(pins):
         entry = entries[name]
-        if entry["access"] not in ("open", "paid"):
-            raise Problem(f"{path}: {name}: access must be open or paid")
+        if entry["access"] not in ("open", "manual", "paid"):
+            raise Problem(f"{path}: {name}: access must be open, manual or paid")
         if (entry["access"] == "open") != ("sha256" in entry):
-            raise Problem(f"{path}: {name}: open documents have a sha256 and paid ones do not")
+            raise Problem(f"{path}: {name}: only open documents must have a sha256")
         if not entry["url"].startswith("https://"):
             raise Problem(f"{path}: {name}: the address must be https")
         # An address that ends in a slash is a web page, as W3C publishes its standards.
@@ -79,9 +79,11 @@ def present(document, folder):
 
 def status(document, folder):
     """One phrase: whether the file is here, and if not, how to get it."""
-    if document["access"] == "paid":
+    if document["access"] != "open":
         if present(document, folder):
             return "here (your copy; edition not checked)"
+        if document["access"] == "manual":
+            return f"obtain a copy from {document['url']}"
         return f"must be bought: {document['url']}"
     if present(document, folder):
         return "here"
@@ -120,9 +122,10 @@ def download(url):
 
 def fetch(document, folder, get=None):
     """Store one open document, or raise Problem saying why it is not available."""
-    if document["access"] == "paid":
-        raise Problem(f"must be bought from {document['url']}, then saved as "
-                      f"{folder / document['file']}")
+    if document["access"] != "open":
+        action = "buy a copy" if document["access"] == "paid" else "obtain a copy"
+        raise Problem(f"{action} from {document['url']}, "
+                      f"then save it as {folder / document['file']}")
     try:
         data = (get or download)(document["url"])
     except urllib.error.HTTPError as error:
@@ -177,7 +180,7 @@ def main(argv=None):
 
     problems = {}
     if args.command == "fetch":
-        # Without a name, only the open ones: a paid document is a failure only when asked for.
+        # Only a named request for a missing personal copy should fail.
         wanted = [d for d in chosen if (args.id or d["access"] == "open")
                   and not present(d, folder)]
         with ThreadPoolExecutor(max_workers=4) as pool:
