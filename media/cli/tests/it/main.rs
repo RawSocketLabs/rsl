@@ -1341,8 +1341,7 @@ fn an_ogg_file_is_converted() {
     }
 
     let (_, error, code) = run_in(&folder, &["remux", "talk.opus", "talk.mkv"]);
-    let expected =
-        "rmedia: can't copy from talk.opus: from Ogg, only audio conversion is supported\n";
+    let expected = "rmedia: can't copy from talk.opus: from Ogg, use audio conversion or stream Opus over RTP\n";
     assert_eq!((&error[..], code), (expected, Some(1)));
 }
 

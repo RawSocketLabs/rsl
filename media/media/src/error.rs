@@ -265,7 +265,7 @@ pub enum ErrorKind {
         Format::WebM => "from WebM, .mov can't be made yet",
         Format::Flac => "from FLAC, only audio conversion is supported",
         Format::MpegTs => "MPEG-TS supports inspection and elementary stream extraction only",
-        Format::Ogg => "from Ogg, only audio conversion is supported",
+        Format::Ogg => "from Ogg, use audio conversion or stream Opus over RTP",
         Format::Wav => "from WAV, only audio conversion is supported",
         Format::Jpeg | Format::Png => "from an image, only .png and .jpg can be made, as a thumbnail",
     })]
@@ -294,6 +294,48 @@ pub enum ErrorKind {
     /// This session needs a dynamic payload type for direct H.264.
     #[error("choose an RTP payload type from 96 through 127 for H.264, got {0}")]
     H264PayloadType(u8),
+
+    /// Opus packet copy needs one complete Ogg Opus track.
+    #[error("select one complete Ogg Opus track without a range")]
+    OpusRtpInput,
+
+    /// Neither a channel mapping table nor playback gain can travel with this payload.
+    #[error("Opus RTP needs mapping family 0, zero output gain and no stereo-to-mono downmix")]
+    OpusRtpMapping,
+
+    /// Export requires an intact logical stream and an exact count of encoded samples.
+    #[error("Opus RTP needs a complete Ogg stream with continuous sample positions")]
+    OpusRtpTiming,
+
+    /// A packet, counting from zero, cannot be sent intact as audio.
+    #[error("Opus packet {0} is malformed, has missing frames or exceeds 61440 bytes")]
+    OpusRtpPacket(u64),
+
+    /// The requested payload type is outside the dynamic range.
+    #[error("choose an RTP payload type from 96 through 127 for Opus, got {0}")]
+    OpusPayloadType(u8),
+
+    /// One whole Opus packet plus the RTP header must fit each datagram.
+    #[error("Opus needs at least {needed} bytes per RTP datagram, got {available}")]
+    OpusBudget {
+        /// Minimum bytes for the largest packet, including the RTP header.
+        needed: u16,
+
+        /// Maximum bytes the caller can send.
+        available: u16,
+    },
+
+    /// RTP has no field for the samples the Ogg file suppresses.
+    #[error(
+        "RTP would expose {before} leading and {after} trailing samples per channel hidden by Ogg"
+    )]
+    OpusTrimmed {
+        /// Leading samples skipped by the identification header.
+        before: u16,
+
+        /// Trailing samples discarded at the final granule position.
+        after: u64,
+    },
 
     /// An RTP packet could not be assembled.
     #[error(transparent)]

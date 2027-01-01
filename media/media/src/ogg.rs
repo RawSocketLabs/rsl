@@ -2,6 +2,9 @@
 
 mod coding;
 pub(crate) mod lengths;
+mod stream;
+
+pub use stream::OpusStream;
 
 use std::io;
 
@@ -237,6 +240,10 @@ impl Ogg {
 }
 
 impl OggStream {
+    /// Maximum packet size per Opus stream, including padding.
+    //~ models rfc7845#6
+    pub(crate) const OPUS_PACKET_BYTES: u32 = 61_440;
+
     /// Bytes of a name to show for a codec that is not known here.
     const NAME: usize = 8;
 

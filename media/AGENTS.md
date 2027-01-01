@@ -48,6 +48,10 @@ and makes thumbnails of video and images.
   `send_h264` schedules by decode time and byte position, stamps by presentation time and
   marks just the last packet of each access unit. MPEG-TS clock lead and the 700 ms interval
   restriction apply only to program output.
+  `Selection::prepare_opus` in `media/src/ogg/stream.rs` stages a complete Ogg Opus
+  track for direct RTP. It checks every packet and page position without the recovery
+  heuristics used for decoding. Each packet gets its own timestamp on the 48 kHz
+  clock. Sending samples hidden by pre-skip or end trimming requires `include_trimmed`.
 - `containers/matroska/` (`media-matroska`) — reads Matroska and WebM, and copies blocks into new
   files. `Reader` takes bytes at known offsets and gives `Event`s; it asks for headers and never for
   frames. `Index` takes the blocks of a new file, all before the first byte of it, and gives a `Plan`: which

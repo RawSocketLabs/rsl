@@ -109,6 +109,12 @@
 //! The first picture carries its parameter sets. The receiver needs the
 //! negotiated payload type and `packetization-mode=1`.
 //!
+//! For audio, [`Selection::prepare_opus`] checks a complete mono or stereo
+//! Ogg Opus track. [`OpusStream::send_opus`] sends one original packet per
+//! datagram, with a 48 kHz sample clock. RTP cannot tell a player to skip
+//! samples at either end. Inspect the trim counts before explicitly allowing
+//! those samples onto the wire with [`OpusStream::include_trimmed`].
+//!
 //! # Package for streaming
 //!
 //! [`Source::hls`] and [`Selection::hls`] produce an on-demand HLS playlist
@@ -316,7 +322,7 @@ pub use media_wav;
 pub use mp4::Mp4;
 pub use mpegts::{ElementaryPlan, MpegTs, MpegTsFault};
 pub use note::{Coverage, Fault, Note};
-pub use ogg::{Ogg, OggFault, OggStream};
+pub use ogg::{Ogg, OggFault, OggStream, OpusStream};
 pub use plan::{Caveat, Hidden, Plan};
 pub use remux::AvcStream;
 pub use rtp;

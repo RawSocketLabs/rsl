@@ -103,7 +103,7 @@ fn without_tags(caveats: &[Caveat]) -> Vec<Caveat> {
 }
 
 /// The same packet with so many bytes, of which those that were added mean nothing. It must have one frame.
-fn padded(packet: &[u8], size: usize) -> Vec<u8> {
+pub(crate) fn padded(packet: &[u8], size: usize) -> Vec<u8> {
     assert_eq!(packet[0] & 3, 0, "more than a frame");
     let padding = size - 2 - (packet.len() - 1);
 

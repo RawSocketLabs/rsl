@@ -825,14 +825,14 @@ fn a_file_with_nothing_but_holes() {
     assert_eq!(only(&source).length, None);
 }
 
-/// Sound can be converted, which `ogg_to_wav.rs` tests. Packets can't be copied yet.
+/// Sound can be converted or sent over RTP. These file-to-file copies remain unsupported.
 #[test]
 fn no_copy_is_made_of_one() {
     let folder = Folder::with("a.opus", &plain());
     let source = folder.open("a.opus");
     for name in ["new.mkv", "new.mp4"] {
         let error = source.plan(folder.path(name)).expect_err("refused");
-        let expected = "from Ogg, only audio conversion is supported";
+        let expected = "from Ogg, use audio conversion or stream Opus over RTP";
         assert_eq!(error.kind.to_string(), expected, "{name}");
     }
 }
