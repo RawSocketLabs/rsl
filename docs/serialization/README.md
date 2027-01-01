@@ -39,8 +39,8 @@ independent versions and compatibility histories.
 requirement. Keep `bnb` and XML independently usable. Share compile-time analysis where
 it saves repeated work. Conversion and validation belong in the design, with domain
 constructors retaining their invariants. Start with separate public crates for codecs,
-schemas and contracts. Each re-exports its own procedural macros. A common runtime
-trait and the future of existing Serde integrations remain open.
+schemas and contracts. Each re-exports its own procedural macros. New codecs use
+format-specific runtime traits. The future of existing Serde integrations remains open.
 
 ## Repository evidence
 
@@ -466,11 +466,13 @@ any missing mapping promised by a contract.
 
 ## Runtime traits
 
-**Recommendation.** Keep module functions as the usual entry points. For
-new codecs, start with separate format-specific capabilities such as
-`json::Encode` and `json::Decode<'de>`. A generated writer for `Event<T>`
-can require only `T: json::Encode`. A reader can use the input lifetime
-without requiring the writer or a schema. Keep field presence distinct
+**Decision.** Generate independent, format-specific implementations. For
+`Event<T>` with a directly encoded `payload: T`, the JSON writer requires
+`T: json::Encode` and the JSON reader requires `T: json::Decode<'de>`.
+The input lifetime allows the reader to borrow. Each direction works without
+the other, schema inspection or support for another format.
+
+Keep module functions as the usual entry points. Keep field presence distinct
 from writing a standalone value. An optional field can disappear from an
 object, but a standalone JSON value cannot disappear.
 
