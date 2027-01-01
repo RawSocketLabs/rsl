@@ -136,12 +136,12 @@ fn establish(socket: &UdpSocket, window: u32) -> (Handshake, Vec<u8>) {
     (hello, conclusion.payload.to_vec())
 }
 
-fn acknowledge(socket: &UdpSocket, id: u32, next: u32, serial: u32) {
+fn acknowledge(socket: &UdpSocket, id: u32, next: u32, serial: u32, available: u32) {
     let mut body = Measurements {
         next,
         rtt: 10_000,
         variation: 500,
-        available: 128,
+        available,
     }
     .to_bytes()
     .unwrap();
@@ -236,7 +236,7 @@ fn live_transport_recovers_the_last_packet_before_shutdown() {
                 stream.extend_from_slice(packet.payload);
                 next = (next + 1) & 0x7fff_ffff;
                 index += 1;
-                acknowledge(&socket, hello.socket, next, index);
+                acknowledge(&socket, hello.socket, next, index, 128);
             }
             _ => panic!("unexpected header {:?}", packet.header),
         }
@@ -413,25 +413,55 @@ fn closed_window_is_bounded_even_after_the_first_message_was_acknowledged() {
         ])
     });
     let (hello, conclusion) = establish(&socket, 1);
-    let data = after_retries(&socket, &conclusion);
-    let first = Packet::decode(&data).unwrap();
-    assert!(matches!(first.header, Header::Data { .. }));
-    // A batch of short datagrams must not delay the valid feedback.
-    for _ in 0..32 {
-        socket.send(&[0; 12]).unwrap();
+    let start = Instant::now();
+    let mut sent = false;
+    let mut confirmed = false;
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let data = after_retries(&socket, &conclusion);
+        let packet = Packet::decode(&data).unwrap();
+        assert_eq!(packet.destination, LISTENER);
+        match packet.header {
+            Header::Control {
+                kind: control::KEEP_ALIVE,
+                ..
+            } => (),
+            Header::Data {
+                sequence,
+                retransmitted: false,
+                ..
+            } if !sent => {
+                assert_eq!(sequence, hello.initial);
+
+                // A batch of short datagrams must not delay the valid feedback.
+                for _ in 0..32 {
+                    socket.send(&[0; 12]).unwrap();
+                }
+                acknowledge(&socket, hello.socket, (sequence + 1) & 0x7fff_ffff, 3, 0);
+                sent = true;
+            }
+            Header::Data {
+                sequence,
+                retransmitted: true,
+                ..
+            } if sent && !confirmed => {
+                assert_eq!(sequence, hello.initial);
+            }
+            Header::Control {
+                kind: control::ACK_ACK,
+                info: 3,
+                ..
+            } if sent => {
+                confirmed = true;
+            }
+            Header::Control {
+                kind: control::SHUTDOWN,
+                ..
+            } => break,
+            _ => panic!("unexpected header {:?}", packet.header),
+        }
     }
-    let body = Measurements {
-        next: (hello.initial + 1) & 0x7fff_ffff,
-        rtt: 100,
-        variation: 10,
-        available: 0,
-    }
-    .to_bytes()
-    .unwrap();
-    transmit(
-        &socket,
-        Packet::control(control::ACK, 0, 3, hello.socket, &body),
-    );
+    assert!(confirmed, "missing confirmation of the zero-credit ACK");
     let (out, err, code) = task.join().unwrap();
     assert_eq!(out, "");
     assert_eq!(code, Some(1));
