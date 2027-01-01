@@ -254,6 +254,19 @@ fn style_offsets_count_scalars_before_line_ending_conversion() {
 
 #[test]
 fn styles_replace_the_default_and_never_inject_markup() {
+    let default_bold = with_default(1, vec![sample(100, b"one")]);
+    let srt = plan(&default_bold, SubtitleFormat::SubRip).unwrap_err();
+    assert!(matches!(
+        srt.kind,
+        ErrorKind::Refused {
+            reason: Refusal::Subtitle {
+                kind: Fault::Modifiers,
+                ..
+            },
+            ..
+        }
+    ));
+
     let clip = with_default(
         1,
         vec![

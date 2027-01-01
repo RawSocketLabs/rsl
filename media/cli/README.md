@@ -299,12 +299,14 @@ rmedia extract talk.mp4 notes.srt --subtitles
 rmedia extract talk.mp4 - --track 2 --as vtt --from 30 --to 45
 ```
 
-These commands export the words and times from a plain `tx3g` track. An empty
+These commands export the words and times from a `tx3g` track. An empty
 sample clears the display. A leading gap or single normal-speed edit is applied
 before `--from` and `--to`, including in fragmented MP4. The text can be UTF-8
 or UTF-16 with a byte order mark. Default font, colors and layout are omitted.
-The plan rejects overlapping samples, multiple sample descriptions, per-sample
-styles, karaoke and other modifiers. Legacy QuickTime `text` is a separate format.
+WebVTT preserves default and per-sample bold, italic and underline. SubRip
+extraction rejects styled timed text. The plan rejects overlapping samples,
+multiple sample descriptions, karaoke and unsupported modifiers. Legacy
+QuickTime `text` is a separate format.
 
 #### Keep native WebVTT formatting
 
