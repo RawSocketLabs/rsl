@@ -475,9 +475,32 @@ rmedia rtp talk.mp4 127.0.0.1:5004 --video
   A program clock reference starts a new datagram, so many packets are smaller.
 - Use loopback or a provisioned link with capacity for the stream. This is cleartext
   RTP/AVP without receiver feedback, congestion control, collision handling or retries.
-  Before each send, the scheduler stops if the datagram is more than 100 ms late.
+  The scheduler stops before sending a pending RTP datagram more than 100 ms late.
   A full local socket buffer also stops the stream. A successful send means the local
   socket accepted the data. Earlier datagrams can arrive even if a later send fails.
+
+### Give a player an SDP file
+
+Add `--sdp` to the preview to write a standalone receiver configuration. Only the SDP
+goes to standard output. Redirect it to a separate file and start the receiver before
+sending. The ordinary `--plan` shows any metadata losses.
+
+```sh
+rmedia rtp talk.mp4 127.0.0.1:5004 --video --plan --sdp > receive.sdp
+gst-launch-1.0 filesrc location=receive.sdp ! application/sdp ! sdpdemux rtcp-mode=1 \
+  ! rtpmp2tdepay ! tsdemux ! h264parse ! decodebin ! videoconvert ! autovideosink
+```
+
+Use the same address, port and track when sending from a second terminal. The file
+describes the receiving endpoint with `a=recvonly`, payload type 33, a 90 kHz clock,
+800 bit/s for sender reports and zero receiver bandwidth. The port pair is implicit.
+There is no scheduled start or stop. Each export uses a fresh session ID and a private
+placeholder origin to keep the sending host and username out of the description.
+IPv6 zone identifiers cannot be represented.
+
+In loopback tests, FFmpeg through PyAV read these descriptions over IPv4 and IPv6.
+GStreamer 1.28.10's `sdpdemux` bound IPv4 sockets for an IPv6 description. For IPv6
+with that version, use the direct `udpsrc` pipeline above with `address=::1`.
 
 ### Check RTP delivery locally
 

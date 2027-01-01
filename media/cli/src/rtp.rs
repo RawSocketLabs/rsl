@@ -4,13 +4,15 @@ mod schedule;
 mod udp;
 
 use std::error::Error;
-use std::io::Write;
+use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
 use clap::Args;
+use crypto::RandomSource;
 use media::rtp::Mp2t;
 use media::{Container, Kind, Plain};
+use os_random::OsRandom;
 
 use crate::files::{Files, Place};
 
@@ -44,6 +46,10 @@ pub(crate) struct Rtp {
     /// Show the stream and both destinations without opening a socket
     #[arg(long)]
     plan: bool,
+
+    /// With --plan, write only a receiver's SDP description to standard output
+    #[arg(long, requires = "plan")]
+    sdp: bool,
 }
 
 /// A unicast destination with separate RTP and RTCP ports.
@@ -54,6 +60,12 @@ struct Pair {
 
     /// Following odd UDP port for control.
     control: SocketAddr,
+}
+
+fn random<const N: usize>() -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    OsRandom.fill_bytes(&mut bytes).map_err(io::Error::other)?;
+    Ok(bytes)
 }
 
 impl Pair {
@@ -71,12 +83,44 @@ impl Pair {
         control.set_port(media.port() + 1);
         Ok(Self { media, control })
     }
+
+    /// Standalone receiver configuration. The connection address is the
+    /// data sink. The origin uses a private placeholder and a fresh session
+    /// identifier, so creating the description needs no interface lookup.
+    //~ models rfc8866#5.2
+    fn sdp(self, id: u64) -> String {
+        let (family, origin) = if self.media.is_ipv4() {
+            ("IP4", "10.0.0.1")
+        } else {
+            ("IP6", "fd00::1")
+        };
+        let ip = self.media.ip();
+        let port = self.media.port();
+        let payload = Mp2t::PAYLOAD_TYPE;
+        let rate = Mp2t::CLOCK_RATE;
+        let bandwidth = schedule::SENDER_BPS;
+        format!(
+            "v=0\r\n\
+             o=- {id} 0 IN {family} {origin}\r\n\
+             s=rmedia MP2T\r\n\
+             c=IN {family} {ip}\r\n\
+             t=0 0\r\n\
+             m=video {port} RTP/AVP {payload}\r\n\
+             b=RS:{bandwidth}\r\n\
+             b=RR:0\r\n\
+             a=rtpmap:{payload} MP2T/{rate}\r\n\
+             a=recvonly\r\n"
+        )
+    }
 }
 
 impl Rtp {
     pub(crate) fn run(&self, out: &mut impl Write) -> Result<ExitCode, Box<dyn Error>> {
         if self.file.is_stderr() {
             return Ok(ExitCode::FAILURE);
+        }
+        if self.sdp && matches!(self.destination, SocketAddr::V6(addr) if addr.scope_id() != 0) {
+            return Err(Files::wrong("SDP cannot carry an IPv6 zone identifier"));
         }
         let pair = Pair::new(self.destination)?;
         let packets = Mp2t::capacity(usize::from(self.datagram_bytes));
@@ -94,6 +138,12 @@ impl Rtp {
         let [track] = plan.tracks() else {
             return Err("RTP needs one H.264 track".into());
         };
+        if self.sdp {
+            // Keep the decimal identifier in the signed 64-bit range for players.
+            let id = u64::from_be_bytes(random()?) >> 1;
+            out.write_all(pair.sdp(id).as_bytes())?;
+            return Ok(ExitCode::SUCCESS);
+        }
         if !self.plan {
             udp::send(&plan, pair, self.datagram_bytes)?;
         }

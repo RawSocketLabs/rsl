@@ -195,3 +195,71 @@ fn one_video_selection_is_required_and_network_requests_cannot_be_saved() {
         Some(1)
     );
 }
+
+#[test]
+fn a_standalone_sdp_has_only_crlf_lines_and_names_the_receiving_endpoint() {
+    for (destination, family, placeholder, sink) in [
+        ("127.0.0.1:5004", "IP4", "10.0.0.1", "127.0.0.1"),
+        ("[::ffff:127.0.0.1]:5004", "IP4", "10.0.0.1", "127.0.0.1"),
+        ("[::1]:5004", "IP6", "fd00::1", "::1"),
+    ] {
+        let (out, err, code) = with_watchdog(&[
+            "rtp",
+            "talk.mp4",
+            destination,
+            "--track",
+            "0",
+            "--plan",
+            "--sdp",
+        ]);
+        assert_eq!(code, Some(0), "{err}");
+        assert_eq!(err, "");
+        let id = out
+            .strip_prefix("v=0\r\no=- ")
+            .unwrap()
+            .split_once(' ')
+            .unwrap()
+            .0;
+        assert!(i64::try_from(id.parse::<u64>().unwrap()).is_ok());
+        let expected = [
+            "v=0",
+            &format!("o=- {id} 0 IN {family} {placeholder}"),
+            "s=rmedia MP2T",
+            &format!("c=IN {family} {sink}"),
+            "t=0 0",
+            "m=video 5004 RTP/AVP 33",
+            "b=RS:800",
+            "b=RR:0",
+            "a=rtpmap:33 MP2T/90000",
+            "a=recvonly",
+            "",
+        ]
+        .join("\r\n");
+        assert_eq!(out, expected);
+    }
+}
+
+#[test]
+fn sdp_requires_preview_and_a_valid_plan_with_a_representable_address() {
+    let args = ["rtp", "talk.mp4", "127.0.0.1:5004", "--video", "--sdp"];
+    let refused = run(&args);
+    assert_eq!(refused.2, Some(2));
+    assert_eq!(refused.0, "");
+    let invalid = run(&[
+        "rtp",
+        "talk.mp4",
+        "[::1]:5004",
+        "--track",
+        "1",
+        "--plan",
+        "--sdp",
+    ]);
+    assert_eq!(invalid.2, Some(1));
+    assert_eq!(invalid.0, "");
+    rejected_before_reading(
+        &folder(&[]),
+        &["rtp", "-", "[fe80::1%2]:5004", "--video", "--plan", "--sdp"],
+        "error: SDP cannot carry an IPv6 zone identifier\n",
+        2,
+    );
+}

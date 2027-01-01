@@ -7,13 +7,11 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use crypto::RandomSource;
 use media::rtp::{Mp2t, Sender, SenderReport};
 use media::{Container, Plan};
-use os_random::OsRandom;
 
-use super::Pair;
 use super::schedule::{Action, Schedule};
+use super::{Pair, random};
 
 /// One outbound flow. Keep errors on the two UDP sockets separate.
 struct Flow {
@@ -89,12 +87,6 @@ impl Control<'_> {
                 .map_err(io::Error::other)?,
         )
     }
-}
-
-fn random<const N: usize>() -> io::Result<[u8; N]> {
-    let mut bytes = [0; N];
-    OsRandom.fill_bytes(&mut bytes).map_err(io::Error::other)?;
-    Ok(bytes)
 }
 
 fn jitter() -> io::Result<u32> {

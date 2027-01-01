@@ -301,7 +301,8 @@ and makes thumbnails of video and images.
   making the new file, either of which can be a pipe.
   `rtp` sends a prepared MP2T plan to one unicast listener over UDP. The pure schedule
   in `cli/src/rtp/schedule.rs` drives nonblocking sends in `udp.rs`. The odd port carries
-  RTCP sender reports and the final BYE. Preview opens no sockets.
+  RTCP sender reports and the final BYE. Preview opens no sockets. `--plan --sdp` writes
+  a receiver description in place of the human summary, with CRLF line endings (RFC 8866).
   For named paths, `--plan --json` in `document.rs` records the request and planned outcome,
   with a SHA-256 digest of every original byte from `Source::write_original`. `run` takes a saved
   request through the same parser in process. It checks the digest, outcome and warnings before
