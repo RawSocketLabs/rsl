@@ -12,7 +12,7 @@ use crate::input::Input;
 use crate::remux::AacTrack;
 use crate::survey::MOST;
 use crate::thumbnail::View;
-use crate::{Container, ErrorKind, Format, Plan, Refusal, Selection, Stored};
+use crate::{AacStream, Container, ErrorKind, Format, Plan, Refusal, Selection, Stored};
 
 /// Values needed before writing either set of fragments.
 pub(crate) struct DashSamples {
@@ -26,21 +26,48 @@ pub(crate) struct DashSamples {
     pub(crate) audio_first: u64,
 }
 
-/// The earliest instant representable by both clocks at which the
-/// first picture and the first audible sample can coincide. This keeps
-/// players that ignore both MPD offsets in sync too.
+/// Place the first picture and first audible sample at the same instant
+/// on both raw clocks. Keep the audio boundary when clipping a decoded
+/// buffer on a nanosecond clock too.
 fn common_start(video: Span, audio: Span) -> Result<(i64, u64), ErrorKind> {
+    const NS: u128 = 1_000_000_000;
+
     let v = u128::from(video.clock.ticks_per_second());
-    let a = u128::from(audio.clock.ticks_per_second());
-    let clock = Exact::common_divisor(v, a);
-    let (v, a) = (v / clock, a / clock);
-    let start = u128::from(video.ticks)
-        .div_ceil(v)
-        .max(u128::from(audio.ticks).div_ceil(a));
+    let rate = u128::from(audio.clock.ticks_per_second());
+    let clock = Exact::common_divisor(v, rate);
+    let (v, a) = (v / clock, rate / clock);
+    let trim = u128::from(audio.ticks);
+    let earliest = u128::from(video.ticks).div_ceil(v).max(trim.div_ceil(a));
+
+    // GStreamer truncates both endpoints to nanoseconds. A whole AAC
+    // frame has a rounded buffer duration. For a partial frame the
+    // clipped duration is converted back to a whole number of samples
+    // by rounding down. One missing nanosecond can expose a sample.
+    let needed = if audio.ticks == u64::from(AacStream::FRAME_SAMPLES) {
+        (trim * NS + rate / 2) / rate
+    } else {
+        (trim * NS).div_ceil(rate)
+    };
+
+    // At most 441 residues at 44.1 kHz and three at 48 kHz. An integral
+    // nanosecond endpoint always works, so one cycle is sufficient.
+    let cycle = clock / Exact::common_divisor(clock, NS);
+    let start = (earliest..earliest + cycle)
+        .find(|&t| t * NS / clock - (t * a - trim) * NS / rate >= needed)
+        .ok_or(ErrorKind::TimeRange)?;
     let picture = i64::try_from(start * v).map_err(|_| ErrorKind::TimeRange)?;
     let first =
         u64::try_from(start * a - u128::from(audio.ticks)).map_err(|_| ErrorKind::TimeRange)?;
     Ok((picture, first))
+}
+
+impl AacTrack<'_> {
+    /// With no companion video, every sample tick is a candidate.
+    pub(crate) fn first_audio_tick(&self) -> Result<u64, ErrorKind> {
+        let clock = self.lane.clock();
+        let (_, first) = common_start(Span::new(0, clock), Span::new(self.before, clock))?;
+        Ok(first)
+    }
 }
 
 impl Selection<'_> {
@@ -383,10 +410,41 @@ mod tests {
     use super::common_start;
 
     #[test]
+    fn every_supported_trim_clips_to_the_same_sample_in_nanoseconds() {
+        const NS: u64 = 1_000_000_000;
+        for rate in [44_100, 48_000] {
+            for video in [rate, 24_000, 30_000, 90_000, 44_101] {
+                let v = Span::new(2002, Clock::per_second(video));
+                for trim in 0..=1024 {
+                    let a = Span::new(trim, Clock::per_second(rate));
+                    let (picture, first) = common_start(v, a).unwrap();
+                    let p = u64::try_from(picture).unwrap();
+                    let hz = u64::from(rate);
+                    assert!(p >= v.ticks);
+                    assert_eq!(p * hz, (first + trim) * u64::from(video));
+
+                    // Drop the complete buffer if its rounded duration fits.
+                    // Otherwise GStreamer discards only complete samples.
+                    let skip = p * NS / u64::from(video) - first * NS / hz;
+                    let clipped = if skip >= (1024 * NS + hz / 2) / hz {
+                        1024
+                    } else {
+                        skip * hz / NS
+                    };
+                    assert_eq!(clipped, trim, "video {video}, audio {rate}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_first_common_timestamp_fits_both_prerolls() {
         for (video, lead, audio, trim, picture, first) in [
             (30_000, 2002, 48_000, 1024, 2005, 2184),
             (24_000, 0, 44_100, 1024, 560, 5),
+            (44_100, 0, 44_100, 1024, 1025, 1),
+            (48_000, 0, 48_000, 1, 3, 2),
+            (44_100, 0, 44_100, 3, 7, 4),
             (44_101, 1, 44_100, 1, 44_101, 44_099),
             (30_000, 0, 44_100, 0, 0, 0),
         ] {

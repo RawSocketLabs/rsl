@@ -479,6 +479,8 @@ and ambiguous playback metadata are unsupported.
 on a 30 kHz clock. Audio starts at tick 2,184 on a 48 kHz clock. After 1,024 priming
 samples, tick 3,208 falls at exactly the same instant as the first picture. The MPD
 maps that instant to zero. Original audio and video must already start together.
+Even with audio alone, the first coded timestamp can be nonzero. The packager chooses
+an origin that also clips to the intended sample on nanosecond player clocks.
 The shorter track sets the end of the Period. Both final frames must still overlap it.
 
 The two audio files cover 97,024 ticks. Only 96,000 samples per channel play in the

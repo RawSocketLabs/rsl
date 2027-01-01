@@ -221,7 +221,10 @@ impl<'a> AacTrack<'a> {
     /// DASH puts the priming in the first segment and can only shorten
     /// the last frame. It has no RTP datagram limit or staging file.
     pub(crate) fn for_dash(selection: &Selection<'a>) -> Result<Self, ErrorKind> {
-        let (checked, file) = Self::open(selection)?;
+        let (checked, file) = Self::open(selection).map_err(|error| match error {
+            ErrorKind::AacRtpInput => ErrorKind::DashInput,
+            other => other,
+        })?;
         selection.source().origin().check(&file)?;
         let frame = u64::from(AacStream::FRAME_SAMPLES);
         if checked.before > frame || checked.after >= frame {

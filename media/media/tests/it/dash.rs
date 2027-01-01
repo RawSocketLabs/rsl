@@ -441,8 +441,9 @@ fn audio_alone_keeps_priming_and_exposes_the_audible_interval() {
         let audio = plan.audio().unwrap();
         assert!(std::ptr::eq(audio.media(), plan.media()));
         assert_eq!(audio.media().tracks(), [0]);
-        assert_eq!(audio.first_timestamp(), 0);
-        assert_eq!(audio.presentation_time_offset(), u64::from(before));
+        let first = if before == 1 { 2 } else { 0 };
+        assert_eq!(audio.first_timestamp(), first);
+        assert_eq!(audio.presentation_time_offset(), first + u64::from(before));
         assert_eq!(audio.playback_span().ticks, u64::from(ticks));
         assert_eq!(
             plan.duration().as_nanos(),
@@ -481,6 +482,19 @@ fn a_shorter_video_can_clip_only_part_of_the_last_audio_frame() {
 
 #[test]
 fn dash_rejects_ambiguous_offsets_and_preserves_complete_audio() {
+    // Unsupported DASH audio should not recommend a MOV input.
+    let mp3 = Strip::sound(*b"mp4a", 48_000, vec![Sample::new(1, 1152, 7)])
+        .with_codec(*b"mp4a", &crate::codings::esds(0x6b, &[]));
+    let source = sound_movie(vec![mp3]);
+    assert!(matches!(
+        source.only(Kind::Audio).prepare_aac().unwrap_err().kind,
+        ErrorKind::AacRtpInput
+    ));
+    assert!(matches!(
+        source.dash().prepare().unwrap_err().kind,
+        ErrorKind::DashInput
+    ));
+
     let audio = aac(&[1024, 1024, 1024, 131]);
     let delayed = avc_track().shifted([500, 500]);
     let source = sound_movie(vec![delayed, audio.clone()]);

@@ -136,7 +136,7 @@ impl<'a> Dash<'a> {
         // Keep the two sets of segment lengths alive only while producing
         // the manifest. The plans already retain the exact boundaries.
         let video_parts;
-        let mut audio_first = 0;
+        let audio_first;
         let video = if let Some(selection) = picture {
             let samples = selection.dash_samples(priming)?;
             audio_first = samples.audio_first;
@@ -157,6 +157,10 @@ impl<'a> Dash<'a> {
             };
             Some((track, vod))
         } else {
+            audio_first = audio
+                .as_ref()
+                .ok_or(ErrorKind::DashInput)?
+                .first_audio_tick()?;
             None
         };
 
