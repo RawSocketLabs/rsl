@@ -261,7 +261,7 @@ def variable_opus(path):
 def stereo_opus(rmedia, path):
     """Encode independent channels and run long enough for periodic RTCP."""
     wav = path.with_suffix(".wav")
-    samples = np.random.default_rng(12).integers(-6000, 6000, (4 * 48_000 + 317, 2), dtype="<i2")
+    samples = np.random.default_rng(12).integers(-6000, 6000, (4 * 48_000 + 317, 2), dtype=np.int16)
     with wave.open(str(wav), "wb") as output:
         output.setparams((2, 2, 48_000, 0, "NONE", ""))
         output.writeframes(samples.tobytes())
@@ -325,6 +325,7 @@ def check_opus(rmedia, folder, addresses, gst):
             assert "m=audio 5004 RTP/AVP 111" in description
             assert "a=rtpmap:111 opus/48000/2" in description
             coded = int(any(payload[0] & 4 for payload in expected))
+            assert coded == int(source == stereo)
             assert f"a=fmtp:111 sprop-stereo={coded};stereo={coded}" in description
             packets, reports = receive(rmedia, source, ip, limit, *flags)
             skip, tail = opus(packets, reports, limit, expected, head, heard)
