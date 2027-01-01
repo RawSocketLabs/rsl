@@ -68,6 +68,40 @@ clock jumps. Sequence wrap, timestamp wrap and picture boundaries need no
 marker. The mapper checks lengths and sync bytes, leaving transport header
 and program validation to the MPEG-TS reader.
 
+## Send a control report
+
+After sending media, use `Sender::report` to write a compound RTCP datagram
+with the confirmed packet and payload counts and one source description.
+Keep a separate output buffer for control traffic. While a media packet
+is pending, `ready.sender()` lets you report without counting it.
+
+```rust
+use std::time::Duration;
+use rtp::{Mp2t, Sender, SenderReport};
+
+let mut sender = Sender::new(42, 1234);
+let mut data = Vec::new();
+let mut control = Vec::new();
+let payload = [0x47; 188];
+Mp2t::new(90, &payload)?.prepare(&mut sender, &mut data)?.sent();
+
+// Sample both clocks at the report instant, here half a second later.
+let elapsed = Duration::from_millis(500);
+let start = Duration::from_secs(1_750_000_000);
+let ntp = SenderReport::ntp_from_unix(start + elapsed);
+let timestamp = SenderReport::rtp_at(90, Mp2t::CLOCK_RATE, elapsed);
+sender.report(ntp, timestamp, "VRwZlpNc5FZ31ANy")?.goodbye().write(&mut control)?;
+assert_eq!(timestamp, 45_090);
+assert_eq!(control.len(), 64);
+# Ok::<(), rtp::Error>(())
+```
+
+Omit `goodbye()` until leaving the session. Choose a fresh random canonical
+name for each session and keep it stable, following
+[RFC 7022 §4.2](https://www.rfc-editor.org/rfc/rfc7022#section-4.2).
+This writer covers an active sender with no reception blocks. The caller
+decides when to report and when a receiver report would be required.
+
 ## What the session supplies
 
 - Choose independent random initial sequence numbers, timestamps and
@@ -82,6 +116,6 @@ and program validation to the MPEG-TS reader.
   some media. It rejects types 72 and 73, which conflict with RTCP
   reports when marked. A session must also validate each payload.
 
-There are no transports, timers, reorder queues or RTCP reports here.
+Transports, timers, reorder queues and receiver feedback are outside this crate.
 Run `cargo test -p rtp` at the workspace root for the tested example,
 fixed packets, corruption cases and generated round trips.

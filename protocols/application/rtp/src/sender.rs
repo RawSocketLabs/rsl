@@ -105,6 +105,13 @@ impl Prepared<'_> {
         self.bytes
     }
 
+    /// Inspect the source while this packet is pending. A control report
+    /// made through this view counts only earlier, confirmed datagrams.
+    #[must_use]
+    pub const fn sender(&self) -> &Sender {
+        self.sender
+    }
+
     /// Confirm successful transmission exactly once.
     pub fn sent(self) {
         self.sender.sequence = self.sender.sequence.wrapping_add(1);

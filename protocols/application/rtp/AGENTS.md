@@ -12,6 +12,8 @@ The crate reads and writes complete RTP data packets with one marker bit.
 [`Mp2t`](src/mp2t.rs) maps MPEG transport bytes under RFC 2250 §2
 and RFC 3551 §6. [`Sender`](src/sender.rs) commits the sequence and
 report counters only when the caller confirms transmission.
+[`Sender::report`](src/report.rs) writes a compound SR, SDES CNAME and
+optional BYE for an active sender with no reception blocks (RFC 3550 §6).
 It is `no_std + alloc`, forbids unsafe code and has no features, socket,
 timer, random generator, packet injection or session manager. Callers separate
 media and control traffic and supply packet boundaries.
@@ -34,4 +36,5 @@ media and control traffic and supply packet boundaries.
 `cargo test -p rtp` runs the public example, [fixed packet
 vectors](tests/contract.rs), and [truncation, limits and round trips](tests/adversarial.rs).
 [MP2T tests](tests/mp2t.rs) cover datagram budgets, clock jumps, abandoned
-attempts and wraparound. Keep the codec independent of I/O and host byte order.
+attempts and wraparound. [Control tests](tests/report.rs) exercise the
+clock conversions, compound lengths and in-flight counts. Keep the codec independent of I/O and host byte order.

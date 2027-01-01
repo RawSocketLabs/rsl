@@ -7,6 +7,7 @@ extern crate alloc;
 
 mod error;
 mod mp2t;
+mod report;
 mod sender;
 mod wire;
 
@@ -14,6 +15,7 @@ use alloc::vec::Vec;
 
 pub use error::Error;
 pub use mp2t::Mp2t;
+pub use report::SenderReport;
 pub use sender::{Prepared, Sender};
 
 /// The fixed fields of one RTP data packet. The presence bits and CSRC

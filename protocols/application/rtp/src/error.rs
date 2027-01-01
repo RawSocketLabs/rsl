@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-/// Why an RTP data packet cannot be read, written or accepted.
+/// Why an RTP or RTCP packet cannot be read, written or accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
@@ -48,6 +48,9 @@ pub enum Error {
     /// Extension byte count is not a whole number of words fitting in 16 bits.
     ExtensionSize(usize),
 
+    /// The sender's canonical name must take 1 through 255 UTF-8 bytes.
+    CnameLength(usize),
+
     /// The packet length overflowed or its storage could not be reserved.
     Capacity,
 }
@@ -78,6 +81,7 @@ impl fmt::Display for Error {
             Self::ExtensionSize(n) => {
                 write!(f, "{n} bytes do not fit the RTP extension word count")
             }
+            Self::CnameLength(n) => write!(f, "RTCP CNAME must have 1 to 255 bytes, got {n}"),
             Self::Capacity => f.write_str("RTP packet is too large for its output buffer"),
         }
     }
