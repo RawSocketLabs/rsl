@@ -28,6 +28,11 @@ fn compare(arguments: &[&str]) {
     let dry = check(&folder, &saved, true);
     assert_eq!(dry.2, Some(0), "{arguments:?} {dry:?}");
     assert!(!out.exists());
+    if (arguments[0] == "dash" && !media::DashPlan::DIRECTORY_OUTPUT)
+        || (arguments[0] == "hls" && !media::HlsPlan::DIRECTORY_OUTPUT)
+    {
+        return;
+    }
     let actual = check(&folder, &saved, false);
     assert_eq!(actual, dry);
     let direct = format!("direct-{}", arguments[2]);

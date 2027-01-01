@@ -104,17 +104,16 @@ impl Dash {
             return error.into();
         }
         let mut videos = source.tracks().iter().filter(|t| t.kind == Kind::Video);
-        let Some(track) = videos
-            .clone()
-            .find(|t| t.setups.iter().any(|s| s.codec == Codec::H264))
-        else {
+        if !videos.clone().any(|track| {
+            matches!(track.setups.as_slice(), [setup]
+                if setup.codec == Codec::H264 && setup.stored_name == "avc1" && !setup.external)
+        }) {
             return error.into();
-        };
+        }
         if videos.nth(1).is_some() {
             format!(
-                "{}. Choose one video with --track {}",
-                with_causes(&error),
-                track.index
+                "{}. Use --track and the number of one H.264 (avc1) video track",
+                with_causes(&error)
             )
             .into()
         } else if !self.video && source.tracks().len() > 1 {

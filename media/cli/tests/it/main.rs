@@ -86,7 +86,12 @@ fn the_readme_shows_what_is_printed() {
         let (command, rest) = example.split_once('\n').expect("a command");
         let (expected, _) = rest.split_once("```").expect("an end");
         let arguments: Vec<_> = command.split(' ').collect();
-        let expected = (expected.to_owned(), String::new(), Some(0));
+        // Directory plans print paths joined on the host platform.
+        let expected = expected.replace(
+            "video/index.mpd",
+            &Path::new("video").join("index.mpd").to_string_lossy(),
+        );
+        let expected = (expected, String::new(), Some(0));
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
@@ -2485,7 +2490,7 @@ fn dash_requires_explicit_video_and_checks_the_directory_before_reading() {
         1,
     );
     let args = ["dash", "talk.mp4", "video"];
-    let (out, err, status) = run_in(&folder, &args);
+    let (out, err, status) = run_in(&folder, &[&args[..], &["--plan"]].concat());
     assert_eq!(status, Some(1));
     assert_eq!(out, "");
     assert!(err.contains("--video"), "{err}");
@@ -2500,6 +2505,20 @@ fn dash_requires_explicit_video_and_checks_the_directory_before_reading() {
         assert_eq!(code, Some(2), "{flags:?}: {err}");
     }
     assert!(!folder.path().join("video").exists());
+}
+
+#[test]
+fn dash_does_not_suggest_selecting_an_avc3_track() {
+    let folder = folder(&["talk.mp4"]);
+    let file = folder.path().join("talk.mp4");
+    let mut bytes = fs::read(&file).unwrap();
+    let at = bytes.windows(8).position(|b| b == b"avc1\0\0\0\0").unwrap();
+    bytes[at + 3] = b'3';
+    fs::write(file, bytes).unwrap();
+    let (_, err, code) = run_in(&folder, &["dash", "talk.mp4", "video", "--plan"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(!err.contains("--video"), "{err}");
+    assert!(!err.contains("--track"), "{err}");
 }
 
 #[test]
@@ -2538,7 +2557,8 @@ fn dash_pipes_and_named_inputs_produce_identical_files() {
         &input,
     );
     assert_eq!(code, Some(0), "{err}");
-    assert!(out.starts_with(b"pipe/index.mpd"));
+    let manifest = Path::new("pipe").join("index.mpd");
+    assert!(out.starts_with(manifest.to_string_lossy().as_bytes()));
     for name in ["init.mp4", "1.m4s", "2.m4s", "index.mpd"] {
         let read = |dir: &str| fs::read(folder.path().join(dir).join(name)).unwrap();
         assert_eq!(read("vod"), read("pipe"));

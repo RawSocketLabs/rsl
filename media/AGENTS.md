@@ -313,7 +313,8 @@ and makes thumbnails of video and images.
   it, `convert` runs a `Conversion` for sound or a video `Plan` with `H264` or `Av1`, and `thumbnail` a `Thumbnail`.
   `hls` publishes an `HlsPlan` as one directory, with `--mpeg-ts` for a single uncut AVC track.
   `dash` publishes a `DashPlan` with initialization and numbered segments for one uncut
-  AVC video. Both check the name before reading a pipe and refuse damaged input.
+  AVC video. Both check the name before reading a pipe. DASH refuses damaged sources.
+  HLS refuses to publish from a damaged pipe and can report damage on a named input.
   `files.rs` handles opening a source and making a new file, either of which can be a pipe.
   `rtp` sends one prepared MP2T plan, `AvcStream` (`--h264`) or `OpusStream` (`--opus`)
   to one unicast listener over UDP. `Stream::mapping` supplies the same encoding, payload type
