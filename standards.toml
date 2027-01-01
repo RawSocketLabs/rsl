@@ -67,6 +67,7 @@ rfc8866 = "published"
 rfc9559 = "published"
 rfc9639 = "published"
 w3c-png = "2025-06-24"
+w3c-webvtt = "2026-05-20"
 webm-vp9 = "0.7"
 
 [document.rfc1950]
@@ -294,6 +295,13 @@ title = "TIFF Revision 6.0, whose structure Exif uses"
 access = "open"
 url = "https://www.itu.int/itudoc/itu-t/com16/tiff-fx/docs/tiff6.pdf"
 sha256 = "dbcdf729182937ecff415dfd06806894bf03bfd741291aa3ad7ba45335673def"
+
+[document.w3c-webvtt]
+title = "WebVTT, The Web Video Text Tracks Format"
+access = "open"
+url = "https://www.w3.org/TR/2026/CRD-webvtt1-20260520/"
+sha256 = "1fd10e09adc72c7545671eadec72282124699b5192d3dff9028020dfa785d154"
+note = "W3C Candidate Recommendation Draft of May 2026. See section 4 for file syntax and cue text."
 
 [document.webm-vp9]
 title = "VP9 Bitstream & Decoding Process"
