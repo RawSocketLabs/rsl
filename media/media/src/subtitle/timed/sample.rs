@@ -37,18 +37,19 @@ pub(super) fn description(track: &Track) -> Result<(), Fault> {
     {
         return Err(Fault::Description);
     }
-    let (code, table, rest) = atom(rest).ok_or(Fault::Description)?;
+    let (code, table, mut rest) = atom(rest).ok_or(Fault::Description)?;
     if code != b"ftab" || !fonts(table, font) {
         return Err(Fault::Description);
     }
 
-    // FFmpeg also writes a bit-rate box. No other extension is silently
-    // ignored, particularly one that could change how the data is stored.
-    if !rest.is_empty() {
+    // FFmpeg can copy the old bit-rate box and append a fresh one
+    // on each remux. Neither changes the text or how to read it.
+    while !rest.is_empty() {
         let (kind, data, tail) = atom(rest).ok_or(Fault::Description)?;
-        if kind != b"btrt" || data.len() != 12 || !tail.is_empty() {
+        if kind != b"btrt" || data.len() != 12 {
             return Err(Fault::Description);
         }
+        rest = tail;
     }
     Ok(())
 }

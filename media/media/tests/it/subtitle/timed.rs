@@ -154,8 +154,17 @@ fn check_entry_extensions_and_the_sample_clock() {
         head[index] = 2;
         assert_eq!(refused(&file(head)), Fault::Description, "{index}");
     }
-    let extra = [entry(), atom(*b"sinf", &[])].concat();
-    assert_eq!(refused(&file(extra)), Fault::Description);
+    let copied = [entry(), atom(*b"btrt", &[0; 12]), atom(*b"btrt", &[1; 12])].concat();
+    assert_eq!(
+        plan(&file(copied.clone()), SubtitleFormat::SubRip)
+            .unwrap()
+            .cues(),
+        1
+    );
+    for extra in [atom(*b"sinf", &[]), atom(*b"btrt", &[0; 11]), vec![0]] {
+        let entry = [copied.clone(), extra].concat();
+        assert_eq!(refused(&file(entry)), Fault::Description);
+    }
     let mut odd = strip(vec![sample(1001, b"between ticks")]);
     odd.clock = 1_000_000;
     assert_eq!(refused(&Movie::new(1000, [odd]).clip()), Fault::Precision);
