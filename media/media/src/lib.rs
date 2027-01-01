@@ -179,7 +179,8 @@
 //!
 //! A video track can become a video-only MP4 or Matroska file. This encodes the displayed pictures
 //! in order, including a picture already on screen at the start of a cut. For example, to take the
-//! first second of a video and make every tenth picture independently decodable,
+//! first second of a video, limit its width to 128 pixels and make every tenth
+//! picture independently decodable,
 //!
 //! ```
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -188,11 +189,18 @@
 //! # let new = folder.path().join("first.mp4");
 //! use std::time::Duration;
 //! media::open("talk.webm")?.range(..Duration::from_secs(1))
-//!     .h264().key_interval(10).plan(&new)?.run()?;
-//! # assert_eq!(media::open(new)?.tracks().len(), 1);
+//!     .h264().width(128).key_interval(10).plan(&new)?.run()?;
+//! # let output = media::open(new)?;
+//! # assert_eq!(output.tracks().len(), 1);
+//! # let size = output.tracks()[0].setups[0].picture.unwrap();
+//! # assert_eq!((size.width, size.height), (128, 72));
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! [`H264::width`] and [`Av1::width`] only shrink pictures. The H.264 encoder
+//! needs even dimensions, so a width limit of 81 gives 80×46 from 160×90.
+//! AV1 gives 81×46. Check the result in [`Plan::result`] before writing.
 //!
 //! Use [`Source::av1`] for AV1 video in MP4, Matroska or `WebM`. [`Av1::plan_as`] and
 //! [`H264::plan_as`] describe the supported pictures and containers. Planning writes

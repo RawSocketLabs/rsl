@@ -291,6 +291,10 @@ and makes thumbnails of video and images.
   Keep the source sample count for the second pass and the output count for the page positions.
   The output length rounds once for the whole selection. Silence advances the same clock.
   `H264` and `Av1` encode a video track into MP4 or Matroska. AV1 also writes WebM.
+  `H264::width` and `Av1::width` cap the visible width. Check for changes to the source
+  format before resizing. `video/resize.rs` averages by area on the luma grid, using
+  the chroma sample position and rounding once to eight bits. Leave a frame alone
+  when it already fits and the sample depth and metadata match.
   `video/encoder.rs` starts the chosen encoder when the first picture sets the format. Only H.264
   chooses a level from the timing. `video/timeline.rs` uses the edits and presentation
   times of a `Splice` to map packet numbers to new timestamps. `video/decode.rs` carries those numbers through

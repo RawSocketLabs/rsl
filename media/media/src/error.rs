@@ -513,6 +513,10 @@ pub enum Refusal {
     #[error("the video needs one sample description throughout the track")]
     VideoSetups,
 
+    /// The requested bound cannot hold a single output column or H.264 column pair.
+    #[error("video width must allow at least 2 pixels for H.264 or 1 for AV1")]
+    VideoWidth,
+
     /// The source needs tone mapping for 8-bit output.
     #[error("video conversion needs standard dynamic range video")]
     VideoHdr,

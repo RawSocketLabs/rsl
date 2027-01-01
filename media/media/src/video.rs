@@ -3,6 +3,7 @@
 mod decode;
 mod encoder;
 mod output;
+mod resize;
 mod timeline;
 
 use std::fs::File;
@@ -68,6 +69,20 @@ impl<'a> H264<'a> {
         self
     }
 
+    /// Limit the width without enlarging the picture. For a reduction,
+    /// round the width down to an even number and use the nearest positive
+    /// even height that fits the source, rounding ties up. The limit must
+    /// be at least two. A picture already within it keeps its dimensions,
+    /// which must then both be even.
+    ///
+    /// Area averaging respects chroma positions. An unspecified position
+    /// is treated as left for sampling and stays unspecified in the file.
+    /// Deeper samples round to 8 bits only after averaging.
+    pub const fn width(mut self, most: u32) -> Self {
+        self.0.width = Some(most);
+        self
+    }
+
     /// At most this many pictures per group, by default 60. Use one to
     /// make every picture independently decodable. See [`media_h264::Encoder::key_interval`].
     pub const fn key_interval(mut self, pictures: u32) -> Self {
@@ -121,7 +136,8 @@ impl<'a> H264<'a> {
 
     /// Encode a single selected video track and plan the complete output.
     /// The source may contain H.264, HEVC, AV1 or VP9. Pictures must be
-    /// progressive SDR 4:2:0 with even dimensions and square pixels.
+    /// progressive SDR 4:2:0 with square pixels. Output dimensions must
+    /// be even after any reduction by [`Self::width`].
     /// Greater sample depths are rounded to 8 bits and reported in the plan.
     /// Samples outside the selection can still be decoded as references.
     /// If the video starts late, the file waits for its first picture.
@@ -172,6 +188,15 @@ impl<'a> Av1<'a> {
     /// passed to the encoder exactly, after any conversion to 8 bits.
     pub const fn quantizer(mut self, index: u8) -> Self {
         self.0.qp = index;
+        self
+    }
+
+    /// Limit the width without enlarging the picture. The limit must be
+    /// positive. Round the proportional height to the nearest pixel, at
+    /// least one, rounding ties up. Both dimensions may be odd.
+    /// Chroma positions and precision follow [`H264::width`].
+    pub const fn width(mut self, most: u32) -> Self {
+        self.0.width = Some(most);
         self
     }
 
@@ -231,6 +256,9 @@ struct Video<'a> {
     /// Luma QP for H.264 or base quantizer index for AV1.
     qp: u8,
 
+    /// Maximum output width in luma samples, if requested.
+    width: Option<u32>,
+
     /// Maximum distance between independently decodable pictures.
     interval: u32,
 
@@ -264,8 +292,8 @@ struct Encoded<'a> {
     /// Number of pictures actually encoded.
     count: usize,
 
-    /// Sample precision before any reduction to 8 bits.
-    depth: Option<(u8, u8)>,
+    /// First visible format, before resizing, depth reduction or transfer assumptions.
+    original: Option<Format>,
 
     /// Had to supply a transfer function for unknown AV1 chroma siting.
     assumed_transfer: bool,
@@ -283,6 +311,7 @@ impl<'a> Video<'a> {
             target,
             selection,
             qp,
+            width: None,
             interval: 60,
             copy_audio: false,
         }
@@ -320,6 +349,9 @@ impl<'a> Video<'a> {
 
     fn prepare(&self, source: &Source, to: Container) -> Result<Plan<Container>, ErrorKind> {
         self.target.supports(to)?;
+        if self.width == Some(0) || (self.target == Target::H264 && self.width == Some(1)) {
+            return Err(ErrorKind::refused(None, Refusal::VideoWidth));
+        }
         if self.copy_audio && !matches!(to, Container::Mp4 { fragments: None }) {
             return Err(ErrorKind::AudioContainer);
         }
@@ -436,7 +468,7 @@ impl<'a> Video<'a> {
             offset: 0,
             count: 0,
             coding: None,
-            depth: None,
+            original: None,
             assumed_transfer: false,
             sample: Vec::new(),
         };
@@ -617,6 +649,10 @@ impl Encoded<'_> {
             return Err(refused(Refusal::VideoHdr));
         }
 
+        if self.original.get_or_insert(format) != &format {
+            return Err(refused(options.target.changed()));
+        }
+
         // AV1 section 6.4.2 requires the container to supply the transfer
         // function for CSP_UNKNOWN. Keep the sequence header in agreement.
         if options.target == Target::Av1
@@ -626,11 +662,8 @@ impl Encoded<'_> {
             format.color.transfer = 1;
             self.assumed_transfer = true;
         }
-        let bits = (format.luma_bits, format.chroma_bits);
-        if self.depth.get_or_insert(bits) != &bits {
-            return Err(refused(options.target.changed()));
-        }
-        let input = Self::samples(shown.picture, format, options.target).map_err(refused)?;
+        let input =
+            Self::samples(shown.picture, format, options.target, options.width).map_err(refused)?;
         let format = *input.format();
         if self.coding.is_none() {
             let encoder = options
@@ -705,13 +738,21 @@ impl Encoded<'_> {
         })
     }
 
-    /// Only a change of precision or an explicit container override needs a copy.
-    fn samples(picture: Picture, mut format: Format, target: Target) -> Result<Picture, Refusal> {
+    /// Keep the decoder's frame when neither pixels nor metadata change.
+    fn samples(
+        picture: Picture,
+        mut format: Format,
+        target: Target,
+        width: Option<u32>,
+    ) -> Result<Picture, Refusal> {
         if format.layout != Layout::Yuv420
             || !(8..=16).contains(&format.luma_bits)
             || !(8..=16).contains(&format.chroma_bits)
         {
             return Err(target.unsupported());
+        }
+        if let Some(width) = width.filter(|&w| w < format.width) {
+            return resize::reduce(&picture, format, target, width);
         }
         if matches!(&picture, Picture::Eight(frame) if frame.format() == &format) {
             return Ok(picture);
@@ -729,11 +770,7 @@ impl Encoded<'_> {
                 }
                 Picture::Sixteen(frame) => {
                     let bits = frame.format().bits(i);
-                    let scale = if format.color.range == media_picture::Range::Full {
-                        ((1_u32 << bits) - 1, 255)
-                    } else {
-                        (1_u32 << (bits - 8), 1)
-                    };
+                    let scale = resize::precision(bits, format.color.range);
                     for (a, b) in plane
                         .rows_mut()
                         .flatten()
@@ -771,7 +808,8 @@ impl Encoded<'_> {
             to_end: self.timeline.to_end,
             hidden,
             caveats: self
-                .depth
+                .original
+                .map(|f| (f.luma_bits, f.chroma_bits))
                 .filter(|&bits| bits != (8, 8))
                 .map(|bits| crate::Caveat::VideoDepth {
                     track: self.track.index,

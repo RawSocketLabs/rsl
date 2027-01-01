@@ -327,3 +327,65 @@ fn known_transfer_or_chroma_position_needs_no_assumption() {
         assert_eq!(sequence_transfer(entry.get(Code::AV1C).unwrap()), transfer);
     }
 }
+
+#[test]
+fn a_lossless_encode_keeps_area_averages_on_the_luma_grid() {
+    let mut format = media_picture::Format::new(5, 3, Layout::Yuv420, 8);
+    format.siting = Siting::Left;
+    format.color.range = Range::Full;
+    let mut encoder = Encoder::lossless(format).unwrap();
+    let mut track = Strip::video(1000, [40])
+        .with_size(5, 3)
+        .with_codec(*b"av01", &atom(*b"av1C", encoder.setup()));
+    let mut frame = Frame::<u8>::new(format, Edges::default(), 128).unwrap();
+    frame.stored_mut(0).into_samples().copy_from_slice(&[
+        0, 10, 20, 30, 40, 60, 70, 80, 90, 100, 120, 130, 140, 150, 160,
+    ]);
+    frame
+        .stored_mut(1)
+        .into_samples()
+        .copy_from_slice(&[0, 50, 100, 60, 110, 160]);
+    frame
+        .stored_mut(2)
+        .into_samples()
+        .copy_from_slice(&[160, 110, 60, 100, 50, 0]);
+    encoder
+        .encode(&frame.into(), &mut track.samples[0].body)
+        .unwrap();
+    track.samples[0].is_key = true;
+    let input = Movie::new(1000, [track]).clip();
+    let source = media::spool(&input.0[..]).unwrap();
+    let mut bytes = Vec::new();
+    source
+        .av1()
+        .width(3)
+        .quantizer(0)
+        .plan_as(MP4)
+        .unwrap()
+        .write(&mut bytes)
+        .unwrap();
+    let read = media::spool(&bytes[..]).unwrap();
+    let Stored::Mp4(movie) = read.stored() else {
+        panic!()
+    };
+    let packet = movie.samples[0].packets().next().unwrap();
+    let payload = packet.payload.ranges().next().unwrap();
+    let data =
+        &bytes[usize::try_from(payload.start).unwrap()..usize::try_from(payload.end).unwrap()];
+    let mut decoder = Decoder::new(1 << 25);
+    for unit in Units::new(data) {
+        decoder.push(&unit.unwrap(), Some(0)).unwrap();
+    }
+    let Picture::Eight(frame) = decoder.next_picture().unwrap().picture else {
+        panic!()
+    };
+    assert_eq!(frame.format().siting, Siting::Left);
+    assert_eq!((frame.format().width, frame.format().height), (3, 2));
+
+    // Luma rows mix 2:1, then 1:2. The two left-sited chroma
+    // samples use columns 7:3 and 3:7 and the same 2:1 row mix.
+    assert_eq!(frame.plane(0).row(0), &[24, 40, 56]);
+    assert_eq!(frame.plane(0).row(1), &[104, 120, 136]);
+    assert_eq!(frame.plane(1).row(0), &[35, 105]);
+    assert_eq!(frame.plane(2).row(0), &[125, 55]);
+}

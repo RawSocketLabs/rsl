@@ -1159,3 +1159,81 @@ fn a_real_short_interval_still_has_to_fit_the_level() {
         ));
     }
 }
+
+#[test]
+fn a_width_limit_preserves_the_cut_and_copied_audio() {
+    let input = media::open(Clip::path("talk.mp4")).unwrap();
+    let cut = Duration::from_millis(107)..Duration::from_millis(491);
+    let source = input.range(cut.clone());
+    let audio = input
+        .only(Kind::Audio)
+        .range(cut.clone())
+        .plan_as(MP4)
+        .unwrap();
+    let mut expected = Vec::new();
+    audio.write(&mut expected).unwrap();
+    let Stored::Mp4(reference) = audio.result().stored() else {
+        panic!()
+    };
+    for (plan, width) in [
+        (
+            source.h264().width(81).copy_audio().plan_as(MP4).unwrap(),
+            80,
+        ),
+        (
+            source.av1().width(81).copy_audio().plan_as(MP4).unwrap(),
+            81,
+        ),
+    ] {
+        assert_eq!(plan.range(), Some(&cut));
+        let mut data = Vec::new();
+        plan.write(&mut data).unwrap();
+        let read = media::spool(&data[..]).unwrap();
+        let picture = read.tracks()[0].setups[0].picture.unwrap();
+        assert_eq!((picture.width, picture.height), (width, 46));
+        assert_eq!(plan.result().tracks()[0].setups[0].picture, Some(picture));
+        let Stored::Mp4(made) = read.stored() else {
+            panic!()
+        };
+        compare_edits(&made.tracks[1], &reference.tracks[0]);
+        assert_eq!(
+            audio_packets(made, 1, &data),
+            audio_packets(reference, 0, &expected)
+        );
+    }
+}
+
+#[test]
+fn a_nonbinding_width_is_byte_identical_and_impossible_limits_are_errors() {
+    let input = media::open(Clip::path("talk.mp4")).unwrap();
+    let first = input.range(..Duration::from_millis(32));
+    for (plain, limited) in [
+        (
+            first.h264().plan_as(MP4),
+            first.h264().width(160).plan_as(MP4),
+        ),
+        (
+            first.av1().plan_as(MP4),
+            first.av1().width(u32::MAX).plan_as(MP4),
+        ),
+    ] {
+        let mut expected = Vec::new();
+        plain.unwrap().write(&mut expected).unwrap();
+        let mut actual = Vec::new();
+        limited.unwrap().write(&mut actual).unwrap();
+        assert_eq!(actual, expected);
+    }
+    for result in [
+        first.h264().width(0).plan_as(MP4),
+        first.h264().width(1).plan_as(MP4),
+        first.av1().width(0).plan_as(MP4),
+    ] {
+        assert!(matches!(
+            result.unwrap_err().kind,
+            ErrorKind::Refused {
+                reason: Refusal::VideoWidth,
+                ..
+            }
+        ));
+    }
+}
