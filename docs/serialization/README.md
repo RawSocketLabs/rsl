@@ -618,10 +618,33 @@ matches the final path segment. The two spellings denote the same Rust type,
 but a macro inspecting those tokens alone cannot establish that equivalence.
 This probe covered the existing XML macro only.
 
-**Open.** For new codecs, explore delegating type-dependent behavior to
-compiler-resolved implementations before requiring a hint on aliases.
-Keep explicit field policy such as `required` in the format mapping. Check
-that schema output and actual decoding agree for both spellings.
+### Aliases and generic fields
+
+**Scratch evidence.** Seven standalone Rust tests modeled a JSON field as
+missing, null or a number. They used hand-written implementations and a
+mapping descriptor, without a JSON parser, schema derive or production codec.
+For `Event<T>`, Rust selected the same implementation for `Option<u32>`,
+`type Maybe<T> = Option<T>` used as `Maybe<u32>`, and a renamed import.
+All three agreed on presence metadata, reading and writing with and without
+`required`. An unrelated type named `Option` retained its own behavior.
+A separate compile probe rejected a blanket implementation for every `T`
+alongside a specific one for `Option<T>` with E0119.
+
+**Recommendation.** Let the macro carry explicit field policy and generate
+calls against the field's Rust type. Let Rust select the implementation.
+Put default behavior on the format trait, implement it for supported types
+and let the option implementation override it. Share the resolved presence
+rules with schema output. This does not require a universal codec trait.
+An alias can still have its own published contract identity.
+
+**Open — nested options.** With `Option<Option<u32>>`, treating every encoded
+null as an absent field collapsed `None` and `Some(None)` in the probe.
+A separate mapping round-tripped all three states for an omittable key:
+outer `None` as missing, `Some(None)` as null and `Some(Some(7))` as 7.
+This requires deciding omission before encoding the inner value. It changes
+how null reads compared with a single option. A required key cannot carry
+all three states with the same scalar representation. Compare an explicit
+three-state mapping with automatic nesting before choosing a default.
 
 ## Open design work
 
