@@ -129,6 +129,14 @@ pub enum ErrorKind {
     #[error(transparent)]
     Unreadable(Fault),
 
+    /// Text export requires one supported subtitle track.
+    #[error("select one Matroska SubRip (S_TEXT/UTF8) subtitle track")]
+    SubtitleInput,
+
+    /// Standalone text records cue endpoints in whole milliseconds.
+    #[error("use a positive subtitle interval with boundaries in whole milliseconds")]
+    SubtitleRange,
+
     /// Raw elementary output needs an MPEG transport stream and a single audio or video PID.
     #[error("elementary extraction needs an MPEG-TS audio or video track")]
     ElementaryInput,
@@ -485,6 +493,16 @@ pub enum Refusal {
     /// Matroska or `WebM`.
     #[error(transparent)]
     Matroska(#[from] media_matroska::WriteError),
+
+    /// Subtitle export would lose or misrepresent a cue.
+    #[error("byte {at}: {kind}")]
+    Subtitle {
+        /// Offset of the track entry, block or damaged element.
+        at: u64,
+
+        /// Why a text file cannot preserve it.
+        kind: crate::SubtitleFault,
+    },
 
     /// The elementary stream could not be followed without loss.
     #[error("byte {at}: {kind}")]

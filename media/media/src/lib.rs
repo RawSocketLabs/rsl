@@ -62,6 +62,12 @@
 //! also ask for fragments, for players in web pages. Such a plan can also be written to anything else than a file:
 //! see [`Plan::write`].
 //!
+//! For standalone subtitles, use [`Selection::subtitles_as`] on one Matroska
+//! `S_TEXT/UTF8` track. For example, `source.keep([2]).subtitles_as(media::SubtitleFormat::WebVtt)?`
+//! prepares track 2 for the web. A [`Selection::range`] clips overlapping cues
+//! and rebases their timestamps. A [`SubtitlePlan`] gives exact byte and cue
+//! counts before writing.
+//!
 //! To make an MPEG transport stream, select one complete H.264 `avc1` track from MP4,
 //! fragmented MP4 or `QuickTime`. A movie with sound needs an explicit selection.
 //!
@@ -312,6 +318,7 @@ mod show;
 mod source;
 mod splice;
 mod still;
+mod subtitle;
 mod survey;
 mod thumbnail;
 mod track;
@@ -351,6 +358,7 @@ pub use selection::Selection;
 pub use show::Plain;
 pub use source::{Format, Source, Stored, open, spool, spool_in};
 pub use still::Still;
+pub use subtitle::{SubtitleFault, SubtitleFormat, SubtitlePlan};
 pub use thumbnail::{Image, Shot, Shown, Thumbnail};
 pub use track::{FrameRate, Kind, Length, Moment, Picture, Setup, Sound, Track};
 pub use video::{Av1, H264};

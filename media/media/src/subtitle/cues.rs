@@ -1,0 +1,230 @@
+//! Map Matroska blocks to complete, millisecond-aligned text cues.
+
+use std::fmt::Write;
+use std::ops::Range;
+use std::time::Duration;
+
+use media_matroska::{Block, Id, Track};
+use media_types::Packing;
+
+use super::{SubtitleFault as Fault, SubtitleFormat, Totals};
+use crate::ErrorKind;
+
+/// Maximum restored cue length, including any stripped header.
+const LIMIT: u64 = 1 << 20;
+
+/// Interval on the source clock, in milliseconds.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Window {
+    /// The new time origin.
+    start: u64,
+
+    /// First millisecond excluded.
+    end: u64,
+}
+
+impl Window {
+    pub(super) fn new(range: Option<(Duration, Option<Duration>)>) -> Result<Self, ErrorKind> {
+        let millis = |time: Duration| {
+            let n = u64::try_from(time.as_millis()).map_err(|_| ErrorKind::TimeRange)?;
+            if Duration::from_millis(n) != time {
+                return Err(ErrorKind::SubtitleRange);
+            }
+            Ok(n)
+        };
+        let (start, end) = range.unwrap_or_default();
+        let start = millis(start)?;
+        let end = end.map(millis).transpose()?.unwrap_or(u64::MAX);
+        if start >= end {
+            return Err(ErrorKind::SubtitleRange);
+        }
+        Ok(Self { start, end })
+    }
+}
+
+/// State for a single selected track. Order is by start, even for overlaps.
+pub(super) struct Cues {
+    /// Original nanoseconds to subtract from each presentation time.
+    delay: u64,
+
+    /// Either plain text or a common prefix removed from each block.
+    packing: Packing,
+
+    /// Destination syntax.
+    format: SubtitleFormat,
+
+    /// Range in the original file.
+    window: Window,
+
+    /// Previous source start, including cues outside the selection.
+    previous: Option<u64>,
+
+    /// Only cues that made it into the output.
+    pub(super) totals: Totals,
+}
+
+impl Cues {
+    pub(super) fn new(track: Track, format: SubtitleFormat, window: Window) -> Result<Self, Fault> {
+        // S_TEXT/UTF8 has no initialization or secondary stream. Do not
+        // flatten virtual tracks or ignore the retired TrackOffset field.
+        if track.kind != media_matroska::Kind::Subtitle
+            || track.codec != "S_TEXT/UTF8"
+            || track.private.as_ref().is_some_and(|v| !v.is_empty())
+            || track.private_packing != Packing::Whole
+            || !track.additions.is_empty()
+            || track
+                .other
+                .iter()
+                .any(|e| e.id == Id::TRACK_OPERATION || e.id.get() == 0x537f)
+            || !matches!(track.timing.packing, Packing::Whole | Packing::Stripped(_))
+        {
+            return Err(Fault::Track);
+        }
+        Ok(Self {
+            delay: track.timing.delay,
+            packing: track.timing.packing,
+            format,
+            window,
+            previous: None,
+            totals: Totals::default(),
+        })
+    }
+
+    /// Inspect framing and bound the restored size before reading any text.
+    pub(super) fn payload(&self, block: &Block) -> Result<Range<u64>, Fault> {
+        if block.invisible
+            || block.discard.start != 0
+            || block.discard.end != 0
+            || block
+                .other
+                .iter()
+                .any(|e| matches!(e.id, Id::CODEC_STATE | Id::BLOCK_ADDITIONS))
+        {
+            return Err(Fault::Block);
+        }
+        let mut packets = block.packets();
+        let packet = packets.next().ok_or(Fault::Block)?;
+        let mut ranges = packet.payload.ranges();
+        let bytes = ranges.next().ok_or(Fault::Block)?;
+        if packets.next().is_some() || ranges.next().is_some() {
+            return Err(Fault::Block);
+        }
+        let prefix = match &self.packing {
+            Packing::Stripped(header) => header.len() as u64,
+            _ => 0,
+        };
+        if prefix.saturating_add(bytes.end - bytes.start) > LIMIT {
+            return Err(Fault::Size);
+        }
+        Ok(bytes)
+    }
+
+    /// Validate the complete cue, even when it is outside the window.
+    /// Reuse one string for the output of each step.
+    pub(super) fn push(
+        &mut self,
+        block: &Block,
+        stored: &[u8],
+        out: &mut String,
+    ) -> Result<(), Fault> {
+        const MS: u64 = 1_000_000;
+        out.clear();
+        let pts = block
+            .pts
+            .and_then(|pts| u64::try_from(pts).ok())
+            .and_then(|pts| pts.checked_sub(self.delay))
+            .ok_or(Fault::Time)?;
+        let duration = block.duration.filter(|&d| d > 0).ok_or(Fault::Duration)?;
+        let end = pts.checked_add(duration).ok_or(Fault::Time)?;
+        if !pts.is_multiple_of(MS) || !end.is_multiple_of(MS) {
+            return Err(Fault::Precision);
+        }
+        if self.previous.is_some_and(|last| pts < last) {
+            return Err(Fault::Order);
+        }
+        self.previous = Some(pts);
+        let data = self.packing.unpack(stored).ok_or(Fault::Track)?;
+        let text = std::str::from_utf8(&data).map_err(|_| Fault::Text)?;
+        let normalized;
+        let text = if text.contains('\r') {
+            normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+            &normalized
+        } else {
+            text
+        };
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        if text.contains('\0')
+            || text
+                .split('\n')
+                .any(|s| s.trim_matches([' ', '\t']).is_empty())
+        {
+            return Err(Fault::Text);
+        }
+
+        let start = (pts / MS).max(self.window.start);
+        let end = (end / MS).min(self.window.end);
+        if start >= end {
+            return Ok(());
+        }
+        let start = start - self.window.start;
+        let end = end - self.window.start;
+        if self.totals.count == 0 {
+            self.totals.first = start;
+            if self.format == SubtitleFormat::WebVtt {
+                out.push_str("WEBVTT\n\n");
+            }
+        }
+        self.totals.count += 1;
+        self.totals.end = self.totals.end.max(end);
+        if self.format == SubtitleFormat::SubRip {
+            writeln!(out, "{}", self.totals.count).expect("writing a string");
+        }
+        self.format.timestamp(out, start);
+        out.push_str(" --> ");
+        self.format.timestamp(out, end);
+        out.push('\n');
+        self.format.text(out, text);
+        out.push_str("\n\n");
+        self.totals.size = self
+            .totals
+            .size
+            .checked_add(out.len() as u64)
+            .ok_or(Fault::Size)?;
+        Ok(())
+    }
+}
+
+impl SubtitleFormat {
+    fn timestamp(self, out: &mut String, ms: u64) {
+        let separator = match self {
+            Self::SubRip => ',',
+            Self::WebVtt => '.',
+        };
+        write!(
+            out,
+            "{:02}:{:02}:{:02}{separator}{:03}",
+            ms / 3_600_000,
+            ms / 60_000 % 60,
+            ms / 1_000 % 60,
+            ms % 1_000
+        )
+        .expect("writing a string");
+    }
+
+    fn text(self, out: &mut String, text: &str) {
+        match self {
+            Self::SubRip => out.push_str(text),
+            Self::WebVtt => {
+                // A literal arrow, tag or entity must not change cue syntax.
+                for ch in text.chars() {
+                    match ch {
+                        '&' => out.push_str("&amp;"),
+                        '<' => out.push_str("&lt;"),
+                        '>' => out.push_str("&gt;"),
+                        c => out.push(c),
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,392 @@
+//! Validate and export one Matroska text track without building a cue index.
+
+mod cues;
+
+use std::fmt;
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use media_matroska::{Event, Id};
+
+use self::cues::{Cues, Window};
+use crate::input::Input;
+use crate::new_file::NewFile;
+use crate::origin::Origin;
+use crate::scan::Scan;
+use crate::show::Time;
+use crate::{Action, Error, ErrorKind, Kind, Plain, Refusal, Selection, Stored};
+
+/// Standalone UTF-8 subtitle syntax. See [`Selection::subtitles_as`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SubtitleFormat {
+    /// `SubRip`, with numbered cues and commas before milliseconds.
+    SubRip,
+
+    /// `WebVTT` with plain cue text. Markup characters are escaped.
+    WebVtt,
+}
+
+impl SubtitleFormat {
+    /// Choose the output syntax by extension without accessing the path.
+    /// Recognizes `.srt` and `.vtt` regardless of ASCII case.
+    ///
+    /// ```
+    /// use media::SubtitleFormat;
+    /// assert_eq!(SubtitleFormat::of_name("notes.SRT"), Some(SubtitleFormat::SubRip));
+    /// assert_eq!(SubtitleFormat::of_name("en.vtt"), Some(SubtitleFormat::WebVtt));
+    /// assert_eq!(SubtitleFormat::of_name("chapter.txt"), None);
+    /// ```
+    #[must_use]
+    pub fn of_name(path: impl AsRef<Path>) -> Option<Self> {
+        let extension = path.as_ref().extension()?.to_str()?;
+        match extension.to_ascii_lowercase().as_str() {
+            "srt" => Some(Self::SubRip),
+            "vtt" => Some(Self::WebVtt),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for SubtitleFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::SubRip => "SubRip",
+            Self::WebVtt => "WebVTT",
+        })
+    }
+}
+
+/// What prevents a subtitle track or block from becoming timed text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum SubtitleFault {
+    /// The track has an unsupported setup or frame packing.
+    #[error("expected a plain Matroska S_TEXT/UTF8 track, optionally with a stripped header")]
+    Track,
+
+    /// The source or part of the segment could not be read unambiguously.
+    #[error("subtitle export needs one complete Matroska segment without damage")]
+    Segment,
+
+    /// The block does not contain exactly one standalone text cue.
+    #[error("expected one visible subtitle per block without additions, codec changes or padding")]
+    Block,
+
+    /// The cue time cannot be represented on the output clock.
+    #[error("expected a nonnegative subtitle time after subtracting the codec delay")]
+    Time,
+
+    /// Its end cannot be inferred from the next start, even in an ordered file.
+    #[error("each subtitle needs an explicit positive BlockDuration")]
+    Duration,
+
+    /// One of the original boundaries falls between milliseconds.
+    #[error("subtitle start and end must fall on whole milliseconds")]
+    Precision,
+
+    /// The next start precedes a previous start. Overlaps are allowed.
+    #[error("subtitle start times must not go backwards")]
+    Order,
+
+    /// The cue exceeds the memory bound or the total cannot be counted.
+    #[error("a subtitle exceeds 1 MiB or the output size does not fit")]
+    Size,
+
+    /// The body is invalid or would split one stored cue into several.
+    #[error("expected nonempty UTF-8 subtitle text without NUL or blank lines")]
+    Text,
+}
+
+/// A validated extraction of one subtitle track. Plans can be written
+/// repeatedly. Each write checks the source and scans the blocks again.
+#[derive(Clone, Debug)]
+#[must_use]
+pub struct SubtitlePlan<To = PathBuf> {
+    /// Destination path or `()` before naming.
+    to: To,
+
+    /// The input and exact selection to replay.
+    selected: Selected,
+
+    /// Measurements from the entire first pass.
+    totals: Totals,
+}
+
+/// Source identity and decisions that stay the same on both passes.
+#[derive(Clone, Debug)]
+struct Selected {
+    /// Reopened and checked before and after each pass.
+    from: Origin,
+
+    /// Source length when opened.
+    len: u64,
+
+    /// Index of the track in the original file.
+    track: u32,
+
+    /// How to represent the text and timestamps.
+    format: SubtitleFormat,
+
+    /// Time span requested by the caller.
+    window: Window,
+}
+
+/// Summary of emitted cues. Times are milliseconds on the new timeline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Totals {
+    /// Number of cues written.
+    count: u64,
+
+    /// Total bytes including the header and cue separators.
+    size: u64,
+
+    /// Earliest start among the cues written.
+    first: u64,
+
+    /// Latest end, which can belong to an earlier overlapping cue.
+    end: u64,
+}
+
+impl Selection<'_> {
+    /// Extract one Matroska `S_TEXT/UTF8` track as `SubRip` or `WebVTT`.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), media::Error> {
+    /// use media::{Kind, SubtitleFormat};
+    /// let source = media::open("lecture.mkv")?;
+    /// let plan = source.only(Kind::Subtitle).subtitles_as(SubtitleFormat::WebVtt)?;
+    /// println!("{plan}");
+    /// plan.named("lecture.vtt")?.run()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// A [range](Selection::range) clips cues at both ends and shifts
+    /// them to the start of the range. Keep initial gaps and overlaps.
+    /// Both formats use UTF-8 and LF line endings. `SubRip` keeps the text
+    /// as supplied. `WebVTT` treats it as literal text, including any tags.
+    /// Planning scans the complete segment without retaining the cue list.
+    ///
+    /// # Errors
+    ///
+    /// Select exactly one `SubRip` track. It must have one visible cue per
+    /// block with an explicit positive duration. Cue times after codec delay
+    /// and range bounds must be nonnegative whole milliseconds. A missing
+    /// cue end, an empty selection, a damaged segment, unreadable text
+    /// or a restored cue larger than 1 MiB fails the plan.
+    pub fn subtitles_as(&self, format: SubtitleFormat) -> Result<SubtitlePlan<()>, Error> {
+        let source = self.source();
+        let reading = |kind| Error::new(Action::Copy, source.origin().name(), kind);
+        let indices = self.indices().map_err(reading)?;
+        let [track] = indices[..] else {
+            return Err(reading(ErrorKind::SubtitleInput));
+        };
+        let Stored::Matroska(stored) = source.stored() else {
+            return Err(reading(ErrorKind::SubtitleInput));
+        };
+        if source.tracks()[track as usize].kind != Kind::Subtitle
+            || stored.tracks[track as usize].codec != "S_TEXT/UTF8"
+        {
+            return Err(reading(ErrorKind::SubtitleInput));
+        }
+        let selected = Selected {
+            from: source.origin().clone(),
+            len: source.size(),
+            track,
+            format,
+            window: Window::new(self.range).map_err(reading)?,
+        };
+        let totals = selected.scan(io::sink(), source.origin().name())?;
+        Ok(SubtitlePlan {
+            to: (),
+            selected,
+            totals,
+        })
+    }
+}
+
+impl Selected {
+    fn scan(&self, mut out: impl Write, path: &Path) -> Result<Totals, Error> {
+        let reading = |kind| Error::new(Action::Copy, self.from.name(), kind);
+        let writing = |error: io::Error| Error::new(Action::Write, path, error);
+        let refused = |at, kind| {
+            reading(ErrorKind::refused(
+                Some(self.track),
+                Refusal::Subtitle { at, kind },
+            ))
+        };
+        let damaged = |at| refused(at, SubtitleFault::Segment);
+        let file = self.from.open().map_err(reading)?;
+        let mut scan = Scan::new(Input::new(file, self.len, Scan::CHUNK));
+        let mut cues = None;
+        let mut text = String::new();
+        while let Some(event) = scan.next().map_err(reading)? {
+            match event {
+                Event::Track(track) if track.index == self.track => {
+                    let at = track.element.at;
+                    cues = Some(
+                        Cues::new(*track, self.format, self.window)
+                            .map_err(|kind| refused(at, kind))?,
+                    );
+                }
+                Event::Block(block) if block.track == self.track => {
+                    let at = block.element.at;
+                    let cues = cues.as_mut().ok_or_else(|| damaged(at))?;
+                    let bytes = cues.payload(&block).map_err(|kind| refused(at, kind))?;
+                    if bytes.end > self.len {
+                        return Err(damaged(at));
+                    }
+                    let body = scan.source.get(bytes).map_err(|e| reading(e.into()))?;
+                    cues.push(&block, body, &mut text)
+                        .map_err(|kind| refused(at, kind))?;
+                    out.write_all(text.as_bytes()).map_err(writing)?;
+                }
+                Event::Damaged(error) => return Err(damaged(error.at)),
+                Event::Trailing(at) => return Err(damaged(at)),
+                Event::Segment(s) if s.end.is_some_and(|end| end > self.len) => {
+                    return Err(damaged(self.len));
+                }
+                Event::Element(e) if matches!(e.id, Id::INFO | Id::TRACKS) => {
+                    return Err(damaged(e.at));
+                }
+                _ => (),
+            }
+        }
+        out.flush().map_err(writing)?;
+        self.from.check(scan.source.reading()).map_err(reading)?;
+        let totals = cues.ok_or_else(|| reading(ErrorKind::Changed))?.totals;
+        if totals.count == 0 {
+            return Err(reading(ErrorKind::NothingPlays));
+        }
+        Ok(totals)
+    }
+}
+
+impl<To> SubtitlePlan<To> {
+    /// Selected index in the source file.
+    #[must_use]
+    pub const fn track(&self) -> u32 {
+        self.selected.track
+    }
+
+    /// Syntax used for every cue.
+    #[must_use]
+    pub const fn format(&self) -> SubtitleFormat {
+        self.selected.format
+    }
+
+    /// Number of cues in the output, including any clipped at the boundaries.
+    #[must_use]
+    pub const fn cues(&self) -> u64 {
+        self.totals.count
+    }
+
+    /// Total output length in bytes.
+    #[must_use]
+    pub const fn size(&self) -> u64 {
+        self.totals.size
+    }
+
+    /// Start of the first cue on the output clock, including any initial wait.
+    #[must_use]
+    pub const fn first(&self) -> Duration {
+        Duration::from_millis(self.totals.first)
+    }
+
+    /// Latest cue endpoint on the output clock.
+    #[must_use]
+    pub const fn end(&self) -> Duration {
+        Duration::from_millis(self.totals.end)
+    }
+
+    fn copy(&self, out: impl Write, path: &Path) -> Result<(), Error> {
+        let actual = self.selected.scan(BufWriter::new(out), path)?;
+        if actual != self.totals {
+            return Err(Error::new(
+                Action::Copy,
+                self.selected.from.name(),
+                ErrorKind::Changed,
+            ));
+        }
+        Ok(())
+    }
+
+    fn describe(&self, f: &mut fmt::Formatter<'_>, path: &Path) -> fmt::Result {
+        let name = Plain(&path.to_string_lossy());
+        let from = Plain(&self.selected.from.name().to_string_lossy());
+        let plural = if self.cues() == 1 { "" } else { "s" };
+        writeln!(
+            f,
+            "{name}  {}  {} cue{plural}  {} bytes",
+            self.format(),
+            self.cues(),
+            self.size()
+        )?;
+        writeln!(
+            f,
+            "takes subtitles from track {} of {from}, first starts at {}, latest end at {}",
+            self.track(),
+            Time(self.first()),
+            Time(self.end())
+        )
+    }
+}
+
+impl SubtitlePlan<()> {
+    /// Give the plan a file name. This keeps the format chosen during planning.
+    ///
+    /// # Errors
+    /// The destination exists or its status could not be checked.
+    pub fn named(self, path: impl Into<PathBuf>) -> Result<SubtitlePlan, Error> {
+        let to = path.into();
+        SubtitlePlan::check_destination(&to)?;
+        Ok(SubtitlePlan {
+            to,
+            selected: self.selected,
+            totals: self.totals,
+        })
+    }
+
+    /// Write without seeking. The output may already have received data on failure.
+    ///
+    /// # Errors
+    /// Reading or writing failed, or the source changed.
+    pub fn write(&self, out: impl Write) -> Result<(), Error> {
+        self.copy(out, Origin::Planned(None).name())
+    }
+}
+
+impl SubtitlePlan {
+    /// Check a destination before reading from a pipe.
+    ///
+    /// # Errors
+    /// The path exists or its status could not be checked.
+    pub fn check_destination(path: impl AsRef<Path>) -> Result<(), Error> {
+        let path = path.as_ref();
+        NewFile::check_free(path).map_err(|kind| Error::new(Action::Write, path, kind))
+    }
+
+    /// Publish the complete file without overwriting an existing destination.
+    ///
+    /// # Errors
+    /// The path is taken, the source changed, or reading or writing failed.
+    pub fn run(&self) -> Result<(), Error> {
+        let new = NewFile::at(&self.to)?;
+        self.copy(new.file(), &self.to)?;
+        new.keep()
+    }
+}
+
+impl fmt::Display for SubtitlePlan<()> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.describe(f, Origin::Planned(None).name())
+    }
+}
+
+impl fmt::Display for SubtitlePlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.describe(f, &self.to)
+    }
+}

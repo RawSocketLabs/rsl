@@ -29,6 +29,7 @@ mod ranges;
 mod remux;
 mod show;
 mod stills;
+mod subtitle;
 mod thumbnail;
 mod to_av1;
 mod to_flac;

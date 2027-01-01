@@ -290,6 +290,11 @@ and makes thumbnails of video and images.
   other than 48 kHz, `conversion/form/opus/resample.rs` uses a centered windowed sinc filter.
   Keep the source sample count for the second pass and the output count for the page positions.
   The output length rounds once for the whole selection. Silence advances the same clock.
+  `Selection::subtitles_as` exports one Matroska `S_TEXT/UTF8` track. `subtitle.rs`
+  scans the segment once to plan and again to write. `subtitle/cues.rs` validates
+  framing, subtracts the codec delay and clips each cue to the requested range.
+  Use the stored block duration even when the next cue begins before this one ends.
+  The format references are `ietf-cellar-codec` section 5.2 and `w3c-webvtt` section 4.
   `H264` and `Av1` encode a video track into MP4 or Matroska. AV1 also writes WebM.
   `H264::width` and `Av1::width` cap the visible width. Check for changes to the source
   format before resizing. `video/resize.rs` averages by area on the luma grid, using
