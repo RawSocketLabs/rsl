@@ -105,9 +105,7 @@ impl Origin {
         match self {
             Self::File { path, stamp } => {
                 // A replacement could be a pipe whose open would block.
-                if Stamp::of(&fs::metadata(path)?) != *stamp {
-                    return Err(ErrorKind::Changed);
-                }
+                self.check_path()?;
                 let file = File::open(path)?;
                 if Stamp::of(&file.metadata()?) != *stamp {
                     return Err(ErrorKind::Changed);
@@ -121,11 +119,22 @@ impl Origin {
 
     /// Whether what was opened again is still what was read.
     pub(crate) fn check(&self, reading: &Reading) -> Result<(), ErrorKind> {
-        if let (Self::File { path, stamp }, Reading::File(file)) = (self, reading) {
-            // A rename while reading need not change the open file.
-            if Stamp::of(&file.metadata()?) != *stamp || Stamp::of(&fs::metadata(path)?) != *stamp {
-                return Err(ErrorKind::Changed);
-            }
+        if let (Self::File { stamp, .. }, Reading::File(file)) = (self, reading)
+            && Stamp::of(&file.metadata()?) != *stamp
+        {
+            return Err(ErrorKind::Changed);
+        }
+
+        // A rename while reading need not change the open file.
+        self.check_path()
+    }
+
+    /// Recheck a named source after the last handle has been closed.
+    pub(crate) fn check_path(&self) -> Result<(), ErrorKind> {
+        if let Self::File { path, stamp } = self
+            && Stamp::of(&fs::metadata(path)?) != *stamp
+        {
+            return Err(ErrorKind::Changed);
         }
         Ok(())
     }

@@ -215,7 +215,11 @@ impl<To> DashPlan<To> {
         manifest
             .write_all(self.manifest.as_bytes())
             .map_err(writing)?;
-        manifest.flush().map_err(writing)
+        manifest.flush().map_err(writing)?;
+        drop(manifest);
+        let from = &self.media.from;
+        from.check_path()
+            .map_err(|kind| Error::new(Action::Copy, from.name(), kind))
     }
 
     fn describe(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

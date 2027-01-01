@@ -41,16 +41,27 @@ impl Selection<'_> {
         if source.is_damaged() {
             return Err(refused(Refusal::DamagedVideo));
         }
-        if !matches!(track.timing.edits.as_slice(), [] | [Edit::Play { .. }]) {
-            return Err(refused(Refusal::Edits));
-        }
-        let count = movie
-            .samples
-            .iter()
-            .filter(|s| s.track == index)
+        let runs = movie.samples.iter().filter(|s| s.track == index);
+        let count = runs
+            .clone()
             .fold(0_u64, |n, s| n.saturating_add(s.sample_count()));
         if count > MOST as u64 {
             return Err(refused(Refusal::TooManyFrames));
+        }
+
+        // Remuxing can restore a hidden IDR or stretch a sample across a
+        // gap. Check the original edit and both clocks before either can
+        // happen. The segment pass below checks display slot uniqueness.
+        let mut packets = runs.flat_map(Samples::packets).peekable();
+        let first = packets.peek().ok_or_else(|| refused(Refusal::EmptyFrame))?;
+        let timing = &track.timing;
+        let mut times =
+            Pictures::new(first, count, timing.clock, &timing.edits).map_err(refused)?;
+        for packet in packets {
+            times.slot(&packet, 0).map_err(refused)?;
+        }
+        if times.next != times.total {
+            return Err(refused(Refusal::DashTiming));
         }
         Ok(count)
     }
@@ -100,13 +111,18 @@ impl Plan<Container> {
                     .map_err(|_| refused(Refusal::TooManyFrames))?;
                 seen.resize(frames, false);
                 let start = times.next;
-                for i in 0..frames {
+                for _ in 0..frames {
                     let packet = packets
                         .next()
                         .ok_or_else(|| refused(Refusal::DamagedVideo))?;
-                    times
-                        .check(&packet, start, &mut seen, i == 0)
-                        .map_err(refused)?;
+                    let slot = times.slot(&packet, start).map_err(refused)?;
+                    let used = seen
+                        .get_mut(slot)
+                        .ok_or_else(|| refused(Refusal::DashTiming))?;
+                    if *used {
+                        return Err(refused(Refusal::DashTiming));
+                    }
+                    *used = true;
                     let range = payload(&packet, &segment.bytes).map_err(refused)?;
                     let picture = avc.inspect(input.get(range)?).map_err(refused)?;
                     if packet.key && !picture.random_access {
@@ -215,13 +231,9 @@ impl Pictures {
         usize::try_from((end - self.next) / frame).map_err(|_| Refusal::TooManyFrames)
     }
 
-    fn check(
-        &mut self,
-        packet: &Packet,
-        start: u64,
-        seen: &mut [bool],
-        first: bool,
-    ) -> Result<(), Refusal> {
+    /// Check the next decode interval and find its display position
+    /// relative to the first picture of the segment.
+    fn slot(&mut self, packet: &Packet, start: u64) -> Result<usize, Refusal> {
         let frame = u64::from(self.frame);
         if packet.setup != 0
             || packet.discard != Discard::default()
@@ -239,17 +251,14 @@ impl Pictures {
             .present
             .checked_add_unsigned(start)
             .ok_or(Refusal::DashTiming)?;
-        if pts < base || (first && (pts != base || !packet.key)) {
+        if pts < base || (self.next == start && (pts != base || !packet.key)) {
             return Err(Refusal::DashAccess);
         }
         let relative = pts.abs_diff(base);
-        let slot = usize::try_from(relative / frame).map_err(|_| Refusal::DashTiming)?;
-        let used = seen.get_mut(slot).ok_or(Refusal::DashTiming)?;
-        if !relative.is_multiple_of(frame) || *used {
+        if !relative.is_multiple_of(frame) || relative >= self.total - start {
             return Err(Refusal::DashTiming);
         }
-        *used = true;
         self.next += frame;
-        Ok(())
+        usize::try_from(relative / frame).map_err(|_| Refusal::DashTiming)
     }
 }

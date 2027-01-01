@@ -258,3 +258,97 @@ fn failed_media_flush_never_opens_the_next_writer() {
     assert_eq!(error.path, std::path::Path::new("init.mp4"));
     assert_eq!(names, ["init.mp4"]);
 }
+
+#[test]
+fn an_edit_hiding_the_first_idr_cannot_widen_on_copy() {
+    let track = avc_track().with_edits(&[[1001, 1001, 1 << 16]]);
+    let source = media::spool(&Movie::new(30_000, [track]).clip().0[..]).unwrap();
+    assert!(matches!(
+        source.dash().prepare().unwrap_err().kind,
+        ErrorKind::Refused {
+            track: Some(0),
+            reason: media::Refusal::Edits,
+        }
+    ));
+}
+
+#[test]
+fn the_remux_cannot_fill_a_gap_to_restore_a_constant_frame_rate() {
+    use crate::clip::{atom, words};
+
+    let mut track = avc_track().with_keys(&[0, 1]);
+    let original = Clip::load("talk.mp4");
+    let movie = original.open().unwrap();
+    let media::Stored::Mp4(stored) = movie.stored() else {
+        panic!()
+    };
+    let idr = stored.samples[0]
+        .packets()
+        .filter(|p| p.key)
+        .nth(1)
+        .unwrap();
+    let bytes = idr.payload.ranges().next().unwrap();
+    track.samples[1].body = original.0
+        [usize::try_from(bytes.start).unwrap()..usize::try_from(bytes.end).unwrap()]
+        .to_vec();
+    track.samples[0].duration = 1000;
+    let source = media::spool(&Movie::new(30_000, [track]).clip().0[..]).unwrap();
+    let mut bytes = Vec::new();
+    source
+        .only(Kind::Video)
+        .plan_as(media::Container::Mp4 {
+            fragments: Some(Duration::ZERO),
+        })
+        .unwrap()
+        .write(&mut bytes)
+        .unwrap();
+
+    // Leave one tick empty after the first picture. Ordinary remuxing
+    // covers that tick by extending the first sample to match the second.
+    let tfdt = |at| atom(*b"tfdt", &words(&[1 << 24, 0, at]));
+    let clip = Clip(bytes).patch(&tfdt(1000), &tfdt(1001));
+    let source = media::spool(&clip.0[..]).unwrap();
+    let error = source.dash().prepare().unwrap_err();
+    assert!(
+        matches!(
+            error.kind,
+            ErrorKind::Refused {
+                track: Some(0),
+                reason: media::Refusal::DashTiming,
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn recheck_the_source_after_closing_the_manifest() {
+    use std::io::{self, Write};
+
+    struct Sink(Option<std::path::PathBuf>);
+
+    impl Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Drop for Sink {
+        fn drop(&mut self) {
+            if let Some(path) = &self.0 {
+                fs::write(path, b"changed").unwrap();
+            }
+        }
+    }
+
+    let folder = crate::plan::Folder::with_clip("talk.mp4");
+    let movie = folder.open("talk.mp4");
+    let plan = movie.only(Kind::Video).dash().prepare().unwrap();
+    let result =
+        plan.write(|name| Ok(Sink((name == "index.mpd").then(|| folder.path("talk.mp4")))));
+    assert!(matches!(result.unwrap_err().kind, ErrorKind::Changed));
+}
