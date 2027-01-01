@@ -303,8 +303,8 @@ pub enum ErrorKind {
     #[error("AAC track {0} is disabled in the movie")]
     AacDisabled(u32),
 
-    /// The movie or track header would stop playback within the selected interval.
-    #[error("the MP4 movie or track duration is shorter than the AAC playback interval")]
+    /// The movie, fragment or track duration stops playback within this interval.
+    #[error("the MP4 movie, fragment or track duration is shorter than the AAC playback interval")]
     AacPresentation,
 
     /// A separate playback trim indication may suppress additional audio.

@@ -407,3 +407,77 @@ fn the_range_index_is_bounded_without_preventing_inspection() {
         ErrorKind::AacMediaData
     ));
 }
+
+fn fragmented_audio() -> Clip {
+    let clip = Movie::new(48_000, [mono(&[1024, 1024])]).clip();
+    let source = media::spool(&clip.0[..]).unwrap();
+    let mut bytes = Vec::new();
+    source
+        .plan_as(media::Container::Mp4 {
+            fragments: Some(Duration::from_secs(1)),
+        })
+        .unwrap()
+        .write(&mut bytes)
+        .unwrap();
+    Clip(bytes)
+}
+
+#[test]
+fn fragment_duration_and_first_decode_time_must_agree_with_playback() {
+    let clip = fragmented_audio();
+    let plain = prepare(&clip).unwrap();
+    assert_eq!((plain.start_trim(), plain.end_trim()), (0, 0));
+    let cutoff = Clip(clip.0.clone()).rewrite(&[b"moov", b"mvex", b"mehd"], |body| {
+        assert_eq!(&body[4..], &2048_u32.to_be_bytes());
+        body[4..].copy_from_slice(&1024_u32.to_be_bytes());
+    });
+    assert!(matches!(prepare(&cutoff), Err(ErrorKind::AacPresentation)));
+
+    let late = clip.rewrite(&[b"moof", b"traf", b"tfdt"], |body| {
+        body[4..].copy_from_slice(&1024_u64.to_be_bytes());
+    });
+    assert!(matches!(prepare(&late), Err(ErrorKind::AacRtpTiming)));
+}
+
+#[test]
+fn sample_encryption_information_overrides_a_plain_audio_entry() {
+    use crate::clip::{TABLES, words};
+
+    let table = Movie::new(48_000, [mono(&[1024, 1024])]).clip();
+    let fragment = fragmented_audio();
+    for (name, details, reason) in [
+        (*b"senc", words(&[0, 2]), Refusal::Encrypted),
+        (
+            *b"sgpd",
+            words(&[0, u32::from_be_bytes(*b"seig"), 1]),
+            Refusal::Encrypted,
+        ),
+        (*b"saio", words(&[0, 1, 0]), Refusal::Packed),
+        (*b"saiz", words(&[0, 0]), Refusal::Packed),
+    ] {
+        let extra = atom(name, &details);
+
+        // Preserve the offsets to the original media as the tables grow.
+        let adjust = |body: &mut Vec<u8>| {
+            let old = u32::from_be_bytes(body[8..12].try_into().unwrap());
+            let next = old + u32::try_from(extra.len()).unwrap();
+            body[8..12].copy_from_slice(&next.to_be_bytes());
+        };
+        let flat = Clip(table.0.clone())
+            .rewrite(
+                &[b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stco"],
+                adjust,
+            )
+            .rewrite(&TABLES, |body| body.extend(&extra));
+        let split = Clip(fragment.0.clone())
+            .rewrite(&[b"moof", b"traf", b"trun"], adjust)
+            .rewrite(&[b"moof", b"traf"], |body| body.extend(&extra));
+        for changed in [flat, split] {
+            let result = prepare(&changed);
+            assert!(
+                matches!(&result, Err(ErrorKind::Refused { reason: actual, .. }) if *actual == reason),
+                "{result:?}"
+            );
+        }
+    }
+}

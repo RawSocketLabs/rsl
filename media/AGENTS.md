@@ -52,10 +52,11 @@ and makes thumbnails of video and images.
   track at 44.1 or 48 kHz. It retains the complete codec setup and sends a single raw
   access unit per marked AAC-hbr packet. The edit and shortened last sample duration
   jointly determine the hidden samples. Require `include_trimmed` before sending them.
-  Refuse disabled tracks, conflicting media, track or movie durations, any `iTunSMPB`
-  marker in `moov` and separate metadata outside it. Validate each sample against
-  the top-level media data bodies retained in
-  `Mp4`. Inspection continues without this index beyond 65,536 nonempty bodies.
+  Refuse disabled tracks, unplaced nonzero starts, sample encryption signals, auxiliary
+  data, conflicting `mdhd`, `tkhd`, `mvhd` or `mehd` durations, any `iTunSMPB`
+  marker in `moov` and separate metadata outside it. Check each sample against the
+  top-level media data bodies retained in `Mp4`. Inspection continues without this
+  index beyond 65,536 nonempty bodies.
   `Selection::prepare_opus` in `media/src/ogg/stream.rs` stages a complete Ogg Opus
   track for direct RTP. It checks every packet and page position without the recovery
   heuristics used for decoding. Each packet gets its own timestamp on the 48 kHz

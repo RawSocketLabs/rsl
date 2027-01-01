@@ -122,6 +122,8 @@ impl Selection<'_> {
     /// Requires one complete track with mono or stereo AAC-LC at 44.1 or 48 kHz,
     /// 1024 samples per frame and no gaps or configuration changes. Accepts a
     /// shorter last sample duration and one normal-speed playback interval.
+    /// A nonzero first timestamp requires an edit that locates the audio.
+    /// Refuses sample encryption signals and unhandled auxiliary data.
     /// Refuses disabled tracks, conflicting media durations, `iTunSMPB` in
     /// the movie (even unrelated metadata), separate metadata outside it,
     /// samples outside media data or more than 65,536 nonempty top-level
@@ -154,6 +156,19 @@ impl AacStream {
             return Err(ErrorKind::refused(Some(track), Refusal::External));
         }
         let samples = stored.samples.iter().filter(|s| s.track == track);
+        if audio.sample_encryption || samples.clone().any(|s| s.sample_encryption) {
+            return Err(ErrorKind::refused(Some(track), Refusal::Encrypted));
+        }
+
+        // Auxiliary sample data can carry protection information even
+        // without a sample encryption box. We cannot interpret it here.
+        let mut extras = samples.clone().flat_map(|s| &s.other).chain(&audio.other);
+        if extras.any(|atom| {
+            matches!(atom.parent, Some(Code::STBL | Code::TRAF))
+                && matches!(atom.code, Code::SAIZ | Code::SAIO)
+        }) {
+            return Err(ErrorKind::refused(Some(track), Refusal::Packed));
+        }
         let packets = samples.fold(0_u64, |n, s| n.saturating_add(s.sample_count()));
         if packets > MOST as u64 {
             return Err(ErrorKind::refused(Some(track), Refusal::TooManyFrames));
@@ -178,9 +193,13 @@ impl AacStream {
         // rounding. Zero and unknown durations cannot establish a cutoff.
         let audible = packets * u64::from(Self::FRAME_SAMPLES) - before - after;
         let movie_scale = u128::from(stored.movie.clock.ticks_per_second());
-        for ticks in [stored.movie.duration, audio.presentation_duration]
-            .into_iter()
-            .flatten()
+        for ticks in [
+            stored.movie.duration,
+            stored.movie.fragment_duration,
+            audio.presentation_duration,
+        ]
+        .into_iter()
+        .flatten()
         {
             if ticks != 0
                 && u128::from(ticks) * u128::from(setup.rate) < u128::from(audible) * movie_scale
@@ -249,7 +268,9 @@ impl AacStream {
             return Err(invalid());
         }
         let (start, stop) = match lane.timing.edits.as_slice() {
-            [] => (begin, end),
+            // Without an edit, a nonzero first decode time would move
+            // both the audible interval and its end relative to the movie.
+            [] if begin == 0 => (begin, end),
             [Edit::Play { start, length }] => {
                 let stop = if let Some(length) = *length {
                     let exact = Exact::of_span(length).ok_or_else(invalid)?;
