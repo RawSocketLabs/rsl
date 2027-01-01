@@ -582,12 +582,15 @@ separate macro invocations share a parsed item automatically.
 
 ### What the host helper should share
 
-**Working recommendation.** Start with functions over borrowed `syn` nodes.
-Use the existing Rust syntax tree as the common representation. Introduce a
-small parsed value only when multiple consumers need the same interpretation,
-such as a numeric ID and its source span. Keep the original type syntax and
-where clause. Each emitter adds its own trait bounds. An alias declaration
-needs its target path and arguments, so it need not pretend to be a struct.
+**Decision.** Start with small functions over borrowed `syn` nodes, such as
+`field_id(&field.attrs)`. Use the Rust syntax tree as the common representation.
+Extract a shared type only when the same logic recurs across macros. For
+example, if multiple macros repeatedly pair a parsed ID with its source span
+for diagnostics, extract that pair. Defer a general field view or item model.
+
+Keep the original type syntax and where clause. Each emitter adds its own
+trait bounds. Read an alias's target path and arguments directly from the
+alias declaration.
 
 For `#[field(id = 2)] #[json(required)] actor: Option<UserId>`:
 
