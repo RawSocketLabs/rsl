@@ -579,10 +579,12 @@ Bound key tracking per object. On exhaustion, report a limit error and
 stop decoding. The storage strategy and limit values remain open. No
 performance comparison has been made.
 
-**Separate recommendation.** For ordinary generated readers, skip unknown
-fields after validating their contents. Offer explicit rejection or retention.
-Record the resolved policy in each published mapping. XML already distinguishes
-ignore, deny and preserve in its own attribute handling.
+**Decision.** By default, generated JSON readers validate unknown fields and
+discard them. Skipping still enforces syntax, duplicate checks and resource
+limits throughout the value. Forwarding contracts must preserve unknown
+fields through re-encoding. Record the resolved policy in each published
+mapping so CI can reject a forwarding guarantee that the reader cannot meet.
+Unknown enum tags retain their separate policy.
 
 If v2 reads a missing `source` and writes `{"id":7,"source":"gps"}`, check
 the following against each supported v1 reader, assuming the other fields agree.
