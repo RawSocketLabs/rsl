@@ -122,7 +122,7 @@ fn optional<T: quote::ToTokens>(value: Option<T>) -> Tokens {
     }
 }
 
-fn mapping(field: &syn::Field) -> Result<(LitStr, [bool; 6], Option<u128>)> {
+fn mapping(field: &syn::Field) -> Result<(LitStr, [bool; 9], Option<u128>)> {
     let attr = field
         .attrs
         .iter()
@@ -130,7 +130,7 @@ fn mapping(field: &syn::Field) -> Result<(LitStr, [bool; 6], Option<u128>)> {
         .ok_or_else(|| Error::new_spanned(field, "missing resolved JSON mapping"))?;
     attr.parse_args_with(|s: syn::parse::ParseStream<'_>| {
         let key = s.parse::<LitStr>()?;
-        let mut flags = [false; 6];
+        let mut flags = [false; 9];
         for flag in &mut flags {
             s.parse::<syn::Token![,]>()?;
             *flag = s.parse::<syn::LitBool>()?.value;
@@ -156,9 +156,19 @@ fn json_field(field: &syn::Field, runtime: &Tokens, label: &str) -> Result<Token
             omit_if_default,
             three_state,
             explicit_none,
+            bytes,
+            base64,
+            pad,
         ],
         default,
     ) = mapping(field)?;
+    let binary = optional(bytes.then(|| {
+        if base64 {
+            quote!(#runtime::JsonBinary::Base64)
+        } else {
+            quote!(#runtime::JsonBinary::Hex)
+        }
+    }));
     let has_default = default.is_some();
     let default = optional(default);
     Ok(quote! {const {
@@ -166,7 +176,7 @@ fn json_field(field: &syn::Field, runtime: &Tokens, label: &str) -> Result<Token
     ::core::assert!(if #three_state {depth == 2} else if #explicit_none {depth == 1} else {depth <= 1},
         "JSON presence policy does not match option depth");
     ::core::assert!(!#null_as_default || depth == 0, "null_as_default would lose None");
-    #runtime::JsonField{field:#label,key:#key,default:#default,
+    #runtime::JsonField{field:#label,binary:#binary,zero_pad:#pad,key:#key,default:#default,
     required:#required || (!#has_default && depth == 0),
     omit_none:#omit_none && depth != 0,
     null_as_default:#null_as_default,omit_if_default:#omit_if_default,three_state:#three_state}},})

@@ -118,6 +118,9 @@ pub enum Kind {
     /// UTF-8 text.
     Text,
 
+    /// Fixed-length array with its element as the sole type argument.
+    Array(usize),
+
     /// Variable-length sequence.
     Sequence,
 }
@@ -152,6 +155,17 @@ impl<T: Schema> Schema for Option<T> {
     }
 }
 
+impl<T: Schema, const N: usize> Schema for [T; N] {
+    const NAME: &'static str = "Array";
+    const KIND: Kind = Kind::Array(N);
+    fn declaration() -> TypeId {
+        TypeId::of::<[(); N]>()
+    }
+    fn describe(fields: &mut Fields<'_>) {
+        fields.argument::<T>();
+    }
+}
+
 impl<T: Schema> Schema for Vec<T> {
     const NAME: &'static str = "Vec";
     const KIND: Kind = Kind::Sequence;
@@ -174,6 +188,16 @@ pub enum Representation {
     Json(&'static [JsonField]),
 }
 
+/// String encoding of opaque bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonBinary {
+    /// Mixed case input, lowercase output.
+    Hex,
+
+    /// Standard padded Base64.
+    Base64,
+}
+
 /// JSON mapping of one logical field.
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)] // Independent JSON field policies.
@@ -186,6 +210,12 @@ pub struct JsonField {
 
     /// Unsigned fallback for an absent key.
     pub default: Option<u128>,
+
+    /// Explicit binary mapping instead of a numeric sequence.
+    pub binary: Option<JsonBinary>,
+
+    /// Permit short fixed arrays by filling missing elements with zeros.
+    pub zero_pad: bool,
 
     /// Reject a missing key.
     pub required: bool,
@@ -384,7 +414,7 @@ impl<'g> Type<'g> {
     /// Follow a sequence edge without expanding recursive types.
     #[must_use]
     pub fn element(self) -> Option<Self> {
-        if self.kind() == Kind::Sequence {
+        if matches!(self.kind(), Kind::Sequence | Kind::Array(_)) {
             self.arguments().next()
         } else {
             None

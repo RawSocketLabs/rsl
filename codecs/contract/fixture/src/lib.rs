@@ -43,7 +43,7 @@ pub struct Local {
 
 /// Explicit list of typed publication roots for a host exporter.
 #[must_use]
-pub fn catalog() -> [published::Descriptor; 8] {
+pub fn catalog() -> [published::Descriptor; 9] {
     [
         EventContract::descriptor(),
         DelayContract::descriptor(),
@@ -53,6 +53,7 @@ pub fn catalog() -> [published::Descriptor; 8] {
         ArchivedBatchContract::descriptor(),
         UpdateContract::descriptor(),
         UserIdContract::descriptor(),
+        PayloadContract::descriptor(),
     ]
 }
 
@@ -148,4 +149,30 @@ impl From<UserId> for u64 {
     fn from(value: UserId) -> Self {
         value.0
     }
+}
+
+/// Shared physical storage with different JSON mappings.
+#[contract(version = 1)]
+#[codec(json)]
+#[derive(Debug, PartialEq)]
+pub struct Payload {
+    /// Numeric byte list.
+    #[field(id = 1)]
+    pub values: Vec<u8>,
+
+    /// Fixed binary identifier in lowercase hex.
+    #[field(id = 2)]
+    #[codec(bytes)]
+    pub id: [u8; 4],
+
+    /// A short mask is extended with zero bytes.
+    #[field(id = 3)]
+    #[codec(bytes, pad = 0)]
+    #[json(base64)]
+    pub mask: [u8; 4],
+
+    /// Numeric samples with zero fill.
+    #[field(id = 4)]
+    #[codec(pad = 0)]
+    pub samples: [u16; 4],
 }

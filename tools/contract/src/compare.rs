@@ -119,6 +119,35 @@ fn check_presence(
     }
 }
 
+/// Compare numeric ranges and fixed lengths for this use of a type.
+fn compare_values(
+    writer: &Node,
+    reader: &Node,
+    padded: bool,
+    pair: &str,
+    errors: &mut Vec<String>,
+) {
+    let emitted = writer.minimum.unwrap_or(0);
+    let accepted = reader.minimum.unwrap_or(0);
+    if emitted < accepted {
+        errors.push(format!(
+            "{pair} {}: writer minimum {emitted} below reader minimum {accepted}",
+            writer.owner
+        ));
+    }
+    if writer.unsigned > reader.unsigned {
+        errors.push(format!(
+            "{pair}: u{} exceeds u{}",
+            writer.unsigned, reader.unsigned
+        ));
+    }
+    if writer.length != reader.length
+        && !matches!((writer.length,reader.length),(Some(a),Some(b)) if padded && a<b)
+    {
+        errors.push(format!("{pair}: incompatible array length"));
+    }
+}
+
 /// Match by ID before comparing accepted and emitted keys.
 fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
     let pair = format!(
@@ -127,11 +156,11 @@ fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
     );
     let older = writer.version < reader.version;
     let flat = writer.format == 1;
-    let mut queue = std::collections::VecDeque::from([(0u32, 0u32, String::new())]);
+    let mut queue = std::collections::VecDeque::from([(0u32, 0u32, String::new(), false)]);
     let mut visited = BTreeSet::new();
     let mut remaining = 100_000usize;
-    while let Some((w, r, path)) = queue.pop_front() {
-        if !visited.insert((w, r)) {
+    while let Some((w, r, path, padded)) = queue.pop_front() {
+        if !visited.insert((w, r, padded)) {
             continue;
         }
         let writer = &writer.nodes[w as usize];
@@ -151,25 +180,13 @@ fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
             errors.push(format!("{pair}: incompatible logical types"));
             continue;
         }
-        let emitted = writer.minimum.unwrap_or(0);
-        let accepted = reader.minimum.unwrap_or(0);
-        if emitted < accepted {
-            errors.push(format!(
-                "{pair} {}: writer minimum {emitted} below reader minimum {accepted}",
-                writer.owner
-            ));
-        }
-        if writer.unsigned > reader.unsigned {
-            errors.push(format!(
-                "{pair}: u{} exceeds u{}",
-                writer.unsigned, reader.unsigned
-            ));
-        }
+        compare_values(writer, reader, padded, &pair, errors);
         if writer.sequence || writer.kind.as_deref() == Some("option") {
             queue.push_back((
                 writer.arguments[0],
                 reader.arguments[0],
                 format!("{path}[]"),
+                false,
             ));
         }
         let mappings = writer.json.0.as_ref().zip(reader.json.0.as_ref());
@@ -199,11 +216,18 @@ fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
                 }
                 continue;
             };
-            queue.push_back((source.target, field.target, format!("{path}.{id}")));
+            let pad = json.is_some_and(|(_, b)| b.pad.is_some());
+            queue.push_back((source.target, field.target, format!("{path}.{id}"), pad));
             if source.unit != field.unit {
                 errors.push(format!("{pair} logical field {id}: unit changed"));
             }
             if let Some((Some(a), b)) = json {
+                if a.binary != b.binary {
+                    errors.push(format!(
+                        "{pair} JSON field {id} ({}): byte encoding changed",
+                        b.key
+                    ));
+                }
                 if a.key != b.key {
                     errors.push(format!(
                         "{pair} JSON field {id}: wrote {:?}, expected {:?}",
@@ -268,6 +292,8 @@ mod tests {
             key: "source".into(),
             default: Nullable(Some(0)),
             presence: None,
+            binary: None,
+            pad: None,
         });
         let mut history = BTreeMap::from([(1, v1)]);
         assert_eq!(
@@ -373,6 +399,8 @@ mod graph_tests {
             key: "required".into(),
             default: crate::model::Nullable(None),
             presence: None,
+            binary: None,
+            pad: None,
         });
         draft.validate().unwrap();
         let errors = compare(&BTreeMap::from([(2, old)]), &BTreeSet::from([2]), &draft);
@@ -462,6 +490,8 @@ mod graph_tests {
             key: "extra".into(),
             default: crate::model::Nullable(None),
             presence: None,
+            binary: None,
+            pad: None,
         });
         assert!(
             graph
@@ -497,6 +527,56 @@ mod graph_tests {
         graph.nodes[6] = history[&1].nodes[0].clone();
         graph.validate().unwrap();
         graph.nodes[6].minimum = Some(4);
+        assert!(graph.validate().is_err());
+    }
+
+    fn payload() -> Snapshot {
+        Snapshot::parse(include_bytes!("../../../contracts/Payload/v1.json")).unwrap()
+    }
+
+    #[test]
+    fn shared_array_edges_have_independent_policies() {
+        let history = BTreeMap::from([(1, payload())]);
+        let mut next = payload();
+        next.version = 2;
+        next.nodes[0].json.0.as_mut().unwrap()[2].binary = Some("hex".into());
+        next.validate().unwrap();
+        let errors = compare(&history, &BTreeSet::from([1]), &next);
+        assert_eq!(errors.len(), 2);
+        assert!(
+            errors
+                .iter()
+                .all(|e| e.contains("mask") && e.contains("encoding"))
+        );
+        let mut next = payload();
+        next.version = 2;
+        next.nodes[2].length = Some(5);
+        next.validate().unwrap();
+        let errors = compare(&history, &BTreeSet::from([1]), &next);
+        assert_eq!(errors.len(), 3);
+        assert!(errors.iter().all(|e| e.contains("length")));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("writer v2 -> reader v1.3"))
+        );
+        assert!(
+            !errors
+                .iter()
+                .any(|e| e.contains("writer v1 -> reader v2.3"))
+        );
+    }
+
+    #[test]
+    fn invalid_collection_snapshots_are_rejected() {
+        let mut graph = payload();
+        graph.nodes[0].json.0.as_mut().unwrap()[0].pad = Some(0);
+        assert!(graph.validate().is_err());
+        let mut graph = payload();
+        graph.nodes[0].json.0.as_mut().unwrap()[3].binary = Some("hex".into());
+        assert!(graph.validate().is_err());
+        let mut graph = payload();
+        graph.nodes[0].json.0.as_mut().unwrap()[1].binary = Some("unknown".into());
         assert!(graph.validate().is_err());
     }
 }

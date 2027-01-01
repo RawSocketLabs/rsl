@@ -664,3 +664,87 @@ mod conversions {
         assert_eq!(json::encode(&value).unwrap(), b"0");
     }
 }
+
+#[test]
+fn arrays_are_exact_and_bounded() {
+    assert_eq!(json::decode::<[u8; 0]>(b"[]").unwrap(), [0u8; 0]);
+    assert_eq!(
+        json::decode::<[u8; 1]>(b"[1,]").unwrap_err().kind,
+        ErrorKind::Syntax
+    );
+    assert_eq!(json::decode::<[[u8; 2]; 1]>(b"[[1,2]]").unwrap(), [[1, 2]]);
+    assert_eq!(json::encode(&[1u8, 2]).unwrap(), b"[1,2]");
+    assert_eq!(
+        json::decode::<[u8; 2]>(b"[1]").unwrap_err().kind,
+        ErrorKind::ArrayLength(2)
+    );
+    assert_eq!(
+        json::decode::<[u8; 0]>(b"[999]").unwrap_err().kind,
+        ErrorKind::ArrayLength(0)
+    );
+    assert_eq!(
+        json::decode::<[u8; 1]>(b"[1").unwrap_err().kind,
+        ErrorKind::Eof
+    );
+    assert_eq!(
+        json::decode::<[u8; 1]>(b"[1,999]").unwrap_err().kind,
+        ErrorKind::ArrayLength(1)
+    );
+}
+
+#[cfg(feature = "derive")]
+mod binary {
+    use codec::{codec, json};
+
+    type Octets = Vec<u8>;
+
+    #[codec(json)]
+    #[derive(Debug, PartialEq)]
+    struct Data {
+        /// Opaque bytes.
+        #[codec(bytes)]
+        raw: Octets,
+
+        /// Short input accepted.
+        #[codec(bytes, pad = 0)]
+        short: [u8; 2],
+
+        /// Exactly one decoded byte.
+        #[codec(bytes)]
+        #[json(base64)]
+        one: [u8; 1],
+    }
+
+    #[test]
+    fn independent_vectors_and_invalid_inputs() {
+        let input = br#"{"raw":"aB\u0043d","short":"fF","one":"/w=="}"#;
+        let value: Data = json::decode(input).unwrap();
+        assert_eq!(
+            value,
+            Data {
+                raw: vec![0xab, 0xcd],
+                short: [255, 0],
+                one: [255]
+            }
+        );
+        assert_eq!(
+            json::encode(&value).unwrap(),
+            br#"{"raw":"abcd","short":"ff00","one":"/w=="}"#
+        );
+        for (raw, short, one) in [
+            ("f", "", "AA=="),
+            ("gg", "", "AA=="),
+            ("", "000000", "AA=="),
+            ("", "", ""),
+            ("", "", "AAA="),
+            ("", "", "AA"),
+            ("", "", "AB=="),
+            ("", "", "A A="),
+            ("", "", "_w=="),
+        ] {
+            let bytes = serde_json::to_vec(&serde_json::json!({"raw":raw,"short":short,"one":one}))
+                .unwrap();
+            assert!(json::decode::<Data>(&bytes).is_err(), "{raw} {short} {one}");
+        }
+    }
+}

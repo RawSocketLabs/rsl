@@ -49,6 +49,24 @@ also accepts null. On an option, null always means `None`. Only
 omissions against required keys in both directions and checks that shared
 missing and null inputs keep their meanings. See the Update fixture.
 
+## Arrays and byte strings
+
+Plain `Vec<u8>` and `[u8; N]` use JSON number arrays. Apply `#[codec(bytes)]`
+to either field to read mixed-case hexadecimal and write lowercase hex.
+Add `#[json(base64)]` to that field for standard padded Base64. Whitespace
+inside either encoding is invalid.
+
+Fixed arrays require exactly N elements or decoded bytes. On unsigned arrays,
+`#[codec(pad = 0)]` fills a missing tail with zeros. Combine the settings as
+`#[codec(bytes, pad = 0)]` for short binary inputs. Writers always emit the
+complete array. No reader truncates excess elements.
+
+Format 2 stores length on the sequence node and binary encoding and padding on
+each mapped member. The checker compares encoding per field, even when two
+fields share one array type. A shorter writer can feed a longer padded reader.
+The reverse direction fails because the shorter reader rejects excess input.
+The Payload fixture exercises numeric, hex and Base64 fields together.
+
 ## Unsigned domain values
 
 A copyable tuple struct can publish its own identity and JSON integer mapping.

@@ -19,6 +19,15 @@ pub fn codec(args: TokenStream, input: TokenStream) -> TokenStream {
 #[allow(clippy::struct_excessive_bools)] // Independent attribute switches.
 #[derive(Default)]
 struct Policy {
+    /// Represent a byte collection as a string.
+    bytes: bool,
+
+    /// Use standard Base64 for a byte string.
+    base64: bool,
+
+    /// Accept short arrays with zero fill.
+    pad: bool,
+
     /// Explicit wire name.
     name: Option<LitStr>,
 
@@ -43,9 +52,27 @@ struct Policy {
 
 fn policy(field: &mut syn::Field) -> Result<Policy> {
     let mut p = Policy::default();
+    for attr in field.attrs.iter().filter(|a| a.path().is_ident("codec")) {
+        attr.parse_nested_meta(|m| {
+            if m.path.is_ident("bytes") && !p.bytes {
+                p.bytes = true;
+            } else if m.path.is_ident("pad") && !p.pad {
+                let n = m.value()?.parse::<LitInt>()?;
+                if !n.suffix().is_empty() || n.base10_parse::<u8>()? != 0 {
+                    return Err(m.error("expected pad = 0"));
+                }
+                p.pad = true;
+            } else {
+                return Err(m.error("expected bytes or pad = 0"));
+            }
+            Ok(())
+        })?;
+    }
     for attr in field.attrs.iter().filter(|a| a.path().is_ident("json")) {
         attr.parse_nested_meta(|m| {
-            if m.path.is_ident("name") && p.name.is_none() {
+            if m.path.is_ident("base64") && !p.base64 {
+                p.base64 = true;
+            } else if m.path.is_ident("name") && p.name.is_none() {
                 p.name = Some(m.value()?.parse()?);
             } else if m.path.is_ident("default") && p.default.is_none() && !p.required {
                 let value = m.value()?.parse::<LitInt>()?;
@@ -89,7 +116,18 @@ fn policy(field: &mut syn::Field) -> Result<Policy> {
             "JSON presence policy would lose a state",
         ));
     }
-    field.attrs.retain(|a| !a.path().is_ident("json"));
+    if p.base64 && !p.bytes {
+        return Err(Error::new_spanned(field, "base64 requires #[codec(bytes)]"));
+    }
+    if (p.bytes || p.pad) && (p.default.is_some() || p.three_state || p.none.is_some()) {
+        return Err(Error::new_spanned(
+            field,
+            "collection overrides require a non-optional collection",
+        ));
+    }
+    field
+        .attrs
+        .retain(|a| !a.path().is_ident("json") && !a.path().is_ident("codec"));
     Ok(p)
 }
 
@@ -250,6 +288,9 @@ fn fields(item: &mut DeriveInput, json: &Tokens, concrete: bool) -> Result<Gener
             ));
         }
         let Policy {
+            bytes,
+            base64,
+            pad,
             name,
             default,
             required,
@@ -266,7 +307,7 @@ fn fields(item: &mut DeriveInput, json: &Tokens, concrete: bool) -> Result<Gener
         let omit_none = !none.unwrap_or(required || default.is_some());
         let explicit_none = none.is_some();
         let fallback = default.as_ref().map(|n| quote!(,#n));
-        field.attrs.push(syn::parse_quote!(#[__schema_json(#key,#required,#omit_none,#null_as_default,#omit_if_default,#three_state,#explicit_none #fallback)]));
+        field.attrs.push(syn::parse_quote!(#[__schema_json(#key,#required,#omit_none,#null_as_default,#omit_if_default,#three_state,#explicit_none,#bytes,#base64,#pad #fallback)]));
         let ty = &field.ty;
         let slot = format_ident!("__slot_{index}");
         let decode = quote!(<#ty as #json::Decode<'de>>);
@@ -280,6 +321,12 @@ fn fields(item: &mut DeriveInput, json: &Tokens, concrete: bool) -> Result<Gener
         };
         let mut read = quote!(#decode::decode_field(value)?);
         let mut write = quote!(#encode::encode_field(&self.#ident,object,#key,#omit_none)?;);
+        if bytes {
+            read = quote!(#json::decode_binary::<#pad,#ty>(value,#base64)?);
+            write = quote!(object.field(#key,&#json::binary(&self.#ident,#base64))?;);
+        } else if pad {
+            read = quote!(#json::padded_array(value)?);
+        }
         let resolved = if let Some(n) = default {
             let wide = n.base10_parse::<u128>()?;
             let value = quote!(<#ty as #json::UnsignedDefault>::from_default(#wide));

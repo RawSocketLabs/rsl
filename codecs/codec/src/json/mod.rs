@@ -12,10 +12,13 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod collections;
 mod decode;
 mod encode;
 mod read;
 
+#[doc(hidden)]
+pub use collections::{binary, decode_binary, padded_array};
 use core::fmt;
 pub use decode::{ArrayDecoder, Decode, Decoder, ObjectDecoder, decode};
 pub use encode::{ArrayEncoder, Encode, EncodeError, Encoder, ObjectEncoder, encode, encode_into};
@@ -128,6 +131,9 @@ pub enum ErrorKind {
 
     /// A different JSON type was requested.
     Expected(&'static str),
+
+    /// Input length differs from a fixed array length.
+    ArrayLength(usize),
 
     /// The integer exceeds the requested width.
     Overflow,

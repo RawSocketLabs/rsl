@@ -146,7 +146,7 @@ pub struct Decoder<'de, 'a> {
 
 impl<'de> Decoder<'de, '_> {
     /// Remember both success and failure for the enclosing slot.
-    fn read<T>(
+    pub(super) fn read<T>(
         self,
         f: impl FnOnce(&mut Reader<'de>) -> Result<T, DecodeError>,
     ) -> Result<T, DecodeError> {
@@ -374,6 +374,14 @@ pub struct ArrayDecoder<'de, 'a> {
 }
 
 impl<'de> ArrayDecoder<'de, '_> {
+    /// Check length without decoding or allocating an excess element.
+    pub(super) fn finish_fixed(&mut self, expected: usize, pad: bool) -> Result<(), DecodeError> {
+        if self.reader.more(b']', self.count)? || (!pad && self.count != expected) {
+            return Err(self.reader.error(ErrorKind::ArrayLength(expected)));
+        }
+        Ok(())
+    }
+
     /// Return the next value or None at the closing bracket.
     ///
     /// # Errors

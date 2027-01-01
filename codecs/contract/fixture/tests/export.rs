@@ -169,3 +169,44 @@ fn published_minimum_matches_constructor_and_wire() {
         assert_eq!(json::decode::<UserId>(bytes.as_bytes()).unwrap(), id);
     }
 }
+
+#[test]
+fn payload_uses_distinct_mappings_for_shared_storage() {
+    use contract_fixture::Payload;
+    use published::schema::JsonBinary;
+    let input = br#"{"values":[222,173],"id":"DEadBEEF","mask":"AQI=","samples":[1,2,3]}"#;
+    let value: Payload = json::decode(input).unwrap();
+    assert_eq!(value.values, [222, 173]);
+    assert_eq!(value.id, [222, 173, 190, 239]);
+    assert_eq!(value.mask, [1, 2, 0, 0]);
+    assert_eq!(value.samples, [1, 2, 3, 0]);
+    for bad in [
+        r#"{"values":[],"id":"ff","mask":"","samples":[]}"#,
+        r#"{"values":[],"id":"deadbeef","mask":"AQIDBAU=","samples":[]}"#,
+        r#"{"values":[],"id":"deadbeef","mask":"","samples":[1,2,3,4,5]}"#,
+    ] {
+        assert_eq!(
+            json::decode::<Payload>(bad.as_bytes()).unwrap_err().kind,
+            ErrorKind::ArrayLength(4)
+        );
+    }
+    let output = json::encode(&value).unwrap();
+    assert_eq!(
+        output,
+        br#"{"values":[222,173],"id":"deadbeef","mask":"AQIAAA==","samples":[1,2,3,0]}"#
+    );
+    assert_eq!(json::decode::<Payload>(&output).unwrap(), value);
+    let graph = Payload::schema();
+    let root = graph.root();
+    let id = root.field("id").unwrap().ty();
+    assert_eq!(id.kind(), Kind::Array(4));
+    assert_eq!(id.element().unwrap().kind(), Kind::Unsigned(8));
+    assert_eq!(id.id(), root.field("mask").unwrap().ty().id());
+    let [Representation::Json(fields)] = root.representations() else {
+        panic!()
+    };
+    assert_eq!(fields[0].binary, None);
+    assert_eq!(fields[1].binary, Some(JsonBinary::Hex));
+    assert_eq!(fields[2].binary, Some(JsonBinary::Base64));
+    assert!(!fields[1].zero_pad && fields[2].zero_pad && fields[3].zero_pad);
+}

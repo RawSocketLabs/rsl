@@ -10,10 +10,11 @@ publish = false
 
 [features]
 default = []
-json = []
+json = ["dep:base64"]
 derive = ["dep:codec-macros"]
 
 [dependencies]
+base64 = { workspace = true, features = ["alloc"], optional = true }
 codec-macros = { workspace = true, optional = true }
 
 [dev-dependencies]

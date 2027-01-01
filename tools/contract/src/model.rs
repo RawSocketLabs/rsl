@@ -3,7 +3,7 @@ use crate::Result;
 #[cfg(any(test, feature = "publisher"))]
 use published::{
     Descriptor,
-    schema::{Kind, Representation, Type},
+    schema::{JsonBinary, Kind, Representation, Type},
 };
 use std::collections::BTreeSet;
 use wire::{codec, json};
@@ -102,6 +102,12 @@ pub(crate) struct Member {
 
     /// Absent for original always-emitted non-nullable members.
     pub presence: Option<Presence>,
+
+    /// String representation of a byte collection.
+    pub binary: Option<String>,
+
+    /// Explicit fill byte for a short array.
+    pub pad: Option<u8>,
 }
 
 /// Restrict publication names to single portable directory components.
@@ -124,6 +130,9 @@ pub(crate) struct Node {
 
     /// Sequences have exactly one argument, the element.
     pub sequence: bool,
+
+    /// Exact element count for fixed sequences.
+    pub length: Option<u64>,
 
     /// Additional logical kinds, absent for original graph nodes.
     pub kind: Option<String>,
@@ -173,11 +182,28 @@ pub(crate) struct Snapshot {
 }
 
 impl Node {
+    fn valid_leaf_shape(&self) -> bool {
+        if let Some(kind) = &self.kind {
+            !self.sequence
+                && self.unsigned == 0
+                && match kind.as_str() {
+                    "option" => self.arguments.len() == 1,
+                    "text" => self.arguments.is_empty(),
+                    _ => false,
+                }
+        } else if self.sequence {
+            self.arguments.len() == 1 && self.unsigned == 0
+        } else {
+            self.arguments.is_empty() && matches!(self.unsigned, 8 | 16 | 32 | 64 | 128)
+        }
+    }
+
     pub(crate) fn scalar(unsigned: u32) -> Self {
         Self {
             owner: String::new(),
             unsigned,
             sequence: false,
+            length: None,
             kind: None,
             minimum: None,
             arguments: vec![],
@@ -223,6 +249,14 @@ fn mapping(ty: Type<'_>) -> Result<Vec<Member>> {
                 id: field.id().ok_or("missing JSON field ID")?,
                 key: m.key.into(),
                 default: Nullable(m.default),
+                binary: m.binary.map(|b| {
+                    match b {
+                        JsonBinary::Hex => "hex",
+                        JsonBinary::Base64 => "base64",
+                    }
+                    .into()
+                }),
+                pad: m.zero_pad.then_some(0),
                 presence: (field.ty().kind() == Kind::Optional
                     || m.null_as_default
                     || m.omit_if_default)
@@ -275,6 +309,10 @@ impl Snapshot {
                     }
                 }
                 Kind::Sequence => node.sequence = true,
+                Kind::Array(n) => {
+                    node.sequence = true;
+                    node.length = Some(n.try_into()?);
+                }
                 Kind::Optional => node.kind = Some("option".into()),
                 Kind::Text => node.kind = Some("text".into()),
                 Kind::Struct => {
@@ -321,6 +359,26 @@ impl Snapshot {
     }
 
     fn valid_binding(&self, m: &Member, mut index: u32) -> bool {
+        if m.binary.is_some() || m.pad.is_some() {
+            let node = &self.nodes[index as usize];
+            let Some(element) = node
+                .arguments
+                .first()
+                .and_then(|i| self.nodes.get(*i as usize))
+            else {
+                return false;
+            };
+            if !node.sequence
+                || !element.owner.is_empty()
+                || element.unsigned == 0
+                || m.binary.as_ref().is_some_and(|b| {
+                    element.unsigned != 8 || !matches!(b.as_str(), "hex" | "base64")
+                })
+                || m.pad.is_some_and(|p| p != 0 || node.length.is_none())
+            {
+                return false;
+            }
+        }
         let mut depth = 0;
         let width = loop {
             let Some(node) = self.nodes.get(index as usize) else {
@@ -397,6 +455,9 @@ impl Snapshot {
                 }
                 reached.insert(*target as usize);
             }
+            if node.length.is_some() && !node.sequence {
+                return Err("length requires a sequence".into());
+            }
             if node.kind.as_deref() == Some("newtype") {
                 if self.format != 2
                     || !valid_name(&node.owner)
@@ -418,19 +479,6 @@ impl Snapshot {
                 return Err("unexpected minimum".into());
             }
             if node.owner.is_empty() {
-                let shape = if let Some(kind) = &node.kind {
-                    !node.sequence
-                        && node.unsigned == 0
-                        && match kind.as_str() {
-                            "option" => node.arguments.len() == 1,
-                            "text" => node.arguments.is_empty(),
-                            _ => false,
-                        }
-                } else if node.sequence {
-                    node.arguments.len() == 1 && node.unsigned == 0
-                } else {
-                    node.arguments.is_empty() && matches!(node.unsigned, 8 | 16 | 32 | 64 | 128)
-                };
                 if node.sequence && self.nodes[0].json.0.is_some() {
                     let element = node.arguments.first().map(|i| &self.nodes[*i as usize]);
                     if let Some(option) = element.filter(|n| n.kind.as_deref() == Some("option")) {
@@ -443,7 +491,7 @@ impl Snapshot {
                         }
                     }
                 }
-                if !shape || !node.fields.is_empty() || node.json.0.is_some() {
+                if !node.valid_leaf_shape() || !node.fields.is_empty() || node.json.0.is_some() {
                     return Err("invalid leaf or sequence".into());
                 }
                 continue;
