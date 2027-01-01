@@ -53,15 +53,26 @@ impl Run {
         if plan.is_stderr() {
             return Ok(ExitCode::FAILURE);
         }
-        let document = Document::read(&self.file)?;
+        let bytes = read_plan(&self.file)?;
+        let document = match Document::parse(&bytes) {
+            Ok(document) => document,
+            Err(_) if redirects_error(&bytes) => return Ok(ExitCode::FAILURE),
+            Err(error) => return Err(error),
+        };
+        drop(bytes);
 
         // Check stderr before reporting even a conflicting stdout. Both
         // streams can have been redirected to the same file.
-        if Place::Path(PathBuf::from(&document.request.input)).is_stderr() {
+        let source = Place::Path(PathBuf::from(&document.request.input));
+        let destination = Place::Path(PathBuf::from(&document.request.destination));
+        if source.is_stderr() || destination.is_stderr() {
             return Ok(ExitCode::FAILURE);
         }
         if plan.is_into_source() {
             return Err("standard output would be written into the saved plan".into());
+        }
+        if destination.is_into_source() {
+            return Err("standard output would be written into the planned destination".into());
         }
         let command = document.request.command(self.plan)?;
         let mut out = Output {
@@ -115,22 +126,46 @@ impl Expected {
     }
 }
 
+/// Even a rejected request can identify files that diagnostics must leave
+/// untouched. Serde skips the unrecognized values, including long track lists.
+fn redirects_error(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Envelope {
+        request: Names,
+    }
+
+    #[derive(Deserialize)]
+    struct Names {
+        input: Option<PathBuf>,
+        destination: Option<PathBuf>,
+    }
+
+    let mut input = serde_json::Deserializer::from_slice(bytes);
+    let Ok(Envelope { request }) = Envelope::deserialize(&mut input) else {
+        return false;
+    };
+    [request.input, request.destination]
+        .into_iter()
+        .flatten()
+        .any(|name| Place::Path(name).is_stderr())
+}
+
+fn read_plan(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
+    if !fs::metadata(path)?.is_file() {
+        return Err("the plan must be a regular file".into());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 impl Document<Expected> {
-    fn read(path: &Path) -> Result<Self, Box<dyn Error>> {
-        if !fs::metadata(path)?.is_file() {
-            return Err("the plan must be a regular file".into());
-        }
-        let mut bytes = Vec::new();
-        File::open(path)?
-            .take(LIMIT as u64 + 1)
-            .read_to_end(&mut bytes)?;
+    fn parse(bytes: &[u8]) -> Result<Self, Box<dyn Error>> {
         if bytes.len() > LIMIT {
             return Err("the JSON plan exceeds 16 MiB".into());
         }
-        Self::parse(&bytes)
-    }
-
-    fn parse(bytes: &[u8]) -> Result<Self, Box<dyn Error>> {
         let invalid =
             |error: serde_json::Error| format!("invalid JSON plan: {}", Plain(&error.to_string()));
 

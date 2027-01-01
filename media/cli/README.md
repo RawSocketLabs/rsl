@@ -57,6 +57,11 @@ The first command checks the saved plan and prints a fresh description. The
 second repeats those checks and creates the output. Both use the absolute
 paths in the plan, so you can run them from another directory.
 
+Keep both output streams separate from the plan, source and destination.
+On Unix, replay exits with status 1 without a diagnostic if it recognizes
+that standard error points at one of those files. It cannot undo shell
+truncation or recover names from arbitrary broken JSON.
+
 Only run plans you trust. Read `request.input`, `request.destination` and
 `request.task` first. The SHA-256 digest identifies the input bytes. It cannot
 tell you who wrote the plan or whether you want those instructions executed.
