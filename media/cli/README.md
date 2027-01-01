@@ -552,10 +552,15 @@ the packet bytes and exact timestamps received over HTTP, and starts a fresh PyA
 at each segment. The reference is the original video, adjusted for the MPD offset.
 
 ```sh
-uv run media/scripts/dashcheck.py target/debug/rmedia --large --gstreamer --seek-python /usr/bin/python3
+uv run media/scripts/dashcheck.py target/debug/rmedia --large --aac --gstreamer --seek-python /usr/bin/python3
 ```
 
-Each option is independent. `--large` needs the libx264 encoder in PyAV. It adds a
+Each option is independent. `--aac` uses the AAC encoder in PyAV to add mono and stereo
+at 44.1 and 48 kHz. It replays JSON plans for audio alone and with video, verifies
+the shared playback origin and compares every audible sample with the source.
+With `--gstreamer` it also compares the PCM played over HTTP.
+
+`--large` needs the libx264 encoder in PyAV. It adds a
 24000/1001 fps video and a clip with 393,217 keyframes that crosses the MP4 fragment
 table limit within one DASH file. `--gstreamer` compares every decoded picture from
 `gst-launch-1.0` and `playbin3` in the playback cases. `--seek-python` names a Python

@@ -1,13 +1,13 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["av", "numpy"]
+# dependencies = ["av>=14", "numpy"]
 # ///
 """Check static DASH over loopback with ffprobe, PyAV and optionally GStreamer.
 
 Only fixed names from the generated test presentations are served. ffprobe
 needs its DASH demuxer. PyAV reads MP4 directly, so its libavformat does
-not need DASH support.
+not need DASH support. Add --aac to compare PCM and audio/video alignment.
 """
 
 import argparse
@@ -16,7 +16,7 @@ import hashlib
 import io
 from itertools import accumulate
 import json
-from math import ceil
+from math import ceil, lcm
 import os
 from pathlib import Path
 import subprocess
@@ -28,10 +28,30 @@ import av
 import numpy as np
 
 from playback import decode, serve
+from rtpcheck import channels, make_aac
 
 
 CLIPS = Path(__file__).resolve().parents[1] / "media/tests/clips"
 NS = "{urn:mpeg:dash:schema:mpd:2011}"
+
+
+def expand(template, first, count):
+    """Read a bounded list of positive durations on one native clock."""
+    scale = int(template.attrib["timescale"])
+    entries, = template.findall(NS + "SegmentTimeline")
+    assert int(entries[0].attrib["t"]) == first
+    end = first
+    lengths = []
+    for entry in entries:
+        assert entry.tag == NS + "S"
+        assert int(entry.attrib.get("t", end)) == end
+        length = int(entry.attrib["d"])
+        repeat = int(entry.attrib.get("r", 0))
+        assert length > 0 and 0 <= repeat < count - len(lengths)
+        for _ in range(repeat + 1):
+            lengths.append(Fraction(length, scale))
+            end += length
+    return lengths
 
 
 def timeline(xml, pictures, packets):
@@ -60,27 +80,16 @@ def timeline(xml, pictures, packets):
     assert duration.startswith("PT") and duration.endswith("S")
     assert Fraction(duration[2:-1]) == Fraction(int(total * 10**9), 10**9)
 
-    entries, = template.findall(NS + "SegmentTimeline")
-    assert int(entries[0].attrib["t"]) == offset
-    end = offset
-    lengths = []
-    for entry in entries:
-        assert entry.tag == NS + "S"
-        assert int(entry.attrib.get("t", end)) == end
-        length = int(entry.attrib["d"])
-        repeat = int(entry.attrib.get("r", 0))
-        assert length > 0 and 0 <= repeat < len(pictures)
-        for _ in range(repeat + 1):
-            lengths.append(Fraction(length, scale))
-            end += length
+    lengths = expand(template, offset, len(pictures))
     assert sum(lengths) == total
     return lengths, int(representation.attrib["bandwidth"])
 
 
-def probe(url, packets):
+def probe(url, packets, selector=None):
     """Use the player's own DASH demuxer and integer timestamps."""
     report = subprocess.run([
-        "ffprobe", "-v", "error", "-show_entries",
+        "ffprobe", "-v", "error", *(["-select_streams", selector] if selector else []),
+        "-show_entries",
         "stream=time_base:packet=pts,dts,duration,data_hash",
         "-show_data_hash", "sha256", "-of", "json", url,
     ], check=True, capture_output=True, timeout=30)
@@ -167,6 +176,162 @@ def check(source, output, use_gst, python):
             gstreamer(url, pictures)
         seeks = seek(url, python, pictures, lengths, packets[0][3]) if python else 0
     return len(lengths), len(pictures), seeks
+
+
+def pcm(source, rate):
+    """One continuous decode across every fragment, including decoder overlap."""
+    with av.open(source) as reader:
+        return np.concatenate([channels(frame, rate) for frame in reader.decode(audio=0)], axis=1)
+
+
+def gst_audio(url, heard):
+    """A player may return the entire last AAC frame. Compare the audible interval."""
+    sink = "audioconvert ! capsfilter caps=audio/x-raw,format=F32LE ! fdsink fd=1 sync=false"
+    data = subprocess.run([
+        "gst-launch-1.0", "-q", "playbin3", f"uri={url}",
+        "audio-sink=" + sink, "video-sink=fakesink sync=false",
+    ], capture_output=True, timeout=30, check=True).stdout
+    count, samples = heard.shape
+    actual = np.frombuffer(data, dtype="<f4").reshape(-1, count).T
+    assert samples <= actual.shape[1] < samples + 1024, (samples, actual.shape)
+    np.testing.assert_allclose(heard, actual[:, :samples], rtol=0, atol=2e-6)
+
+
+def audio_files(output, adaptation, expected, original, rate, count, resources):
+    """Check audio boundaries, compact JSON ranges and cumulative download deadlines."""
+    assert adaptation.attrib["audioSamplingRate"] == str(rate)
+    config, = adaptation.findall(NS + "AudioChannelConfiguration")
+    assert config.attrib["schemeIdUri"] == "urn:mpeg:mpegB:cicp:ChannelConfiguration"
+    assert config.attrib["value"] == str(count)
+    rep, = adaptation.findall(NS + "Representation")
+    assert rep.attrib["codecs"] == "mp4a.40.2"
+    template, = rep.findall(NS + "SegmentTemplate")
+    assert int(template.attrib["timescale"]) == rate
+    assert template.attrib["initialization"] == "audio-init.mp4"
+    assert template.attrib["media"] == "audio-$Number$.m4s"
+    assert template.attrib["startNumber"] == "1"
+    offset = int(template.attrib["presentationTimeOffset"])
+    assert offset == expected["presentation_time_offset"]
+    first = original[0][0] * rate + offset
+    assert first.denominator == 1 and first == expected["first_timestamp"]
+    lengths = expand(template, first, len(original))
+    bias = Fraction(offset, rate)
+    packets = [(pts + bias, dts + bias, digest, duration) for pts, dts, digest, duration in original]
+    init = (output / "audio-init.mp4").read_bytes()
+    resources["/audio-init.mp4"] = (init, "audio/mp4")
+    assert expected["initialization"] == {"start": 0, "end": len(init)}
+    combined = bytearray(init)
+    pos = peak = elapsed = 0
+    buffer_time = max(lengths)
+    for i, (duration, segment) in enumerate(zip(lengths, expected["segments"], strict=True), 1):
+        name = f"audio-{i}.m4s"
+        part = (output / name).read_bytes()
+        resources["/" + name] = (part, "audio/iso.segment")
+        begin = len(combined)
+        combined.extend(part)
+        assert segment["bytes"] == {"start": begin, "end": len(combined)}
+        deadline = buffer_time + max(0, elapsed + original[0][0])
+        peak = max(peak, ceil(8 * len(part) / duration),
+                   ceil(8 * (len(combined) - len(init)) / deadline))
+        elapsed += duration
+        assert segment["end"] == {"ticks": elapsed * rate, "ticks_per_second": rate}
+        _, _, _, split = decode(io.BytesIO(init + part))
+        end = pos + len(split["audio"])
+        assert split["audio"] == packets[pos:end], ("AAC segment", i)
+        assert sum(p[3] for p in split["audio"]) == duration
+        pos = end
+    assert pos == len(original) and peak == int(rep.attrib["bandwidth"]) == expected["bandwidth"]
+    return bias, packets, combined
+
+
+def check_audio(rmedia, root, source, rate, count, seconds, paired, use_gst, python):
+    """Round-trip the saved plan, then check every coded and audible sample."""
+    output = root / f"sound-{source.stem}-{paired}"
+    options = [] if paired else ["--audio"]
+    args = [rmedia, "dash", source, output, *options, "--segment-duration", "1", "--plan", "--json"]
+    saved = subprocess.check_output(args, timeout=30)
+    plan = json.loads(saved)["expected"]
+    document = output.with_suffix(".json")
+    document.write_bytes(saved)
+    subprocess.run([rmedia, "run", document], timeout=30, check=True, stdout=subprocess.DEVNULL)
+    xml = (output / "index.mpd").read_bytes()
+    assert xml.decode() == plan["manifest"]
+    resources = {"/index.mpd": (xml, "application/dash+xml")}
+    mpd = ET.fromstring(xml)
+    period, = mpd.findall(NS + "Period")
+    assert period.attrib["duration"] == mpd.attrib["mediaPresentationDuration"] == f"PT{seconds}S"
+    sets = period.findall(NS + "AdaptationSet")
+    assert [s.attrib["contentType"] for s in sets] == (["video", "audio"] if paired else ["audio"])
+    pictures, _, _, streams = decode(str(source))
+    expected = plan["audio"]
+    audible = rate * seconds
+    assert expected["playback_span"] == {"ticks": audible, "ticks_per_second": rate}
+    bias, packets, combined = audio_files(
+        output, sets[-1], expected, streams["audio"], rate, count, resources,
+    )
+    heard = pcm(str(source), rate)[:, :audible]
+    assert heard.shape == (count, audible)
+    skip = expected["presentation_time_offset"] - expected["first_timestamp"]
+    assert skip == 1024
+    decoded = pcm(io.BytesIO(combined), rate)
+    np.testing.assert_array_equal(heard, decoded[:, skip:skip + audible])
+    if paired:
+        template, = sets[0].iter(NS + "SegmentTemplate")
+        video_offset = int(template.attrib["presentationTimeOffset"])
+        assert Fraction(video_offset, int(template.attrib["timescale"])) == bias
+        video = [(pts + bias, dts + bias, digest, length)
+                 for pts, dts, digest, length in streams["video"]]
+        assert video[0][0] == packets[0][0] + Fraction(skip, rate)
+        lengths = expand(template, video_offset, len(video))
+        resources["/init.mp4"] = ((output / "init.mp4").read_bytes(), "video/mp4")
+        for n in range(1, len(lengths) + 1):
+            name = f"{n}.m4s"
+            resources["/" + name] = ((output / name).read_bytes(), "video/iso.segment")
+    assert set(resources) == {"/" + p.name for p in output.iterdir()}
+    seeks = 0
+    with serve(resources, "/index.mpd") as (url, _):
+        probe(url, packets, "a:0")
+        if use_gst:
+            gst_audio(url, heard)
+        if paired:
+            probe(url, video, "v:0")
+            if use_gst:
+                gstreamer(url, pictures)
+            if python:
+                seeks = seek(url, python, pictures, lengths, video[0][3])
+    print(f"{source.name} {'with video' if paired else 'audio only'}, {len(packets)} AAC frames, "
+          f"{audible} samples per channel at {rate} Hz", flush=True)
+    return seeks
+
+
+def pair_tracks(source, sound, target):
+    """Keep the exact duration of both tracks when combining separate test files."""
+    with av.open(source) as v, av.open(sound) as a:
+        video, audio = v.streams.video[0], a.streams.audio[0]
+        scale = lcm(video.time_base.denominator, audio.time_base.denominator)
+        with av.open(target, "w", options={"movie_timescale": str(scale)}) as writer:
+            picture = writer.add_stream_from_template(video)
+            track = writer.add_stream_from_template(audio)
+            for reader, original, new in [(v, video, picture), (a, audio, track)]:
+                for packet in reader.demux(original):
+                    if packet.size:
+                        packet.stream = new
+                        writer.mux(packet)
+
+
+def audio_cases(rmedia, root, use_gst, python):
+    seeks = 0
+    for paired in [False, True]:
+        seeks += check_audio(rmedia, root, CLIPS / "talk.mp4", 48_000, 1, 2, paired, use_gst, python)
+    for rate, count in [(44_100, 1), (44_100, 2), (48_000, 2)]:
+        path = root / f"aac-{rate}-{count}.mp4"
+        make_aac(path, rate, count, 2)
+        seeks += check_audio(rmedia, root, path, rate, count, 2, False, use_gst, python)
+        if rate == 44_100 and count == 2:
+            paired = root / "stereo-with-video.mp4"
+            pair_tracks(CLIPS / "talk.mp4", path, paired)
+            seeks += check_audio(rmedia, root, paired, rate, count, 2, True, use_gst, python)
+    return seeks
 
 
 def large_clip(path):
@@ -273,7 +438,8 @@ def main():
         raise SystemExit("DASH checks need assertions. Run without -O or PYTHONOPTIMIZE.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rmedia", type=Path)
-    parser.add_argument("--gstreamer", action="store_true", help="also check playbin3 pixels")
+    parser.add_argument("--aac", action="store_true", help="also check AAC-LC with and without video")
+    parser.add_argument("--gstreamer", action="store_true", help="also check playbin3 pixels and audible AAC samples")
     parser.add_argument("--large", action="store_true", help="add multi-megabyte and long x264 clips")
     parser.add_argument("--seek-python", type=Path, metavar="PYTHON",
                         help="also seek in playbin3 using this Python's gi bindings")
@@ -296,7 +462,9 @@ def main():
             pictures += frames
         if args.large:
             forced_split(rmedia, root)
-    print(f"{n} presentations, {segments} segments, {pictures} pictures and packets matched")
+        if args.aac:
+            seeks += audio_cases(rmedia, root, args.gstreamer, args.seek_python)
+    print(f"{n} video-only presentations, {segments} segments, {pictures} pictures and packets matched")
     if seeks:
         print(f"GStreamer matched {seeks} seeks")
 
