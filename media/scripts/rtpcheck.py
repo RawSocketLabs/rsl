@@ -3,15 +3,16 @@
 # requires-python = ">=3.11"
 # dependencies = ["av>=14", "numpy"]
 # ///
-"""Receive rmedia's MP2T, H.264 or Opus RTP and RTCP on a pair of loopback UDP ports.
+"""Receive rmedia's MP2T, H.264, AAC or Opus RTP and RTCP on a pair of loopback UDP ports.
 
-Compare transport bytes, reassembled pictures or complete Opus packets and decoded media.
+Compare transport bytes, reassembled pictures or complete audio packets and decoded media.
 Optionally feed the collected RTP datagrams through GStreamer's depayloader.
 """
 
 import argparse
 import base64
 from contextlib import contextmanager
+from fractions import Fraction
 import hashlib
 import io
 from pathlib import Path
@@ -191,7 +192,7 @@ def h264(packets, reports, limit, reference):
     return bytes(result)
 
 
-def gstreamer(packets, encoding):
+def gstreamer(packets, encoding, aac=None):
     # Frame datagrams with 16-bit lengths to preserve boundaries over stdin.
     stream = b"".join(struct.pack("!H", len(p)) + p for _, p in packets)
     media = "video,clock-rate=90000"
@@ -199,6 +200,14 @@ def gstreamer(packets, encoding):
         media = "audio,clock-rate=48000"
         mapping = "encoding-name=OPUS,payload=111"
         depay = ["rtpopusdepay"]
+    elif encoding == "MPEG4-GENERIC":
+        rate, count, config = aac
+        media = f"audio,clock-rate={rate}"
+        mapping = (f"encoding-name=MPEG4-GENERIC,payload=97,encoding-params=(string){count},"
+                   f"streamtype=(string)5,mode=(string)AAC-hbr,config=(string){config.hex()},"
+                   "sizelength=(string)13,indexlength=(string)3,indexdeltalength=(string)3,"
+                   "constantduration=(string)1024,profile-level-id=(string)41")
+        depay = ["rtpmp4gdepay"]
     elif encoding == "H264":
         mapping = "encoding-name=H264,payload=96,packetization-mode=(string)1"
         depay = ["rtph264depay", "!", "video/x-h264,stream-format=byte-stream,alignment=au"]
@@ -269,9 +278,9 @@ def stereo_opus(rmedia, path):
                    stdout=subprocess.DEVNULL, timeout=30)
 
 
-def channels(frame):
+def channels(frame, rate):
     """One row per channel, regardless of the decoder's storage layout."""
-    assert frame.sample_rate == 48_000
+    assert frame.sample_rate == rate
     data = frame.to_ndarray()
     return data if frame.format.is_planar else data.reshape(frame.samples, -1).T
 
@@ -292,7 +301,7 @@ def opus(packets, reports, limit, expected, head, heard):
         assert len(packet) <= limit and packet[12:] == payload
         assert abs(when - first - samples / 48_000) < 0.15
         frame, = decoder.decode(av.Packet(packet[12:]))
-        decoded.append(channels(frame))
+        decoded.append(channels(frame, 48_000))
         samples += frame.samples
     check_reports(packets, reports, zero, 48_000)
     skip, = struct.unpack_from("<H", head, 10)
@@ -312,7 +321,7 @@ def check_opus(rmedia, folder, addresses, gst):
             head = reader.streams.audio[0].codec_context.extradata
             expected = [bytes(p) for p in reader.demux(audio=0) if p.size]
         with av.open(source) as reader:
-            heard = np.concatenate([channels(f) for f in reader.decode(audio=0)], axis=1)
+            heard = np.concatenate([channels(f, 48_000) for f in reader.decode(audio=0)], axis=1)
         assert heard.shape == (head[9], audible)
         limit = 12 + max(map(len, expected))
         flags = ["--opus"] if source == variable else ["--opus", "--include-trimmed"]
@@ -341,6 +350,88 @@ def check_opus(rmedia, folder, addresses, gst):
                   f" {skip}+{tail} hidden, {heard.shape[1]} audible samples per channel", flush=True)
 
 
+def make_aac(path, rate, channels):
+    """Write an exact second of a deterministic two-level test signal."""
+    with av.open(path, "w", format="mp4", options={"movie_timescale":str(rate)}) as writer:
+        stream = writer.add_stream("aac", rate=rate)
+        stream.codec_context.layout = "mono" if channels == 1 else "stereo"
+        stream.codec_context.bit_rate = channels * 64_000
+        for i in range(0, rate, 1024):
+            tick = np.arange(i, min(i + 1024, rate))
+            data = np.array([np.where(tick % (97 + j * 6) < 31, 0.125, -0.0625)
+                             for j in range(channels)], dtype=np.float32)
+            frame = av.AudioFrame.from_ndarray(data, format="fltp", layout=stream.codec_context.layout.name)
+            frame.sample_rate = rate
+            frame.pts = i
+            frame.time_base = Fraction(1, rate)
+            for p in stream.encode(frame):
+                writer.mux(p)
+        for p in stream.encode():
+            writer.mux(p)
+
+
+def check_aac(rmedia, folder, addresses, gst):
+    sources = [CLIPS / "talk.mp4"]
+    for rate, count in [(44_100, 2), (48_000, 2), (44_100, 1)]:
+        path = folder / f"test-{rate}-{count}.mp4"
+        make_aac(path, rate, count)
+        sources.append(path)
+    for source in sources:
+        with av.open(source) as reader:
+            audio = reader.streams.audio[0]
+            codec = audio.codec_context
+            config = codec.extradata
+            rate, count = codec.sample_rate, codec.channels
+            assert audio.time_base == Fraction(1, rate)
+            audible = audio.duration
+            original = [(packet.pts, bytes(packet)) for packet in reader.demux(audio) if packet.size]
+        with av.open(source) as reader:
+            played = np.concatenate([channels(f, rate) for f in reader.decode(audio=0)], axis=1)
+        skip = -original[0][0]
+        tail = len(original) * 1024 - skip - audible
+        assert skip > 0 and tail > 0 and played.shape[1] >= audible
+        limit = 16 + max(len(data) for _, data in original)
+        for ip in addresses:
+            address = f"[{ip}]:5004" if ":" in ip else f"{ip}:5004"
+            args = [rmedia, "rtp", source, address, "--aac", "--plan", "--datagram-bytes", str(limit)]
+            summary = subprocess.check_output(args, timeout=15).decode()
+            assert f"MP4 hides {skip} leading and {tail} trailing samples per channel" in summary
+            assert "sending requires --include-trimmed" in summary
+            description = subprocess.check_output([*args, "--sdp"], timeout=15).decode().split("\r\n")
+            assert "m=audio 5004 RTP/AVP 97" in description
+            assert f"a=rtpmap:97 MPEG4-GENERIC/{rate}/{count}" in description
+            assert ("a=fmtp:97 streamtype=5;profile-level-id=41;mode=AAC-hbr;"
+                    f"config={config.hex().upper()};sizeLength=13;indexLength=3;"
+                    "indexDeltaLength=3;constantDuration=1024") in description
+            packets, reports = receive(rmedia, source, ip, limit, "--aac", "--include-trimmed")
+            first, initial = packets[0]
+            seq, zero, ssrc = struct.unpack_from("!HII", initial, 2)
+            decoder = av.CodecContext.create("aac", "r")
+            decoder.extradata = config
+            decoded = []
+            for i, ((when, packet), (pts, data)) in enumerate(zip(packets, original, strict=True)):
+                samples = pts + skip
+                assert samples == i * 1024
+                assert abs(when - first - samples / rate) < 0.15
+                assert struct.unpack_from("!BBHIIHH", packet) == (
+                    0x80, 0x80 | 97, (seq + i) % 65536, (zero + samples) % 2**32,
+                    ssrc, 16, len(data) << 3,
+                )
+                assert len(packet) <= limit and packet[16:] == data
+                frame, = decoder.decode(av.Packet(packet[16:]))
+                assert frame.samples == 1024
+                decoded.append(channels(frame, rate))
+            check_reports(packets, reports, zero, rate)
+            sound = np.concatenate(decoded, axis=1)
+            assert sound.shape == (count, len(original) * 1024)
+            assert np.array_equal(sound[:, skip:skip + audible], played[:, :audible])
+            if gst:
+                raw = gstreamer(packets, "MPEG4-GENERIC", (rate, count, config))
+                assert raw == b"".join(data for _, data in original)
+            print(f"{ip} {source.name} {len(packets)} AAC frames, {len(reports)} reports,"
+                  f" {skip}+{tail} hidden, {audible} audible samples per channel", flush=True)
+
+
 def main():
     if not __debug__:
         raise SystemExit("RTP checks require assertions. Run without -O or PYTHONOPTIMIZE.")
@@ -348,6 +439,7 @@ def main():
     parser.add_argument("rmedia", type=Path)
     encoding = parser.add_mutually_exclusive_group()
     encoding.add_argument("--h264", action="store_true", help="check direct H.264 instead of MP2T")
+    encoding.add_argument("--aac", action="store_true", help="check AAC-LC audio instead of video")
     encoding.add_argument("--opus", action="store_true", help="check Opus audio instead of video")
     parser.add_argument("--gstreamer", action="store_true", help="also check GStreamer depayloading")
     parser.add_argument("--ipv6", action="store_true", help="repeat over IPv6 loopback")
@@ -355,6 +447,9 @@ def main():
     rmedia = options.rmedia.resolve()
     addresses = ["127.0.0.1", "::1"] if options.ipv6 else ["127.0.0.1"]
     with tempfile.TemporaryDirectory() as folder:
+        if options.aac:
+            check_aac(rmedia, Path(folder), addresses, options.gstreamer)
+            return
         if options.opus:
             check_opus(rmedia, Path(folder), addresses, options.gstreamer)
             return

@@ -728,6 +728,7 @@ with that version, use the direct `udpsrc` pipeline above with `address=::1`.
 cargo build -p media-cli
 uv run media/scripts/rtpcheck.py target/debug/rmedia --gstreamer --ipv6
 uv run media/scripts/rtpcheck.py target/debug/rmedia --h264 --gstreamer --ipv6
+uv run media/scripts/rtpcheck.py target/debug/rmedia --aac --gstreamer --ipv6
 uv run media/scripts/rtpcheck.py target/debug/rmedia --opus --gstreamer --ipv6
 ```
 
@@ -740,14 +741,18 @@ with the input. The clips include fragmented MP4, video encoded by rmedia and a 
 clip long enough to require a periodic report. Each video mode takes about 15 seconds
 per address family.
 
+Use `--aac` to compare mono and stereo at 44.1 and 48 kHz. It checks the SDP, raw
+access unit bytes, sample timestamps and decoded audio after applying the source
+trims. Allow about 6 seconds per address family.
+
 `--opus` checks the SDP, whole packets, sampling instants and decoded samples against
 the Ogg files. The inputs cover mono, stereo, both trims and an untrimmed stream with
 alternating 20 and 40 ms packets. The check only sends the bundled and generated
 test clips over loopback. Allow about 8 seconds per address family.
 
 `--gstreamer` also passes each captured stream through `gst-launch-1.0` with
-`rtpstreamdepay` and the matching `rtpmp2tdepay`, `rtph264depay` or `rtpopusdepay`. `--ipv6` repeats the runs
-on IPv6 loopback. Omit either option if that component is unavailable.
+`rtpstreamdepay` and the matching `rtpmp2tdepay`, `rtph264depay`, `rtpmp4gdepay`
+or `rtpopusdepay`. `--ipv6` repeats the runs on IPv6 loopback. Omit either option if that component is unavailable.
 
 ## Read from a pipe, or write into one
 
