@@ -11,7 +11,16 @@ use syn::{DeriveInput, Error, LitInt, LitStr, Result};
 /// Describe a named struct. Fields accept optional IDs and units.
 #[proc_macro_derive(
     Schema,
-    attributes(field, schema, __schema_path, variant, unknown, __contract_closed)
+    attributes(
+        field,
+        schema,
+        __schema_path,
+        variant,
+        unknown,
+        __contract_closed,
+        __schema_xml,
+        __schema_counted
+    )
 )]
 pub fn derive(input: TokenStream) -> TokenStream {
     syn::parse(input)
@@ -57,25 +66,12 @@ fn expand(mut input: DeriveInput) -> Result<Tokens> {
     }
     if matches!(&input.data,syn::Data::Struct(data) if matches!(data.fields,syn::Fields::Unnamed(_)))
     {
-        let inner = macro_support::unsigned_inner(&input)?;
-        let name = &input.ident;
-        let label = name.unraw().to_string();
-        let owner = owner.map_or_else(|| label.clone(), |v| v.value());
-        let minimum = optional(minimum);
-        let mapping=json.then(||quote!(const REPRESENTATIONS:&'static [#runtime::Representation]=&[#runtime::Representation::JsonUnsigned];));
-        return Ok(quote! {
-            impl #runtime::Schema for #name {
-                const NAME:&'static str=#label;
-                const OWNER:&'static str=#owner;
-                const KIND:#runtime::Kind=#runtime::Kind::Newtype{bits:#inner::BITS,minimum:#minimum};
-                #mapping
-                fn describe(_: &mut #runtime::Fields<'_>){}
-            }
-        });
+        return domain(&input, &runtime, owner, minimum, json);
     }
     let mut ids = BTreeMap::new();
     let mut registrations = Tokens::new();
     let mut mappings = Tokens::new();
+    let mut xml = Tokens::new();
     for field in &macro_support::fields(&mut input)?.named {
         let macro_support::FieldOptions { id, unit } = macro_support::field_options(&field.attrs)?;
         if let Some((number, span)) = id {
@@ -91,11 +87,19 @@ fn expand(mut input: DeriveInput) -> Result<Tokens> {
         let id = optional(id.map(|pair| pair.0));
         let unit = optional(unit);
         registrations.extend(quote! {fields.field::<#ty>(#label,#id,#unit);});
+        if let Some(attr) = field
+            .attrs
+            .iter()
+            .find(|a| a.path().is_ident("__schema_xml"))
+        {
+            let location = attr.parse_args::<syn::Ident>()?;
+            xml.extend(quote!((#label,#runtime::XmlLocation::#location),));
+        }
         if json {
             mappings.extend(json_field(field, &runtime, &label)?);
         }
     }
-    let reps=json.then(||quote!{const REPRESENTATIONS:&'static [#runtime::Representation]=&[#runtime::Representation::Json(&[#mappings])];});
+    let reps = representations(&input, &runtime, json, &mappings, &xml)?;
     for lt in input.generics.lifetimes_mut() {
         lt.bounds.push(syn::parse_quote!('static));
     }
@@ -327,4 +331,131 @@ fn enumeration(
         #reps
         fn describe(fields:&mut #rt::Fields<'_>){#registrations}
     }))
+}
+
+fn representations(
+    input: &DeriveInput,
+    rt: &Tokens,
+    json: bool,
+    mappings: &Tokens,
+    xml: &Tokens,
+) -> Result<Tokens> {
+    let mut entries = Tokens::new();
+    if json {
+        entries.extend(quote!(#rt::Representation::Json(&[#mappings]),));
+    }
+    if !xml.is_empty() {
+        entries.extend(quote!(#rt::Representation::Xml(&[#xml]),));
+    }
+    for attr in input
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("__schema_counted"))
+    {
+        let (count, width, field) = attr.parse_args_with(|s: syn::parse::ParseStream<'_>| {
+            let count = s.parse::<LitStr>()?;
+            s.parse::<syn::Token![,]>()?;
+            let width = s.parse::<syn::Ident>()?;
+            s.parse::<syn::Token![,]>()?;
+            Ok((count, width, s.parse::<LitStr>()?))
+        })?;
+        entries.extend(
+            quote!(#rt::Representation::Counted{count:#count,bits:#width::BITS,field:#field},),
+        );
+    }
+    Ok(quote!(const REPRESENTATIONS:&'static [#rt::Representation]=&[#entries];))
+}
+
+/// Inspect a bnb temporary count followed by a counted field. Place above bin.
+#[proc_macro_attribute]
+pub fn counted(args: TokenStream, input: TokenStream) -> TokenStream {
+    if !args.is_empty() {
+        return Error::new(proc_macro2::Span::call_site(), "expected #[counted]")
+            .into_compile_error()
+            .into();
+    }
+    syn::parse(input)
+        .and_then(counted_layout)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+fn counted_layout(mut input: DeriveInput) -> Result<Tokens> {
+    if !input
+        .attrs
+        .iter()
+        .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "bin"))
+    {
+        return Err(Error::new_spanned(
+            &input.ident,
+            "place counted above #[bnb::bin(...)]",
+        ));
+    }
+    let mut temps = BTreeMap::new();
+    let mut layouts = Vec::new();
+    for field in &macro_support::fields(&mut input)?.named {
+        let name = field
+            .ident
+            .as_ref()
+            .expect("named field")
+            .unraw()
+            .to_string();
+        for attr in field.attrs.iter().filter(|a| a.path().is_ident("br")) {
+            attr.parse_nested_meta(|m| {
+                if m.path.is_ident("temp") {
+                    let syn::Type::Path(path) = &field.ty else {
+                        return Err(m.error("expected unsigned count"));
+                    };
+                    let Some(width) = path.path.get_ident() else {
+                        return Err(m.error("expected unsigned count"));
+                    };
+                    if !matches!(width.to_string().as_str(), "u8" | "u16" | "u32" | "u64") {
+                        return Err(m.error("expected unsigned count"));
+                    }
+                    temps.insert(name.clone(), width.clone());
+                } else if m.path.is_ident("count") {
+                    let count = m.value()?.parse::<syn::Ident>()?.unraw().to_string();
+                    let width = temps
+                        .remove(&count)
+                        .ok_or_else(|| m.error("expected a preceding temporary count"))?;
+                    layouts.push(syn::parse_quote!(#[__schema_counted(#count,#width,#name)]));
+                } else {
+                    return Err(m.error("counted inspection supports temp and count only"));
+                }
+                Ok(())
+            })?;
+        }
+    }
+    if layouts.is_empty() || !temps.is_empty() {
+        return Err(Error::new_spanned(
+            &input.ident,
+            "expected paired temp and count fields",
+        ));
+    }
+    input.attrs.append(&mut layouts);
+    Ok(quote!(#input))
+}
+
+fn domain(
+    input: &DeriveInput,
+    runtime: &Tokens,
+    owner: Option<LitStr>,
+    minimum: Option<u128>,
+    json: bool,
+) -> Result<Tokens> {
+    let inner = macro_support::unsigned_inner(input)?;
+    let name = &input.ident;
+    let label = name.unraw().to_string();
+    let owner = owner.map_or_else(|| label.clone(), |v| v.value());
+    let minimum = optional(minimum);
+    let mapping=json.then(||quote!(const REPRESENTATIONS:&'static [#runtime::Representation]=&[#runtime::Representation::JsonUnsigned];));
+    Ok(quote! {
+        impl #runtime::Schema for #name {
+            const NAME:&'static str=#label;
+            const OWNER:&'static str=#owner;
+            const KIND:#runtime::Kind=#runtime::Kind::Newtype{bits:#inner::BITS,minimum:#minimum};
+            #mapping
+            fn describe(_: &mut #runtime::Fields<'_>){}
+        }
+    })
 }

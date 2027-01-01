@@ -13,6 +13,8 @@ published.workspace = true
 wire = { workspace = true, features = ["json", "derive"] }
 
 [dev-dependencies]
+bnb.workspace = true
+xml = { workspace = true, features = ["derive"] }
 trybuild.workspace = true
 
 [lints]

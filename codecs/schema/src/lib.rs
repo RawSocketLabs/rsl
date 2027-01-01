@@ -34,7 +34,7 @@ use alloc::vec::Vec;
 use core::any::TypeId;
 
 #[cfg(feature = "derive")]
-pub use schema_macros::{Schema, TryFrom};
+pub use schema_macros::{Schema, TryFrom, counted};
 
 /// An unsigned newtype rejected a value below its inclusive minimum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,10 +201,47 @@ impl<T: Schema> Schema for Vec<T> {
     }
 }
 
+/// Where an XML field appears in its parent.
+#[derive(Debug, PartialEq, Eq)]
+pub enum XmlLocation {
+    /// Attribute on the parent element.
+    Attribute,
+
+    /// Child element named by the field.
+    Child,
+
+    /// Parent character content.
+    Text,
+
+    /// Self-named element.
+    Element,
+
+    /// Wrapper around a self-named child.
+    Wrapped,
+
+    /// Inlined content.
+    Flatten,
+}
+
 /// An opt-in wire mapping. Logical-only schemas have none.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Representation {
+    /// XML field locations in declaration order, independent of naming policy.
+    Xml(&'static [(&'static str, XmlLocation)]),
+
+    /// A temporary unsigned count preceding a stored binary sequence.
+    Counted {
+        /// Name of the wire-only count.
+        count: &'static str,
+
+        /// Width of the count in bits.
+        bits: u32,
+
+        /// Logical field whose read count references this temporary.
+        field: &'static str,
+    },
+
     /// Convert through the unsigned primitive described by the newtype.
     JsonUnsigned,
 

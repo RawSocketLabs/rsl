@@ -31,8 +31,8 @@ keeping its number and wire key leaves the snapshot unchanged.
 
 The checker verifies declared semantics. It cannot infer a change of business
 meaning under an identical ID and mapping. Review such edits explicitly.
-Local byte limits are uncovered. Custom conversion evidence and published
-resource guarantees require later snapshot formats.
+Local byte limits are uncovered unless the contract publishes a capacity.
+The checker reports conversion behavior outside the declared bounds.
 
 ## JSON presence
 
@@ -128,4 +128,53 @@ Keep the old ID for a rename or set a fresh ID for a replacement. For unpublishe
 enums the base source and explicit ledger are the available evidence. Moving
 a declaration between files requires extra review. Conditional members, files
 with a BOM or shebang, and ambiguous selections require manual assignment.
-Enum publication remains outside the current snapshot grammar.
+Assignment skips unknown fallbacks and preserves explicit tag overrides.
+
+
+## Adjacent tags, forwarding and input limits
+
+Use `#[contract(version = 1, closed)]` for an enum that rejects unknown tags.
+Assign `#[variant(id = 1)]` to each known variant. An optional
+`tag = "Ready"` keeps its JSON name stable across Rust renames. Named payloads
+have their own field IDs, scoped to the enum owner and variant number.
+The unit form omits `data`. A single tuple value uses `data` even for null.
+Readers accept either member order and validate every skipped extension.
+
+Instead of closing an enum, declare `#[unknown] Unknown(json::Unknown)` to
+retain the entire object or `#[unknown(discard)] Other` for explicit loss.
+A discarded marker cannot be encoded. A new tag reaching a discarding reader
+produces a compatibility notice. A forwarding publication rejects discard.
+
+Use `#[contract(version = 1, forward)]` to publish semantic forwarding or
+`forward = "exact"` to guarantee byte identity. The generated marker's
+`capture` method validates input and retains the original bytes. Encode the
+capture to replay them. Calling `into_inner` drops that guarantee.
+For a borrowed schema alias such as `type Label = Text<'static>`, declare
+`scratch` and pass a mutable byte slice to `LabelContract::capture`. The
+returned view borrows from the input and scratch. Plain Cow strings own
+unescaped text only when transformation is needed.
+
+An optional `max_bytes = 98304` sets the marker's input capacity. Lowering
+or removing a supported capacity fails compatibility. Other decoder limits
+still apply. No throughput or allocation guarantee is implied.
+
+## Streaming
+
+Use `json::decode_prefix` on an already complete prefix. Use `json::Buffered`
+for fragmented input and owned results. Drain with `try_next` between feeds.
+Call `end_input` and drain again for the final number or a truncation error.
+The detailed read distinguishes clean EOF from a minimum additional byte
+count. The queue allows one byte of lookahead beyond the message budget.
+A buffer error leaves pending bytes intact. Malformed frames are terminal.
+
+`json::encode_slice` stages one message before touching the destination.
+With the codec std feature, `json::encode_writer` streams directly and can
+leave partial output. Use vector staging when the transport needs atomicity.
+
+## Inspection pilots
+
+The XML macro exports field locations when followed by a derive named
+`Schema`. The counted adapter goes above `#[bnb::bin(big)]` and captures
+a preceding unsigned temporary and its counted field. The temporary is absent
+from the logical field list. Both are inspection pilots. The JSON history
+checker rejects publication of unsupported wire mappings.

@@ -771,9 +771,11 @@ dependencies = [
 name = "contract-fixture"
 version = "0.1.0"
 dependencies = [
+ "bitsandbytes",
  "codec",
  "contract",
  "trybuild",
+ "xml",
 ]
 
 [[package]]
