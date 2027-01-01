@@ -99,10 +99,21 @@ impl Audio {
     //~ models rfc7845#4.5
     fn finish_page(&mut self, previous: u64, page: &Page) -> Result<(), ErrorKind> {
         if self.samples == previous {
-            if page.position.is_some() || !page.goes_on || page.is_last {
-                return Err(ErrorKind::OpusRtpTiming);
+            // A nil EOS page closes the track without completing a packet.
+            // It cannot trim samples already accounted for on an earlier page.
+            //~ models rfc3533#4
+            if page.is_last
+                && !page.goes_on
+                && let Some(origin) = self.origin
+                && page.position == origin.checked_add(self.samples)
+            {
+                self.tail = Some(0);
+                return Ok(());
             }
-            return Ok(());
+            if !page.is_last && page.goes_on && page.position.is_none() {
+                return Ok(());
+            }
+            return Err(ErrorKind::OpusRtpTiming);
         }
         let position = page
             .position
@@ -165,10 +176,8 @@ impl OpusStream {
         if head.family() != Family::Stereo || head.gain != 0 {
             return Err(ErrorKind::OpusRtpMapping);
         }
-        if stored.has_more_files || source.is_damaged() {
-            return Err(ErrorKind::OpusRtpTiming);
-        }
-
+        // A tail probe may land inside a packet containing another Ogg
+        // page. Only the full scan can distinguish it from a chained file.
         let from = source.origin().clone();
         let mut input = Input::new(from.open()?, source.size(), 1 << 18);
         let mut out = BufWriter::new(tempfile::tempfile_in(Spool::folder())?);
@@ -236,7 +245,11 @@ impl OpusStream {
                     return Err(ErrorKind::OpusRtpTiming);
                 }
                 if headers == 0 {
-                    if packet.stored_len() != 19 || input.start_of(packet, 19)? != stream.first {
+                    // A complete first page bounds the ID header. Compatible
+                    // minor versions may extend it beyond the known fields.
+                    //~ models rfc7845#5.1
+                    let bytes = input.start_of(packet, packet.stored_len())?;
+                    if Head::read(&bytes).as_ref() != Ok(head) {
                         return Err(ErrorKind::OpusRtpInput);
                     }
                 } else {

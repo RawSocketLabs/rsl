@@ -265,7 +265,7 @@ pub enum ErrorKind {
         Format::WebM => "from WebM, .mov can't be made yet",
         Format::Flac => "from FLAC, only audio conversion is supported",
         Format::MpegTs => "MPEG-TS supports inspection and elementary stream extraction only",
-        Format::Ogg => "from Ogg, use audio conversion or stream Opus over RTP",
+        Format::Ogg => "from Ogg, use audio conversion to make a new file",
         Format::Wav => "from WAV, only audio conversion is supported",
         Format::Jpeg | Format::Png => "from an image, only .png and .jpg can be made, as a thumbnail",
     })]

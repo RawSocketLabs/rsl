@@ -154,6 +154,24 @@ fn preflight_uses_the_largest_packet_and_commits_only_confirmed_sends() {
     assert!(matches!(error.kind, ErrorKind::Io(_)));
     assert_eq!(sender.next_sequence(), 81);
     assert_eq!(sender.octet_count(), 3);
+
+    let mut expected = [
+        (Duration::ZERO, 81, MONO),
+        (Duration::from_millis(20), 82, &last),
+    ]
+    .into_iter();
+    stream
+        .send_opus(&mut sender, 96, 0, 1262, |due, data| {
+            let packet = Packet::decode(data.bytes()).unwrap();
+            assert_eq!(
+                (due, packet.header.sequence, packet.payload),
+                expected.next().unwrap()
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert!(expected.next().is_none());
+    assert_eq!(sender.next_sequence(), 83);
 }
 
 #[test]
@@ -329,6 +347,10 @@ fn a_continued_comment_must_end_on_its_own_page() {
 }
 
 fn with_tags(comment: &[u8]) -> Result<OpusStream, ErrorKind> {
+    prepare(&tagged(comment))
+}
+
+fn tagged(comment: &[u8]) -> Vec<u8> {
     let mut pages = vec![page(FIRST, 0, 0, &[&header(0)])];
     let mut left = comment;
     let mut number = 1;
@@ -341,7 +363,7 @@ fn with_tags(comment: &[u8]) -> Result<OpusStream, ErrorKind> {
     let flags = if number == 1 { 0 } else { GOES_ON };
     pages.push(page(flags, number, 0, &[left]));
     pages.push(page(LAST, number + 1, 960, &[MONO]));
-    prepare(&pages.concat())
+    pages.concat()
 }
 
 #[test]
@@ -381,4 +403,51 @@ fn comment_lengths_and_unicode_may_cross_pages_and_the_tail_is_binary() {
         bytes.extend([0xff, 0x80, 1]);
         assert_eq!(with_tags(&bytes).unwrap().packets(), 1);
     }
+}
+
+#[test]
+fn a_nil_end_page_can_repeat_the_last_completed_position() {
+    for position in [960, 50_000] {
+        let before = page(0, 2, position, &[MONO]);
+        let finish = |end| {
+            prepare(&file(
+                &header(0),
+                &[before.clone(), page(LAST, 3, end, &[])].concat(),
+            ))
+        };
+        let valid = finish(position).unwrap();
+        assert_eq!((valid.encoded_samples(), valid.end_trim()), (960, 0));
+        assert!(finish(position - 1).is_err());
+        assert!(finish(position + 1).is_err());
+    }
+    assert!(prepare(&file(&header(0), &page(LAST, 2, 0, &[]))).is_err());
+}
+
+#[test]
+fn compatible_identification_extensions_do_not_change_the_playback_fields() {
+    for (version, len) in [(2, 20), (15, 1025)] {
+        let mut head = header(312);
+        head[8] = version;
+        head.resize(len, 0xaa);
+        let stream = prepare(&file(&head, &page(LAST, 2, 960, &[MONO]))).unwrap();
+        assert_eq!((stream.channels(), stream.pre_skip()), (2, 312));
+        for incompatible in [1, 16] {
+            head[8] = incompatible;
+            assert!(prepare(&file(&head, &page(LAST, 2, 960, &[MONO]))).is_err());
+        }
+    }
+}
+
+#[test]
+fn a_page_embedded_in_the_comment_tail_is_not_a_chained_stream() {
+    let mut comment = tags();
+    comment.resize(32, 0);
+    comment.extend(page_of(8, FIRST, 0, 0, &[&header(0)]));
+    // The usual tail probe starts at byte 105, inside the comment and
+    // two bytes before the embedded page. Its real page starts at 47.
+    comment.resize(117_705, 0);
+    let source = media::spool(&tagged(&comment)[..]).unwrap();
+    assert!(!source.notes().contains(&media::Note::MoreFiles));
+    let stream = source.only(Kind::Audio).prepare_opus().unwrap();
+    assert_eq!(stream.packets(), 1);
 }

@@ -136,6 +136,7 @@ impl Ogg {
         let mut reader = Reader::new(input.len);
         let mut streams: Vec<Opening> = Vec::new();
         let mut has_more_files = false;
+        let mut tail = input.len.saturating_sub(Self::TAIL);
         let mut at = 0;
         // Only a page that is not the first of its stream shows that no more of them start.
         let mut has_begun = false;
@@ -162,6 +163,12 @@ impl Ogg {
             match event {
                 Event::Stream(stream) => streams.push(Opening::new(stream)),
                 Event::Page(page) => {
+                    // If the tail starts inside a page we already know,
+                    // skip its payload as a unit. It may contain an entire
+                    // second Ogg page, for example in an Opus comment.
+                    if page.range.contains(&tail) {
+                        tail = page.range.start;
+                    }
                     at = page.range.end;
                     if let Some(opening) = streams.get_mut(page.stream as usize) {
                         has_begun |= opening.packets > 0;
@@ -188,8 +195,7 @@ impl Ogg {
         }
         let mut streams: Vec<_> = streams.into_iter().map(|opening| opening.stream).collect();
         if !has_more_files && !matches!(coverage, Coverage::Stopped(_)) {
-            let from = input.len.saturating_sub(Self::TAIL);
-            let ends = reader.ends(from, input.get(from..input.len)?);
+            let ends = reader.ends(tail, input.get(tail..input.len)?);
             has_more_files = ends.is_none();
             for (stream, end) in streams.iter_mut().zip(ends.unwrap_or_default()) {
                 stream.end = end;
