@@ -63,6 +63,9 @@ pub struct Reader {
     /// The streams of this file by their serial numbers.
     streams: BTreeMap<u32, Joiner>,
 
+    /// Ranges held by unfinished packets across all logical streams.
+    fragments: usize,
+
     /// The serial numbers of pages of this file that belong to none of them.
     strays: BTreeSet<u32>,
 
@@ -139,11 +142,16 @@ impl<'a> Window<'a> {
 
 impl Joiner {
     /// Takes the next page of the stream, which starts at `at`.
-    fn add(&mut self, header: &Header<'_>, at: u64) -> Page {
+    fn add(&mut self, header: &Header<'_>, at: u64, fragments: &mut usize) -> Result<Page, Stop> {
         let is_after_gap = header.number != self.number;
         self.number = header.number.wrapping_add(1);
         let open = self.open.take();
         let was_open = open.is_some();
+
+        // Charge this stream again at the end. A gap or the end of a
+        // packet frees its old ranges, even if a new packet starts here.
+        *fragments -= open.as_ref().map_or(0, Vec::len);
+
         // A page with nothing on it says nothing about the packet, whether it has the flag or not.
         let may_go_on = header.goes_on() || header.segments.is_empty();
         let mut open = open.filter(|_| may_go_on && !is_after_gap);
@@ -156,17 +164,25 @@ impl Joiner {
                 is_after_broken = true;
                 continue;
             }
-            let mut pieces = open.take().unwrap_or_default();
-            pieces.push(at + piece.range.start as u64..at + piece.range.end as u64);
+            let range = at + piece.range.start as u64..at + piece.range.end as u64;
             if piece.is_end {
-                packets.extend(Payload::of_pieces(pieces));
+                if let Some(pieces) = open.take() {
+                    packets.extend(Payload::of_pieces(pieces.into_iter().chain([range])));
+                } else {
+                    packets.extend(Payload::contiguous(range.start, range.end - range.start));
+                }
             } else {
-                open = Some(pieces);
+                let pieces = open.get_or_insert_with(Vec::new);
+                if *fragments + pieces.len() >= Reader::MOST_FRAGMENTS {
+                    return Err(Stop::Failed(Error::new(at, ErrorKind::TooManyFragments)));
+                }
+                pieces.push(range);
             }
         }
         let goes_on = open.is_some();
+        *fragments += open.as_ref().map_or(0, Vec::len);
         self.open = open;
-        Page {
+        Ok(Page {
             stream: self.index,
             range: at..at + header.page_size() as u64,
             number: header.number,
@@ -176,7 +192,7 @@ impl Joiner {
             is_after_broken,
             goes_on,
             is_last: header.is_last(),
-        }
+        })
     }
 }
 
@@ -186,6 +202,10 @@ impl Reader {
 
     /// The most streams that a file may have side by side. Hardly any has three.
     const MOST_STREAMS: usize = 1 << 10;
+
+    /// Each unfinished piece covers at least 255 bytes, so even a 120 MiB
+    /// Opus comment split at every possible page boundary fits on its own.
+    const MOST_FRAGMENTS: usize = 1 << 19;
 
     /// A checksum may be taken in vain of so many bytes, besides [`WASTE_EACH`](Self::WASTE_EACH) for each that was
     /// passed. The size of the file must not count, as that can be large at no cost.
@@ -200,6 +220,7 @@ impl Reader {
             at: 0,
             skipped: None,
             streams: BTreeMap::new(),
+            fragments: 0,
             strays: BTreeSet::new(),
             has_begun: false,
             has_streams: false,
@@ -222,7 +243,9 @@ impl Reader {
     ///
     /// # Errors
     ///
-    /// If no stream starts in the file, too many do, or it is so damaged that looking for pages takes too long.
+    /// If no stream starts, too many do, or damage makes searching for pages too costly.
+    /// Also returns [`ErrorKind::TooManyFragments`] if unfinished packets across all
+    /// streams would retain more than 524,288 byte ranges between pages.
     /// Everything before that has been returned by then.
     pub fn read(&mut self, at: u64, bytes: &[u8]) -> Result<Step, Error> {
         match self.state {
@@ -359,13 +382,14 @@ impl Reader {
         if let Some(joiner) = self.streams.get_mut(&header.serial)
             && !header.is_first()
         {
-            return Ok(Event::Page(joiner.add(header, at)));
+            return Ok(Event::Page(joiner.add(header, at, &mut self.fragments)?));
         }
         // No stream may start after others have gone on, nor two with the same number.
         let is_next_file =
             mem::take(&mut self.has_begun) || self.streams.contains_key(&header.serial);
         if is_next_file {
             self.streams.clear();
+            self.fragments = 0;
             self.strays.clear();
         }
         if self.streams.len() >= Self::MOST_STREAMS {
@@ -380,7 +404,7 @@ impl Reader {
             number: header.number,
             open: None,
         };
-        let page = joiner.add(header, at);
+        let page = joiner.add(header, at, &mut self.fragments)?;
         self.streams.insert(header.serial, joiner);
         let stream = Stream {
             index,
@@ -454,5 +478,85 @@ impl Reader {
             };
         }
         Some(ends)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use super::*;
+
+    const FIRST: u8 = 2;
+    const CONTINUED: u8 = 1;
+
+    /// One segment. A zero length closes a packet that was exactly full.
+    fn page(serial: u8, number: u8, flags: u8, size: u8) -> Vec<u8> {
+        let mut bytes = vec![0; Header::SIZE + 1 + usize::from(size)];
+        bytes[..4].copy_from_slice(&Header::MARKER);
+        bytes[5] = flags;
+        bytes[14] = serial;
+        bytes[18] = number;
+        bytes[26] = 1;
+        bytes[27] = size;
+        Header::sign(&mut bytes);
+        bytes
+    }
+
+    /// Stand in for other streams holding all but two slots.
+    fn near_limit(file: &[u8]) -> Reader {
+        let mut reader = Reader::new(file.len() as u64);
+        reader.fragments = Reader::MOST_FRAGMENTS - 2;
+        reader
+    }
+
+    #[test]
+    fn the_limit_is_shared_and_the_failure_is_final() {
+        let file = [
+            page(7, 0, FIRST, 255),
+            page(8, 0, FIRST, 255),
+            page(7, 1, CONTINUED, 255),
+        ]
+        .concat();
+        let mut reader = near_limit(&file);
+        for _ in 0..4 {
+            assert!(matches!(reader.read(0, &file), Ok(Step::Event(_))));
+        }
+        let error = reader.read(0, &file).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::TooManyFragments);
+        assert_eq!(error.at, 2 * 283);
+        assert_eq!(reader.read(0, &[]), Err(error));
+    }
+
+    #[test]
+    fn closing_losing_and_chaining_packets_frees_their_ranges() {
+        let file = [
+            page(7, 0, FIRST, 255),
+            page(8, 0, FIRST, 255),
+            page(7, 1, CONTINUED, 0),
+            page(8, 1, CONTINUED, 255),
+            // The gap drops both fragments held by stream 8.
+            page(8, 3, 0, 255),
+            page(8, 4, CONTINUED, 255),
+            page(9, 0, FIRST, 255),
+        ]
+        .concat();
+        let mut reader = near_limit(&file);
+        let mut counts = Vec::new();
+        loop {
+            match reader.read(0, &file).unwrap() {
+                Step::Event(Event::Page(page)) => {
+                    counts.push(reader.fragments);
+                    if page.stream == 0 && page.number == 1 {
+                        assert_eq!(page.packets[0].stored_len(), 255);
+                    }
+                }
+                Step::Event(_) => {}
+                Step::Done => break,
+                Step::Need(_) => panic!("the whole file is present"),
+            }
+        }
+        let max = Reader::MOST_FRAGMENTS;
+        assert_eq!(counts, [max - 1, max, max - 1, max, max - 1, max, 1]);
     }
 }

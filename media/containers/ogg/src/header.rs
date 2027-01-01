@@ -109,6 +109,13 @@ impl<'a> Header<'a> {
         self.size() + body
     }
 
+    /// Fill the checksum of a synthetic page whose checksum field is zero.
+    #[cfg(test)]
+    pub(super) fn sign(page: &mut [u8]) {
+        let sum = Sum::add(0, page);
+        page[Self::SUM].copy_from_slice(&sum.to_le_bytes());
+    }
+
     /// Whether `page`, which is all of it, has the checksum that this says.
     pub(crate) fn fits(&self, page: &[u8]) -> bool {
         let sum = Sum::add(0, &page[..Self::SUM.start]);

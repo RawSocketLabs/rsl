@@ -70,7 +70,8 @@ and makes thumbnails of video and images.
   what is there (`DataLength`). A `Layout` is told how many samples there will be, so it gives a header that
   holds from the first byte on, and makes the bytes of samples that come one slice for each channel.
 - `containers/ogg/` (`media-ogg`) — reads Ogg (RFC 3533). Its `Reader` gives pages with the packets that end on them,
-  put together over as many pages as they take. Only the checksum tells whether a page is one, so it asks for all bytes
+  joined across pages. It retains up to 524,288 ranges in unfinished packets across all streams.
+  Only the checksum tells whether a page is one, so it asks for all bytes
   of a file, and `Reader::ends` tells how long the streams are from the last part alone. It knows no codecs, so what a
   page's position means is up to the caller. A `Writer` takes one page of complete packets at a time,
   from one logical stream. The caller gives the position and chooses the last page with `finish`.

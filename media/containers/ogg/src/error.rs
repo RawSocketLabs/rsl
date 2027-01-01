@@ -29,6 +29,9 @@ pub enum ErrorKind {
     /// More streams run side by side than this crate accepts.
     TooManyStreams,
 
+    /// Unfinished packets together need too many separate byte ranges.
+    TooManyFragments,
+
     /// So much looks like a page and is none that it would take too long to look at all of it.
     TooDamaged,
 }
@@ -44,6 +47,7 @@ impl fmt::Display for ErrorKind {
         f.pad(match self {
             Self::NoStream => "no Ogg stream starts before here",
             Self::TooManyStreams => "too many streams",
+            Self::TooManyFragments => "too many pieces of unfinished Ogg packets",
             Self::TooDamaged => "too damaged to find the pages",
         })
     }
