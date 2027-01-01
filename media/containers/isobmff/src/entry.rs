@@ -273,7 +273,51 @@ impl Entry {
         /// Bytes before it: the codec, what kind of stream it is, a buffer size and two bit rates.
         const FIXED: usize = 13;
 
-        descriptor(self.decoder()?.get(FIXED..)?, SETUP)
+        descriptor(self.decoder()?.get(FIXED..)?, SETUP).map(|(setup, _)| setup)
+    }
+
+    /// Borrow the sole MPEG-4 `AudioSpecificConfig` of a self-contained
+    /// `mp4a` entry for signaling to another decoder.
+    ///
+    /// This checks the descriptor boundaries and stream type, leaving
+    /// interpretation of the configuration to the audio codec. Accepts
+    /// a single version-zero `esds`, no ES dependency, URL or OCR reference,
+    /// and either no SL descriptor or the predefined MP4 configuration.
+    /// Extra descriptors, an empty setup or external data return `None`.
+    /// For inspection of other layouts use [`Self::decoder_setup`].
+    #[must_use]
+    pub fn audio_specific_config(&self) -> Option<&[u8]> {
+        if self.codec != Code(*b"mp4a")
+            || self.audio.is_none()
+            || self.external
+            || self.packing != Packing::Whole
+            || self.atoms.iter().filter(|a| a.code == Code::ESDS).count() != 1
+        {
+            return None;
+        }
+        let ([0, 0, 0, 0], esds) = self.get(Code::ESDS)?.split_first_chunk()? else {
+            return None;
+        };
+        let (stream, []) = descriptor(esds, 3)? else {
+            return None;
+        };
+        let ([_, _, flags], body) = stream.split_first_chunk()?;
+        if flags & 0xe0 != 0 {
+            return None;
+        }
+        let (decoder, tail) = descriptor(body, 4)?;
+        if !tail.is_empty() && !matches!(descriptor(tail, 6)?, ([2], [])) {
+            return None;
+        }
+
+        // MPEG-4 Audio, streamType 5, downstream, reserved bit set.
+        let ([0x40, 0x15, ..], setup) = decoder.split_first_chunk::<13>()? else {
+            return None;
+        };
+        let (config, []) = descriptor(setup, 5)? else {
+            return None;
+        };
+        (!config.is_empty()).then_some(config)
     }
 
     /// The descriptor in `esds` that is about the decoder.
@@ -285,7 +329,7 @@ impl Entry {
         const DECODER: u8 = 4;
 
         let (_, esds) = self.get(Code::ESDS)?.split_first_chunk::<4>()?;
-        let stream = descriptor(esds, STREAM)?;
+        let (stream, _) = descriptor(esds, STREAM)?;
         let (&[_, _, flags], mut rest) = stream.split_first_chunk()?;
         if flags.bitand(0x80) != 0 {
             rest = rest.get(2..)?;
@@ -297,7 +341,7 @@ impl Entry {
         if flags.bitand(0x20) != 0 {
             rest = rest.get(2..)?;
         }
-        descriptor(rest, DECODER)
+        descriptor(rest, DECODER).map(|(decoder, _)| decoder)
     }
 
     /// Bits that one value of uncompressed sound takes. [`Audio::bit_depth`] says 16 for many of those with
@@ -492,8 +536,8 @@ impl Entry {
     }
 }
 
-/// The contents of the MPEG-4 descriptor that `bytes` starts with, if its tag is `tag`.
-fn descriptor(bytes: &[u8], tag: u8) -> Option<&[u8]> {
+/// The leading MPEG-4 descriptor's body and the remaining sibling descriptors.
+fn descriptor(bytes: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
     let (&found, mut rest) = bytes.split_first()?;
     if found != tag {
         return None;
@@ -505,10 +549,10 @@ fn descriptor(bytes: &[u8], tag: u8) -> Option<&[u8]> {
         length = length.shl(7_u32).bitor(usize::from(byte.bitand(0x7F)));
         rest = after;
         if byte.bitand(0x80) == 0 {
-            break;
+            return rest.split_at_checked(length);
         }
     }
-    rest.get(..length)
+    None
 }
 
 /// Which data references are to other files, from `dref`.

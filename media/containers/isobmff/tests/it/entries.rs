@@ -453,3 +453,46 @@ fn codes_that_are_not_text() {
     assert_eq!(Code(*b"\xA9nam").to_string(), "\\xa9nam");
     assert_eq!(format!("{:?}", Code::MOOV), "Code(moov)");
 }
+
+#[test]
+fn a_single_unambiguous_audio_setup_for_delivery() {
+    let desc = |tag: u8, body: &[u8]| {
+        let size = u8::try_from(body.len()).unwrap();
+        bytes![[tag, 0x80, 0x80, 0x80, size], body]
+    };
+    let config = desc(5, &[0x12, 0x10]);
+    let decoder = |kind, data: &[u8]| desc(4, &bytes![[0x40, kind], [0; 11], data]);
+    let audio_decoder = decoder(0x15, &config);
+    let stream = |body: &[u8]| desc(3, &bytes![[0, 1, 0], body]);
+    let es = stream(&audio_decoder);
+    let sl = desc(6, &[2]);
+    let full = |data: &[u8]| bytes![[0; 4], data];
+    let read = |body: &[u8]| {
+        let (entry, _) = audio(sound(code("mp4a"), 2, 16, atom(Code::ESDS, body)));
+        entry.audio_specific_config().map(<[u8]>::to_vec)
+    };
+    let valid = full(&stream(&bytes![&audio_decoder, &sl]));
+    assert_eq!(read(&valid), Some(vec![0x12, 0x10]));
+    assert_eq!(read(&full(&es)), Some(vec![0x12, 0x10]));
+    for cut in 0..valid.len() {
+        assert_eq!(read(&valid[..cut]), None);
+    }
+    for other in [
+        stream(&decoder(0x11, &config)),
+        stream(&decoder(0x15, &[])),
+        stream(&decoder(0x15, &[5, 0])),
+        stream(&decoder(0x15, &bytes![&config, [5, 2, 0x11, 0x88]])),
+        stream(&decoder(0x15, &[5, 0x80, 0x80, 0x80, 0x82, 1, 2])),
+        stream(&bytes![&audio_decoder, &audio_decoder]),
+        stream(&bytes![&audio_decoder, &sl, &sl]),
+        stream(&bytes![&audio_decoder, [6, 1, 0]]),
+        bytes![&es, &es],
+        desc(3, &bytes![[0, 1, 0x40, 0], &audio_decoder]),
+    ] {
+        assert_eq!(read(&full(&other)), None);
+    }
+    let atom = atom(Code::ESDS, &valid);
+    let (entry, _) = audio(sound(code("mp4a"), 2, 16, bytes![&atom, &atom]));
+    assert_eq!(entry.audio_specific_config(), None);
+    assert_eq!(entry.decoder_setup(), Some(&[0x12, 0x10][..]));
+}

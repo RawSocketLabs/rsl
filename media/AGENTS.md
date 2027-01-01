@@ -68,6 +68,8 @@ and makes thumbnails of video and images.
   and `part.rs` for one track's share). `Index::finish_streaming` writes a zero-duration initialization
   section for byte-range delivery and returns segment ranges with cumulative presentation ends.
   `NewTrack` describes a track from some other kind of file.
+  `Entry::audio_specific_config` checks for a single self-contained MPEG-4 audio
+  configuration before signaling it to a receiver. `decoder_setup` is for inspection.
 - `containers/wav/` (`media-wav`) — reads WAV, RF64 and BW64, and writes WAV, or RF64 where a file is too long for
   that. Its `Reader` tells what the samples are and where, and never asks for them. Sizes in WAV files are often
   wrong, so `reader.rs` holds all rules for what is meant, and says of each file how its size goes with
