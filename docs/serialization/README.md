@@ -622,19 +622,18 @@ Four more tests used serde_json 1.0.158 as a comparison fixture. For
 | Change only ID in a JSON value tree | Both untouched fields survived. This example did not test arbitrary numeric precision. |
 | Reverse two records with different sources | Per-record extras followed their owners. A separate lookup by original index returned the wrong source. |
 
-**Recommendation.** Start with a read-only capture for unchanged forwarding.
-For example, `json::capture::<Event>(input)?` could return a typed view
-alongside the validated original value. Validate duplicate names and limits
-before capture. Forward through the wrapper. Extracting the ordinary value
-gives up the preservation guarantee. A forwarding contract must expose a
-preserving path even when another alias of the same type discards extras.
-Replaying original bytes is one strategy. Only explicit exact replay promises
-byte identity. A borrowed capture can keep the whole input buffer live.
+**Decision.** V1 supports read-only forwarding. `json::capture::<Event>(input)?`
+returns a wrapper with a typed view of the validated input. Enforce duplicate
+checks and resource limits during capture. Callers can inspect `event.id`
+and forward the wrapper with `json::encode_into(&event, &mut out)?`. In the
+example above, forwarding retains both `"name":null` and the unknown `source`
+object. Only explicit exact replay promises byte identity.
 
-**Open.** Decide whether v1 must also support editing known fields while
-retaining every untouched JSON member. That needs a way to track edits and
-ownership across nested objects. Unrestricted mutable access with a stale
-copy of the input could silently discard edits.
+Calling `into_inner()` gives up the preservation guarantee. Callers can edit
+the extracted value and encode it normally. Editing a capture while retaining
+untouched members is deferred. A forwarding contract must expose the capture
+path even when another alias of the same type discards extras. A borrowed
+capture can keep the whole input buffer live.
 
 ## Where the field walk happens
 
