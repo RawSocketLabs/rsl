@@ -49,6 +49,10 @@ pub struct PictureSet {
     /// Whether slices say if they are only for a decoder that has missed others.
     pub has_redundant: bool,
 
+    /// Whether the optional syntax starting with `transform_8x8_mode_flag` was present,
+    /// even if every value matches its inferred default.
+    pub has_extension: bool,
+
     /// Whether macroblocks can have blocks of 8x8.
     pub has_eight: bool,
 
@@ -170,6 +174,7 @@ impl PictureSet {
             has_deblocking,
             is_intra_constrained,
             has_redundant,
+            has_extension: has_more,
             has_eight,
             scaling,
         })

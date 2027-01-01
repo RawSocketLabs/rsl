@@ -132,6 +132,19 @@ impl Sets {
         self.sequences.values().map(AsRef::as_ref)
     }
 
+    /// Inspect picture sets in ID order, including those unused by slices.
+    /// Each item resolves one set against its current sequence on demand.
+    /// Errors are local to the item, so a missing sequence or an invalid
+    /// picture set does not prevent inspecting later sets.
+    pub fn pictures(&mut self) -> impl ExactSizeIterator<Item = Result<&PictureSet, Error>> {
+        let sequences = &self.sequences;
+        self.pictures.values_mut().map(move |stored| {
+            stored
+                .resolve(sequences)
+                .map(|(_, picture)| picture.as_ref())
+        })
+    }
+
     /// Read every stored picture parameter set against its current sequence
     /// and return the number of distinct picture set IDs. Call after loading
     /// a complete configuration when even sets unused by slices will be sent
@@ -141,8 +154,8 @@ impl Sets {
     /// # Errors
     /// The first missing sequence or invalid picture set, in picture ID order.
     pub fn check_pictures(&mut self) -> Result<usize, Error> {
-        for stored in self.pictures.values_mut() {
-            stored.resolve(&self.sequences)?;
+        for picture in self.pictures() {
+            picture?;
         }
         Ok(self.pictures.len())
     }

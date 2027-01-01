@@ -350,7 +350,9 @@ fn a_picture_set_says_how_slices_are_stored() {
     assert!(!set.has_eight);
     assert_eq!(set.scaling, Scaling::FLAT);
 
+    assert!(!set.has_extension);
     let set = picture(&plain, &picture_with("1 0")).unwrap();
+    assert!(set.has_extension);
     assert_eq!((set.entropy, set.mix), (Entropy::Cavlc, Mix::Even));
     assert!(set.has_eight && !set.has_deblocking && !set.is_intra_constrained);
     assert_eq!(set.chroma_offsets, [3, -5]);
@@ -643,6 +645,30 @@ fn checking_a_complete_configuration_includes_unused_picture_sets() {
     let valid = Put::new(0x68).ue([1, 0]).bits("0 0").ue([0, 0, 0]);
     add(&mut sets, valid.bits("0 00").se([0, 0, 3]).bits("0 0 0"));
     assert_eq!(sets.check_pictures(), Ok(2));
+}
+
+#[test]
+fn inspect_unselected_pictures_in_id_order_even_after_an_error() {
+    let mut sets = Sets::new();
+    let mut add = |p: Put| sets.add(&Unit::new(&p.unit()).unwrap()).unwrap();
+    add(rest(main()));
+    let last = Put::new(0x68).ue([2, 0]).bits("1 0").ue([0, 0, 0]);
+    add(last.bits("0 00").se([0, 0, 3]).bits("0 0 1"));
+    add(Put::new(0x68).ue([1, 0]));
+    add(picture_start().bits("0 0").se([3]));
+
+    let mut pictures = sets.pictures();
+    assert_eq!(pictures.len(), 3);
+    let first = pictures.next().unwrap().unwrap();
+    assert_eq!(first.id, 0);
+    assert!(first.has_extension && !first.has_eight);
+    assert_eq!(first.chroma_offsets, [3, 3]);
+    assert_eq!(pictures.next(), Some(Err(Error::Short)));
+    let last = pictures.next().unwrap().unwrap();
+    assert_eq!(last.id, 2);
+    assert_eq!(last.entropy, Entropy::Cabac);
+    assert!(last.has_redundant && !last.has_extension);
+    assert_eq!(pictures.next(), None);
 }
 
 #[test]
