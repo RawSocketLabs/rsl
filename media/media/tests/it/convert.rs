@@ -682,3 +682,44 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn two_edits_start_together_but_only_one_video_needs_preroll() {
+    // Try a held last picture and a normal picture in progress.
+    for (first, second, start) in [([0, 0], [83, 0], 9), ([10, 20], [39, 20], 19)] {
+        let later = second[0];
+        let shown = later - start;
+        let clip = Movie::new(
+            1000,
+            [
+                with_edit(vp8(Strip::video(1000, first)), Some((0, start, 4))),
+                with_edit(
+                    vp8(Strip::video(1000, second)),
+                    Some((0, start, shown + 20)),
+                ),
+            ],
+        )
+        .clip();
+        let whole = try_convert(&clip, None).unwrap();
+
+        // The first video needs a key before the edit to decode frame 1.
+        // The second can show its key at the edit boundary instead.
+        assert_eq!(
+            whole.frames_of(0),
+            [(0, 0, true), (1, i64::from(first[0]), false)]
+        );
+        assert_eq!(
+            whole.frames_of(1),
+            [(0, i64::from(start), true), (1, i64::from(later), false)]
+        );
+        let direct = try_convert(&clip, Some((u64::from(shown), None))).unwrap();
+        let after = try_convert(&Clip(whole.bytes), Some((u64::from(later), None))).unwrap();
+        for cut in [direct, after] {
+            assert_eq!(cut.frames_of(0), []);
+            assert_eq!(
+                cut.frames_of(1),
+                [(0, 0, true), (1, i64::from(shown), false)]
+            );
+        }
+    }
+}

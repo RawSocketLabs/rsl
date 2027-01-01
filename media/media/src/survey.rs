@@ -524,8 +524,13 @@ impl Lane {
     /// that decided where the cut does.
     fn within(&self, from: i64, to: Option<i64>, plays: i64) -> (i64, Option<i64>) {
         let window = &self.window;
-        // If it plays by then, whatever the other needs from before comes with this one's part of that time.
-        let from = if window.start <= plays {
+
+        // A video starting at the same edit boundary may need less
+        // preroll than the one that determined the cut. Do not expose an
+        // earlier picture when a keyframe can start at its own boundary.
+        let starts_together =
+            self.kind == Kind::Video && window.start == plays && from < window.start;
+        let from = if window.start <= plays && !starts_together {
             from
         } else {
             // Pictures that others need can't be hidden, but without them there may be nothing to see.
