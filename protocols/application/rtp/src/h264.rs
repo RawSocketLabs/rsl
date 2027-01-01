@@ -1,9 +1,11 @@
 //! H.264 in decoding order, without interleaving or a decoding order number.
 
+mod assemble;
 mod send;
 
 use bnb::{bitfield, u2, u5};
 
+pub use self::assemble::{H264Assembler, H264Units};
 pub use self::send::H264Packets;
 use crate::{Error, Packet};
 

@@ -107,6 +107,31 @@ handle loss is to discard the incomplete NAL.
 A marker alone cannot establish that all fragments arrived. Use
 `Packet::decode` for the exact bytes of other mappings and malformed payloads.
 
+## Reassemble H.264
+
+Give one assembler the ordered packets of one source. Remove duplicates
+and reorder first. Its byte limit includes the NAL header. Singles and
+aggregate members borrow the packet. Fragmented NALs reuse one buffer.
+
+```rust
+use rtp::{H264Assembler, Header, Packet};
+
+let mut video = H264Assembler::new(96, 4 * 1024 * 1024);
+let start = Packet::new(Header::new(96, 65535, 9000, 7), &[0x7c, 0x85, 1]);
+let end = Packet::new(Header::new(96, 0, 9000, 7), &[0x7c, 0x45, 2]);
+assert_eq!(video.push(&start)?.count(), 0);
+let mut complete = video.push(&end)?;
+assert!(!complete.interrupted());
+assert_eq!(complete.next(), Some(&[0x65, 1, 2][..]));
+assert!(!video.reset()); // No unfinished NAL at end of stream.
+# Ok::<(), rtp::Error>(())
+```
+
+Check `interrupted()` before iterating. A fresh start can displace an
+incomplete NAL while delivering valid new data. An error also discards
+pending fragments. A gap within a fragmented NAL never yields a prefix.
+A set F bit on any fragment survives in the reconstructed header.
+
 ## Send a control report
 
 After sending media, use `Sender::report` to write a compound RTCP datagram

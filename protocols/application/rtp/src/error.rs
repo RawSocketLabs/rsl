@@ -63,6 +63,12 @@ pub enum Error {
     /// The RTP datagram budget cannot carry this NAL or a fragment.
     H264Budget(u16),
 
+    /// A continuation or end does not match the preceding FU-A sequence.
+    H264Continuation,
+
+    /// A complete or reconstructed NAL would exceed this byte limit.
+    H264Limit(usize),
+
     /// The sender's canonical name must take 1 through 255 UTF-8 bytes.
     CnameLength(usize),
 
@@ -105,6 +111,8 @@ impl fmt::Display for Error {
             Self::H264Budget(n) => {
                 write!(f, "{n} bytes cannot carry the H.264 packet or a fragment")
             }
+            Self::H264Continuation => f.write_str("H.264 fragment has no matching predecessor"),
+            Self::H264Limit(n) => write!(f, "H.264 NAL unit exceeds the limit of {n} bytes"),
             Self::CnameLength(n) => write!(f, "RTCP CNAME must have 1 to 255 bytes, got {n}"),
             Self::Capacity => f.write_str("RTP packet is too large for its output buffer"),
         }

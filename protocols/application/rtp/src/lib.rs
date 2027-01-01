@@ -15,7 +15,7 @@ mod wire;
 use alloc::vec::Vec;
 
 pub use error::Error;
-pub use h264::{H264, H264Packets, StapA};
+pub use h264::{H264, H264Assembler, H264Packets, H264Units, StapA};
 pub use mp2t::Mp2t;
 pub use report::SenderReport;
 pub use sender::{Prepared, Sender};
