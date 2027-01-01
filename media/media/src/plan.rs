@@ -858,7 +858,6 @@ impl Output {
         out: impl Write,
         to: &Path,
     ) -> Result<(), Error> {
-        let writing = |error: io::Error| Error::new(Action::Write, to, error);
         let reading = |kind: ErrorKind| Error::new(Action::Copy, from.name(), kind);
         let source = from.open().map_err(reading)?;
         let mut out = BufWriter::with_capacity(BUFFER, out);
@@ -867,6 +866,26 @@ impl Output {
             None => (source, None),
         };
         let mut pieces = BufReader::new(data);
+        let result = self.transfer(&mut pieces, &mut out, from.name(), to);
+
+        // A BufWriter otherwise retries buffered bytes on drop, even
+        // after the caller's writer returned a non-recoverable error.
+        // Only the explicit flush in transfer may finish the copy.
+        let _ = out.into_parts();
+        result?;
+        from.check(original.as_ref().unwrap_or_else(|| pieces.get_ref()))
+            .map_err(reading)
+    }
+
+    fn transfer(
+        &self,
+        pieces: &mut BufReader<Reading>,
+        out: &mut impl Write,
+        from: &Path,
+        to: &Path,
+    ) -> Result<(), Error> {
+        let writing = |error: io::Error| Error::new(Action::Write, to, error);
+        let reading = |kind: ErrorKind| Error::new(Action::Copy, from, kind);
         let mut buffer = vec![0; BUFFER];
         let mut at = 0;
         for (new, piece) in self.parts() {
@@ -893,9 +912,7 @@ impl Output {
                 left -= count as u64;
             }
         }
-        out.flush().map_err(writing)?;
-        from.check(original.as_ref().unwrap_or_else(|| pieces.get_ref()))
-            .map_err(reading)
+        out.flush().map_err(writing)
     }
 }
 

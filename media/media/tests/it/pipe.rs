@@ -339,3 +339,47 @@ fn check_the_original_after_the_last_write_too() {
         .unwrap_err();
     assert!(matches!(error.kind, ErrorKind::Changed));
 }
+
+#[test]
+fn a_buffered_copy_stops_after_the_first_write_error() {
+    /// Short first write, then a one-off failure. A retry would succeed.
+    #[derive(Default)]
+    struct FailOnce {
+        calls: usize,
+        written: usize,
+    }
+
+    impl Write for FailOnce {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.calls += 1;
+            let n = match self.calls {
+                1 => bytes.len().min(7),
+                2 => return Err(IoErrorKind::BrokenPipe.into()),
+                _ => bytes.len(),
+            };
+            self.written += n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let source = media::open(Clip::path("talk.mp4")).unwrap();
+    let plan = source.plan_as(Container::Matroska).unwrap();
+    for original in [false, true] {
+        let mut sink = FailOnce::default();
+        let result = if original {
+            source.write_original(&mut sink)
+        } else {
+            plan.write(&mut sink)
+        };
+        assert!(is_io(
+            &result.unwrap_err(),
+            Action::Write,
+            IoErrorKind::BrokenPipe
+        ));
+        assert_eq!((sink.calls, sink.written), (2, 7));
+    }
+}
