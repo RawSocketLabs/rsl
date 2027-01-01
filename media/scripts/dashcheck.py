@@ -39,6 +39,7 @@ def timeline(xml, pictures, packets):
     mpd = ET.fromstring(xml)
     assert mpd.tag == NS + "MPD" and mpd.attrib["type"] == "static"
     period, = mpd.findall(NS + "Period")
+    assert period.attrib["start"] == "PT0S"
     adaptation, = period.findall(NS + "AdaptationSet")
     representation, = adaptation.findall(NS + "Representation")
     template, = representation.findall(NS + "SegmentTemplate")
@@ -60,6 +61,7 @@ def timeline(xml, pictures, packets):
     assert Fraction(duration[2:-1]) == Fraction(int(total * 10**9), 10**9)
 
     entries, = template.findall(NS + "SegmentTimeline")
+    assert int(entries[0].attrib["t"]) == offset
     end = offset
     lengths = []
     for entry in entries:
