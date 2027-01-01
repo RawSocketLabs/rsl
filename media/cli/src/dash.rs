@@ -4,7 +4,9 @@ use std::error::Error;
 use std::time::Duration;
 
 use clap::Args;
-use media::{Codec, DashPlan, ErrorKind, Format, Kind, Source};
+use media::media_isobmff::Code;
+use media::media_types::Packing;
+use media::{Codec, DashPlan, ErrorKind, Format, Kind, Source, Stored};
 
 use crate::cut::parse_time;
 use crate::document::{Output, Request, Selection, Task};
@@ -103,10 +105,15 @@ impl Dash {
         {
             return error.into();
         }
+        let Stored::Mp4(movie) = source.stored() else {
+            return error.into();
+        };
         let mut videos = source.tracks().iter().filter(|t| t.kind == Kind::Video);
         if !videos.clone().any(|track| {
-            matches!(track.setups.as_slice(), [setup]
-                if setup.codec == Codec::H264 && setup.stored_name == "avc1" && !setup.external)
+            movie.tracks[track.index as usize].handler == Code::VIDE
+                && matches!(track.setups.as_slice(), [setup]
+                    if setup.codec == Codec::H264 && setup.stored_name == "avc1"
+                        && setup.packing == Packing::Whole && !setup.external)
         }) {
             return error.into();
         }

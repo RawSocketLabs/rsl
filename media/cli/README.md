@@ -445,7 +445,7 @@ This example keeps the video from a file with a soundtrack. Preview it first.
 $ rmedia dash talk.mp4 video --video --segment-duration 1 --plan
 video/index.mpd  DASH on demand, init.mp4 and 2 media segments, 25887 bit/s
 combined media  MP4, fragmented  0:02.002  7.3 kB  29 kb/s
-  0  video  H.264  160x90, 29.97 fps  0:02.002
+  0  video  H.264  160x90, 29.97 fps  0:02.002 from 0:00.067
 copies track 0 of talk.mp4
 ```
 
@@ -477,6 +477,9 @@ The final segment can be shorter. The example above has 30 pictures per segment,
 lasts exactly 1.001 seconds. The JSON byte ranges refer to the initialization file and
 numbered segments concatenated in order. Segment ends are measured from playback time zero.
 Add `presentation_time_offset` in the same ticks to get the corresponding MPD timeline time.
+Here the first picture has a presentation timestamp of 2,002 ticks at 30,000 ticks per
+second, shown as `from 0:00.067`. The MPD maps that picture to playback time zero.
+Keeping the delay in one place lets players seek without applying an MP4 edit list.
 
 The same directory rules as for [HLS](#serve-a-video-on-demand-with-hls) apply. The destination
 must be new. Direct runs also accept `-` as the input. Damaged input cannot be published.

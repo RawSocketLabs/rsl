@@ -86,11 +86,12 @@ fn the_readme_shows_what_is_printed() {
         let (command, rest) = example.split_once('\n').expect("a command");
         let (expected, _) = rest.split_once("```").expect("an end");
         let arguments: Vec<_> = command.split(' ').collect();
+
         // Directory plans print paths joined on the host platform.
-        let expected = expected.replace(
-            "video/index.mpd",
-            &Path::new("video").join("index.mpd").to_string_lossy(),
-        );
+        let mut expected = expected.to_owned();
+        for name in ["video/index.mpd", "stream/media.mp4", "hls-ts/media.ts"] {
+            expected = expected.replace(name, &name.replace('/', std::path::MAIN_SEPARATOR_STR));
+        }
         let expected = (expected, String::new(), Some(0));
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
@@ -2508,17 +2509,19 @@ fn dash_requires_explicit_video_and_checks_the_directory_before_reading() {
 }
 
 #[test]
-fn dash_does_not_suggest_selecting_an_avc3_track() {
-    let folder = folder(&["talk.mp4"]);
-    let file = folder.path().join("talk.mp4");
-    let mut bytes = fs::read(&file).unwrap();
-    let at = bytes.windows(8).position(|b| b == b"avc1\0\0\0\0").unwrap();
-    bytes[at + 3] = b'3';
-    fs::write(file, bytes).unwrap();
-    let (_, err, code) = run_in(&folder, &["dash", "talk.mp4", "video", "--plan"]);
-    assert_eq!(code, Some(1), "{err}");
-    assert!(!err.contains("--video"), "{err}");
-    assert!(!err.contains("--track"), "{err}");
+fn dash_does_not_suggest_selecting_an_avc3_or_auxiliary_track() {
+    for (tag, other) in [(&b"avc1\0\0\0\0"[..], b"avc3"), (&b"vide"[..], b"auxv")] {
+        let folder = folder(&["talk.mp4"]);
+        let file = folder.path().join("talk.mp4");
+        let mut bytes = fs::read(&file).unwrap();
+        let at = bytes.windows(tag.len()).position(|b| b == tag).unwrap();
+        bytes[at..at + 4].copy_from_slice(other);
+        fs::write(file, bytes).unwrap();
+        let (_, err, code) = run_in(&folder, &["dash", "talk.mp4", "video", "--plan"]);
+        assert_eq!(code, Some(1), "{err}");
+        assert!(!err.contains("--video"), "{err}");
+        assert!(!err.contains("--track"), "{err}");
+    }
 }
 
 #[test]

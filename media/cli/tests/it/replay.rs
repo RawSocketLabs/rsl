@@ -668,10 +668,15 @@ fn dash_recomputes_the_xml_the_offsets_and_every_segment_before_publishing() {
     ] {
         let mut altered = plan.clone();
         *altered.pointer_mut(field).unwrap() = change;
-        let (out, err, code) = check(&folder, &altered, false);
-        assert_ne!(code, Some(0), "{field}: {err}");
-        assert_eq!(out, "");
-        assert!(!folder.path().join("episode").exists());
+        for dry in [true, false] {
+            if !dry && !media::DashPlan::DIRECTORY_OUTPUT {
+                continue;
+            }
+            let (out, err, code) = check(&folder, &altered, dry);
+            assert_ne!(code, Some(0), "{field}: {err}");
+            assert_eq!(out, "");
+            assert!(!folder.path().join("episode").exists());
+        }
     }
     assert_eq!(check(&folder, &plan, true).2, Some(0));
     if media::DashPlan::DIRECTORY_OUTPUT {
