@@ -97,6 +97,15 @@ pub trait Schema: Sized + 'static {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Kind {
+    /// Adjacent-tag variants with a declared fallback.
+    Enum(UnknownPolicy),
+
+    /// Explicit JSON null.
+    Null,
+
+    /// A variant without a payload.
+    Unit,
+
     /// A record with named fields.
     Struct,
 
@@ -114,6 +123,9 @@ pub enum Kind {
 
     /// One nullable value, with the inner type as its argument.
     Optional,
+
+    /// Strict borrowed text needs scratch for escaped input.
+    BorrowedText,
 
     /// UTF-8 text.
     Text,
@@ -136,6 +148,18 @@ macro_rules! unsigned {
 }
 
 unsigned!(u8, u16, u32, u64, u128);
+
+impl Schema for alloc::borrow::Cow<'static, str> {
+    const NAME: &'static str = "Cow";
+    const KIND: Kind = Kind::Text;
+    fn describe(_: &mut Fields<'_>) {}
+}
+
+impl Schema for &'static str {
+    const NAME: &'static str = "str";
+    const KIND: Kind = Kind::BorrowedText;
+    fn describe(_: &mut Fields<'_>) {}
+}
 
 impl Schema for alloc::string::String {
     const NAME: &'static str = "String";
@@ -535,6 +559,57 @@ mod tests {
             assert_eq!(graph.root().kind(), Kind::Unsigned(width));
             assert_eq!(graph.root().fields().len(), 0);
             assert!(graph.root().representations().is_empty());
+        }
+    }
+}
+
+/// Behavior for an unknown adjacent tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownPolicy {
+    /// Requires an explicit choice before publication.
+    Undeclared,
+
+    /// Reject all unrecognized tags.
+    Closed,
+
+    /// Save the complete original object.
+    Preserve,
+
+    /// Keep only a marker.
+    Discard,
+}
+
+/// Marker for an absent adjacent-tag payload.
+#[doc(hidden)]
+pub struct NoPayload;
+impl Schema for NoPayload {
+    const NAME: &'static str = "NoPayload";
+    const KIND: Kind = Kind::Unit;
+    fn describe(_: &mut Fields<'_>) {}
+}
+
+impl Schema for () {
+    const NAME: &'static str = "()";
+    const KIND: Kind = Kind::Null;
+    fn describe(_: &mut Fields<'_>) {}
+}
+
+impl JsonField {
+    /// Mapping with required presence and no scalar overrides.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn required(field: &'static str, key: &'static str) -> Self {
+        Self {
+            field,
+            key,
+            default: None,
+            binary: None,
+            zero_pad: false,
+            required: true,
+            omit_none: false,
+            null_as_default: false,
+            omit_if_default: false,
+            three_state: false,
         }
     }
 }

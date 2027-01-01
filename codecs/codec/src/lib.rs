@@ -5,6 +5,9 @@
 #[cfg(feature = "json")]
 extern crate alloc;
 
+#[cfg(feature = "std")]
+extern crate std;
+
 #[cfg(feature = "json")]
 pub mod json;
 

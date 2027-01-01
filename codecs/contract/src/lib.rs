@@ -16,6 +16,15 @@ pub struct Descriptor {
     /// Explicit release number.
     pub version: u32,
 
+    /// Preserve JSON semantically or byte-for-byte.
+    pub forwarding: Option<&'static str>,
+
+    /// Escaped borrowed strings use caller-provided storage.
+    pub scratch: bool,
+
+    /// Published JSON input capacity.
+    pub max_bytes: Option<u64>,
+
     /// All declared mappings remain inspectable, even when excluded.
     pub graph: schema::Graph,
 

@@ -36,20 +36,52 @@ pub fn decode<'de, T: Decode<'de>>(input: &'de [u8]) -> Result<T, DecodeError> {
     Limits::default().decode(input)
 }
 
+/// Decode with caller storage for escaped borrowed strings.
+///
+/// # Errors
+/// Reports invalid input or the first unmet scratch requirement.
+pub fn decode_in<'de, T: Decode<'de>>(
+    input: &'de [u8],
+    scratch: &'de mut [u8],
+) -> Result<T, DecodeError> {
+    Limits::default()
+        .message(input, Some(scratch), true)
+        .map(|v| v.0)
+}
+
+/// Decode one complete prefix and return the remaining bytes.
+///
+/// # Errors
+/// Rejects an incomplete or invalid first value.
+pub fn decode_prefix<'de, T: Decode<'de>>(input: &'de [u8]) -> Result<(T, &'de [u8]), DecodeError> {
+    Limits::default().message(input, None, false)
+}
+
 impl Limits {
     /// Decode one complete message under this set of limits.
     ///
     /// # Errors
     /// Reports malformed input, incomplete values or exceeded limits at a byte offset.
     pub fn decode<'de, T: Decode<'de>>(&self, input: &'de [u8]) -> Result<T, DecodeError> {
-        if input.len() > self.input_bytes {
+        self.message(input, None, true).map(|v| v.0)
+    }
+
+    pub(super) fn message<'de, T: Decode<'de>>(
+        &self,
+        input: &'de [u8],
+        scratch: Option<&'de mut [u8]>,
+        exact: bool,
+    ) -> Result<(T, &'de [u8]), DecodeError> {
+        if exact && input.len() > self.input_bytes {
             return Err(DecodeError {
                 kind: ErrorKind::Limit(Resource::InputBytes, self.input_bytes),
                 offset: self.input_bytes,
             });
         }
         let mut reader = Reader {
-            input,
+            input: &input[..input.len().min(self.input_bytes.saturating_add(1))],
+            scratch,
+            used: 0,
             pos: 0,
             limits: *self,
             values: 0,
@@ -57,11 +89,17 @@ impl Limits {
             keys: 0,
         };
         let value = reader.value(T::decode)?;
+        if reader.pos > self.input_bytes {
+            return Err(reader.error(ErrorKind::Limit(Resource::InputBytes, self.input_bytes)));
+        }
+        if !exact {
+            return Ok((value, &input[reader.pos..]));
+        }
         reader.space();
         if reader.peek().is_some() {
             return Err(reader.error(ErrorKind::Trailing));
         }
-        Ok(value)
+        Ok((value, &input[reader.pos..]))
     }
 }
 
@@ -296,7 +334,7 @@ impl<'de> Decoder<'de, '_> {
 }
 
 /// A discarded array element uses the same path as a typed element.
-struct Skip;
+pub(super) struct Skip;
 impl<'de> Decode<'de> for Skip {
     fn decode(input: Decoder<'de, '_>) -> Result<Self, DecodeError> {
         input.skip()?;
@@ -429,7 +467,7 @@ impl<'de> Decode<'de> for () {
         input.null()
     }
 }
-impl<'de> Decode<'de> for Cow<'de, str> {
+impl<'de: 'a, 'a> Decode<'de> for Cow<'a, str> {
     fn decode(input: Decoder<'de, '_>) -> Result<Self, DecodeError> {
         input.string()
     }
@@ -439,19 +477,9 @@ impl<'de> Decode<'de> for String {
         input.string().map(Cow::into_owned)
     }
 }
-impl<'de> Decode<'de> for &'de str {
+impl<'de: 'a, 'a> Decode<'de> for &'a str {
     fn decode(input: Decoder<'de, '_>) -> Result<Self, DecodeError> {
-        input.read(|r| {
-            let offset = r.pos;
-            if let Cow::Borrowed(text) = r.string(false)? {
-                Ok(text)
-            } else {
-                Err(DecodeError {
-                    offset,
-                    kind: ErrorKind::NeedsUnescape,
-                })
-            }
-        })
+        input.read(Reader::borrowed)
     }
 }
 impl<'de, T: Decode<'de>> Decode<'de> for Vec<T> {
@@ -490,6 +518,102 @@ impl<'de, T: Decode<'de>> Decode<'de> for Option<T> {
             Ok(None)
         } else {
             T::decode(input).map(Some)
+        }
+    }
+}
+
+/// Validated adjacent-tag envelope. Typed payload reads retain absolute offsets.
+#[doc(hidden)]
+pub struct Tagged<'a, 'de> {
+    /// Source cursor after the envelope.
+    reader: &'a mut Reader<'de>,
+
+    /// Original object start.
+    start: usize,
+
+    /// Payload offset and active keys at its original position.
+    data: Option<(usize, usize)>,
+}
+
+impl<'de> Decoder<'de, '_> {
+    #[doc(hidden)]
+    pub fn tagged<T>(
+        self,
+        f: impl FnOnce(&str, Tagged<'_, 'de>) -> Result<T, DecodeError>,
+    ) -> Result<T, DecodeError> {
+        self.read(|reader| {
+            let start = reader.pos;
+            let mut tag = None;
+            let mut data = None;
+            reader.container(b'{', b'}', |r| {
+                let mut object = ObjectDecoder {
+                    reader: r,
+                    status: Ok(()),
+                };
+                object.each(|key, value| {
+                    match key {
+                        "type" => tag = Some(value.string()?),
+                        "data" => {
+                            data = Some((value.reader.pos, value.reader.keys));
+                            value.skip()?;
+                        }
+                        _ => value.skip()?,
+                    }
+                    Ok(())
+                })
+            })?;
+            let tag = tag.ok_or_else(|| reader.error(ErrorKind::MissingField("type")))?;
+            f(
+                &tag,
+                Tagged {
+                    reader,
+                    start,
+                    data,
+                },
+            )
+        })
+    }
+}
+
+impl<'de> Tagged<'_, 'de> {
+    pub fn payload<T: Decode<'de>>(self) -> Result<T, DecodeError> {
+        let (pos, keys) = self
+            .data
+            .ok_or_else(|| self.reader.error(ErrorKind::MissingField("data")))?;
+        // The validation pass already charged every value to the outer message.
+        let mut replay = Reader {
+            input: self.reader.input,
+            pos,
+            keys,
+            depth: self.reader.depth + 1,
+            limits: self.reader.limits,
+            values: 0,
+            scratch: self.reader.scratch.take(),
+            used: self.reader.used,
+        };
+        let value = replay.value(T::decode)?;
+        self.reader.scratch = replay.scratch;
+        self.reader.used = replay.used;
+        Ok(value)
+    }
+
+    pub fn unit(self) -> Result<(), DecodeError> {
+        if self.data.is_some() {
+            return Err(self.reject());
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn preserve(self) -> super::Unknown {
+        super::Unknown(self.reader.input[self.start..self.reader.pos].to_vec())
+    }
+
+    #[must_use]
+    pub fn reject(self) -> DecodeError {
+        DecodeError {
+            offset: self.start,
+            kind: ErrorKind::Expected("known tag and matching payload"),
         }
     }
 }

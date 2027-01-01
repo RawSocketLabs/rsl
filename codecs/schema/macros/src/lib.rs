@@ -9,7 +9,10 @@ use syn::ext::IdentExt;
 use syn::{DeriveInput, Error, LitInt, LitStr, Result};
 
 /// Describe a named struct. Fields accept optional IDs and units.
-#[proc_macro_derive(Schema, attributes(field, schema, __schema_path))]
+#[proc_macro_derive(
+    Schema,
+    attributes(field, schema, __schema_path, variant, unknown, __contract_closed)
+)]
 pub fn derive(input: TokenStream) -> TokenStream {
     syn::parse(input)
         .and_then(expand)
@@ -49,6 +52,9 @@ fn expand(mut input: DeriveInput) -> Result<Tokens> {
         macro_support::runtime("schema")
             .or_else(|_| macro_support::runtime("contract").map(|p| quote!(#p::schema)))?
     };
+    if let syn::Data::Enum(data) = &input.data {
+        return enumeration(&input, data, &runtime, owner, json);
+    }
     if matches!(&input.data,syn::Data::Struct(data) if matches!(data.fields,syn::Fields::Unnamed(_)))
     {
         let inner = macro_support::unsigned_inner(&input)?;
@@ -90,6 +96,9 @@ fn expand(mut input: DeriveInput) -> Result<Tokens> {
         }
     }
     let reps=json.then(||quote!{const REPRESENTATIONS:&'static [#runtime::Representation]=&[#runtime::Representation::Json(&[#mappings])];});
+    for lt in input.generics.lifetimes_mut() {
+        lt.bounds.push(syn::parse_quote!('static));
+    }
     let mut arguments = Tokens::new();
     for p in input.generics.type_params_mut() {
         p.bounds.push(syn::parse_quote!(#runtime::Schema));
@@ -209,4 +218,113 @@ fn constructor(input: &DeriveInput) -> Result<Tokens> {
             }
         }
     })
+}
+
+fn enumeration(
+    input: &DeriveInput,
+    data: &syn::DataEnum,
+    rt: &Tokens,
+    owner: Option<LitStr>,
+    json: bool,
+) -> Result<Tokens> {
+    if !input.generics.params.is_empty() {
+        return Err(Error::new_spanned(
+            &input.generics,
+            "expected concrete enum",
+        ));
+    }
+    let name = &input.ident;
+    let label = name.unraw().to_string();
+    let owner = owner.map_or_else(|| label.clone(), |s| s.value());
+    let closed = input
+        .attrs
+        .iter()
+        .any(|a| a.path().is_ident("__contract_closed"));
+    let mut policy = if closed {
+        quote!(Closed)
+    } else {
+        quote!(Undeclared)
+    };
+    let mut fallback = closed;
+    let mut ids = std::collections::BTreeSet::new();
+    let mut registrations = Tokens::new();
+    let mut tags = Tokens::new();
+    for variant in &data.variants {
+        let meta = macro_support::variant(variant)?;
+        if let Some(discard) = meta.unknown {
+            if fallback {
+                return Err(Error::new_spanned(variant, "conflicting unknown policies"));
+            }
+            fallback = true;
+            policy = if discard {
+                quote!(Discard)
+            } else {
+                quote!(Preserve)
+            };
+            continue;
+        }
+        if let Some(id) = meta.id {
+            if !ids.insert(id) {
+                return Err(Error::new_spanned(variant, "duplicate variant ID"));
+            }
+        }
+        let id = optional(meta.id);
+        let field = variant.ident.unraw().to_string();
+        let tag = meta.tag;
+        tags.extend(quote!(#rt::JsonField::required(#field,#tag),));
+        let mut local = Tokens::new();
+        let ty = match &variant.fields {
+            syn::Fields::Unit => quote!(#rt::NoPayload),
+            syn::Fields::Unnamed(f) => {
+                let ty = &f.unnamed[0].ty;
+                quote!(#ty)
+            }
+            syn::Fields::Named(f) => {
+                let scope = format!(
+                    "{owner}_variant_{}",
+                    meta.id.map_or_else(|| field.clone(), |id| id.to_string())
+                );
+                let mut members = Tokens::new();
+                let mut mapping = Tokens::new();
+                let mut numbers = std::collections::BTreeSet::new();
+                for member in &f.named {
+                    let options = macro_support::field_options(&member.attrs)?;
+                    if let Some((n, span)) = options.id {
+                        if !numbers.insert(n) {
+                            return Err(Error::new(span, "duplicate payload ID"));
+                        }
+                    }
+                    let n = optional(options.id.map(|v| v.0));
+                    let unit = optional(options.unit);
+                    let key = member.ident.as_ref().unwrap().unraw().to_string();
+                    let ty = &member.ty;
+                    members.extend(quote!(fields.field::<#ty>(#key,#n,#unit);));
+                    mapping.extend(quote!(const {
+                        let mut m=#rt::JsonField::required(#key,#key);
+                        let depth=<#ty as #rt::Schema>::OPTION_DEPTH;
+                        ::core::assert!(depth<=1,"nested option in variant");
+                        m.required=depth==0;
+                        m.omit_none=depth==1;
+                        m
+                    },));
+                }
+                let reps=json.then(||quote!(const REPRESENTATIONS:&'static [#rt::Representation]=&[#rt::Representation::Json(&[#mapping])];));
+                local = quote!(struct Payload; impl #rt::Schema for Payload{
+                    const NAME:&'static str=#scope;
+                    #reps
+                    fn describe(fields:&mut #rt::Fields<'_>){#members}
+                });
+                quote!(Payload)
+            }
+        };
+        registrations.extend(quote!({#local fields.field::<#ty>(#field,#id,None);}));
+    }
+    let reps=json.then(||quote!(const REPRESENTATIONS:&'static [#rt::Representation]=&[#rt::Representation::Json(&[#tags])];));
+    Ok(quote!(impl #rt::Schema for #name {
+        const NAME:&'static str=#label;
+        const OWNER:&'static str=#owner;
+        const KIND:#rt::Kind=#rt::Kind::Enum(#rt::UnknownPolicy::#policy);
+        #reps
+        fn describe(fields:&mut #rt::Fields<'_>){#registrations}
+    }))
 }

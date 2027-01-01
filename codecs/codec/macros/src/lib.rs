@@ -190,8 +190,8 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
                     #rt::json::Encode::encode(&value,out)
                 }
             }
-            impl<'de> #rt::json::Decode<'de> for #name {
-                fn decode(input:#rt::json::Decoder<'de,'_>)->::core::result::Result<Self,#rt::json::DecodeError>{
+            impl<'__codec_de> #rt::json::Decode<'__codec_de> for #name {
+                fn decode(input:#rt::json::Decoder<'__codec_de,'_>)->::core::result::Result<Self,#rt::json::DecodeError>{
                     input.convert::<#via,Self>()
                 }
             }
@@ -199,6 +199,9 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
     }
     item.attrs.push(syn::parse_quote!(#[__schema_json]));
     let json = quote!(#rt::json);
+    if let syn::Data::Enum(data) = &item.data {
+        return enumeration(&item, data, &rt, &json);
+    }
     let concrete = item.generics.params.is_empty();
     let Generated {
         checks,
@@ -215,9 +218,13 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
     }
     let mut read = item.generics.clone();
     for p in read.type_params_mut() {
-        p.bounds.push(syn::parse_quote!(#json::Decode<'de>));
+        p.bounds.push(syn::parse_quote!(#json::Decode<'__codec_de>));
     }
-    read.params.insert(0, syn::parse_quote!('de));
+    let mut de: syn::LifetimeParam = syn::parse_quote!('__codec_de);
+    for lt in read.lifetimes() {
+        de.bounds.push(lt.lifetime.clone());
+    }
+    read.params.insert(0, syn::GenericParam::Lifetime(de));
     let (encode, types, clause) = write.split_for_impl();
     let (decode, _, _) = read.split_for_impl();
     Ok(quote! {
@@ -229,8 +236,8 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
                 out.object(|object|{#writes ::core::result::Result::Ok(())})
             }
         }
-        impl #decode #json::Decode<'de> for #ty #types #clause {
-            fn decode(input:#json::Decoder<'de,'_>)->::core::result::Result<Self,#json::DecodeError>{
+        impl #decode #json::Decode<'__codec_de> for #ty #types #clause {
+            fn decode(input:#json::Decoder<'__codec_de,'_>)->::core::result::Result<Self,#json::DecodeError>{
                 input.object(|object|{
                     #declarations
                     object.each(|key,value|{
@@ -246,7 +253,7 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
 
 /// Register private metadata without forcing a schema dependency on plain codecs.
 #[doc(hidden)]
-#[proc_macro_derive(__JsonMapping, attributes(__schema_json))]
+#[proc_macro_derive(__JsonMapping, attributes(__schema_json, variant, unknown, field))]
 pub fn mapping(_: TokenStream) -> TokenStream {
     TokenStream::new()
 }
@@ -310,7 +317,7 @@ fn fields(item: &mut DeriveInput, json: &Tokens, concrete: bool) -> Result<Gener
         field.attrs.push(syn::parse_quote!(#[__schema_json(#key,#required,#omit_none,#null_as_default,#omit_if_default,#three_state,#explicit_none,#bytes,#base64,#pad #fallback)]));
         let ty = &field.ty;
         let slot = format_ident!("__slot_{index}");
-        let decode = quote!(<#ty as #json::Decode<'de>>);
+        let decode = quote!(<#ty as #json::Decode<'__codec_de>>);
         let encode = quote!(<#ty as #json::Encode>);
         let mut validate = if three_state {
             quote!(::core::assert!(depth == 2, "three_state requires Option<Option<T>>");)
@@ -363,5 +370,97 @@ fn fields(item: &mut DeriveInput, json: &Tokens, concrete: bool) -> Result<Gener
         reads,
         writes,
         init,
+    })
+}
+
+fn enumeration(
+    item: &DeriveInput,
+    data: &syn::DataEnum,
+    rt: &Tokens,
+    json: &Tokens,
+) -> Result<Tokens> {
+    if !item.generics.params.is_empty() {
+        return Err(Error::new_spanned(
+            &item.generics,
+            "use a concrete enum payload type",
+        ));
+    }
+    let name = &item.ident;
+    let mut writes = Tokens::new();
+    let mut reads = Tokens::new();
+    let mut fallback = None;
+    let mut tags = BTreeSet::new();
+    for v in &data.variants {
+        let meta = macro_support::variant(v)?;
+        let id = &v.ident;
+        if let Some(discard) = meta.unknown {
+            if fallback.is_some() {
+                return Err(Error::new_spanned(v, "duplicate unknown fallback"));
+            }
+            if discard {
+                writes.extend(
+                    quote!(Self::#id=>Err(#json::EncodeError::Invalid("discarded unknown tag")),),
+                );
+                fallback = Some(quote!(Ok(Self::#id)));
+            } else {
+                writes.extend(quote!(Self::#id(raw)=>#json::Encode::encode(raw,out),));
+                fallback = Some(quote!(Ok(Self::#id(data.preserve()))));
+            }
+            continue;
+        }
+        let tag = meta.tag;
+        if !tags.insert(tag.clone()) {
+            return Err(Error::new_spanned(v, "duplicate JSON tag"));
+        }
+        match &v.fields {
+            syn::Fields::Unit => {
+                writes.extend(quote!(Self::#id=>out.object(|o|o.field("type",#tag)),));
+                reads.extend(quote!(#tag=>{data.unit()?;Ok(Self::#id)},));
+            }
+            syn::Fields::Unnamed(_) => {
+                writes.extend(quote!(Self::#id(value)=>out.object(|o|{o.field("type",#tag)?;o.field("data",value)}),));
+                reads.extend(quote!(#tag=>Ok(Self::#id(data.payload()?)),));
+            }
+            syn::Fields::Named(fields) => {
+                let names: Vec<_> = fields
+                    .named
+                    .iter()
+                    .map(|f| f.ident.as_ref().unwrap())
+                    .collect();
+                let types = fields.named.iter().map(|f| &f.ty);
+                let keys = names.iter().map(|n| n.unraw().to_string());
+                let locals: Vec<_> = (0..names.len()).map(|i| format_ident!("__v{i}")).collect();
+                writes.extend(quote!(Self::#id{..}=>{
+                    struct Payload<'a>(&'a #name);
+                    impl #json::Encode for Payload<'_>{
+                        fn encode(&self,out:#json::Encoder<'_>)->Result<(),#json::EncodeError>{
+                            let #name::#id{#(#names:#locals),*}=self.0 else{unreachable!()};
+                            out.object(|o|{#(#json::Encode::encode_field(#locals,o,#keys,true)?;)* Ok(())})
+                        }
+                    }
+                    out.object(|o|{o.field("type",#tag)?;o.field("data",&Payload(self))})
+                },));
+                reads.extend(quote!(#tag=>{
+                    #[#rt::codec(json)]
+                    struct Payload{#(#names:#types),*}
+                    let value:Payload=data.payload()?;
+                    Ok(Self::#id{#(#names:value.#names),*})
+                },));
+            }
+        }
+    }
+    let fallback = fallback.unwrap_or_else(|| quote!(Err(data.reject())));
+    Ok(quote! {
+        #item
+        impl #json::Encode for #name {
+            fn encode(&self,out:#json::Encoder<'_>)->::core::result::Result<(),#json::EncodeError>{
+                match self {#writes}
+            }
+        }
+        impl<'__codec_de> #json::Decode<'__codec_de> for #name{
+            fn decode(input:#json::Decoder<'__codec_de,'_>)->::core::result::Result<Self,#json::DecodeError>{
+                input.tagged(|tag,data|match tag{#reads _=>#fallback})
+            }
+        }
     })
 }

@@ -93,13 +93,16 @@ fn scan(source: &str, owner: &str) -> Result<Option<Selection>> {
                     fields
                         .named
                         .iter()
-                        .map(|f| (f.span(), &f.attrs))
+                        .map(|f| (f.span(), &f.attrs, None))
                         .collect::<Vec<_>>(),
                 )
             }
             Item::Enum(e) if matches_owner(&e.attrs, &e.ident, owner)? => (
                 "variant",
-                e.variants.iter().map(|v| (v.span(), &v.attrs)).collect(),
+                e.variants
+                    .iter()
+                    .map(|v| (v.span(), &v.attrs, Some(v)))
+                    .collect(),
             ),
             _ => continue,
         };
@@ -112,27 +115,21 @@ fn scan(source: &str, owner: &str) -> Result<Option<Selection>> {
     };
     let mut used = BTreeSet::new();
     let mut missing = Vec::new();
-    for (span, attrs) in members {
+    for (span, attrs, variant) in members {
         if attrs
             .iter()
             .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
         {
             return Err("conditional members need manual IDs".into());
         }
-        let id = if kind == "field" {
-            macro_support::field_options(attrs)?.id.map(|p| p.0)
-        } else {
-            let mut id = None;
-            for attr in attrs.iter().filter(|a| a.path().is_ident("variant")) {
-                attr.parse_nested_meta(|m| {
-                    if !m.path.is_ident("id") || id.is_some() {
-                        return Err(m.error("expected one variant ID"));
-                    }
-                    id = Some(m.value()?.parse::<syn::LitInt>()?.base10_parse()?);
-                    Ok(())
-                })?;
+        let id = if let Some(v) = variant {
+            let meta = macro_support::variant(v)?;
+            if meta.unknown.is_some() {
+                continue;
             }
-            id
+            meta.id
+        } else {
+            macro_support::field_options(attrs)?.id.map(|p| p.0)
         };
         if let Some(n) = id {
             if !used.insert(n) {
@@ -215,4 +212,12 @@ mod tests {
             "enum State { #[variant(id = 1)] Paused(u32) }"
         );
     }
+}
+
+#[test]
+fn fallback_is_not_numbered() {
+    let source = r#"enum Event { #[variant(id=3, tag="ready")] Ready, Count(u32), #[unknown(discard)] Other }"#;
+    let updated = assign(source, "Event", &BTreeSet::new(), &BTreeSet::new()).unwrap();
+    assert!(updated.contains("id = 4"));
+    assert!(!updated.contains("id = 5"));
 }

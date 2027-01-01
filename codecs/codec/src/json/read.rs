@@ -7,6 +7,12 @@ pub(super) struct Reader<'de> {
     /// Original input for borrowing unescaped text.
     pub input: &'de [u8],
 
+    /// Remaining caller storage for borrowed strings.
+    pub scratch: Option<&'de mut [u8]>,
+
+    /// Scratch capacity consumed so far.
+    pub used: usize,
+
     /// Next byte to examine.
     pub pos: usize,
 
@@ -163,6 +169,39 @@ impl<'de> Reader<'de> {
 
     /// Borrow plain strings. Allocate only after encountering an escape.
     pub(super) fn string(&mut self, key: bool) -> Result<Cow<'de, str>, DecodeError> {
+        self.text(key, false)
+    }
+
+    pub(super) fn borrowed(&mut self) -> Result<&'de str, DecodeError> {
+        let offset = self.pos;
+        match self.text(false, true)? {
+            Cow::Borrowed(text) => Ok(text),
+            Cow::Owned(text) => {
+                let Some(space) = self.scratch.take() else {
+                    return Err(DecodeError {
+                        offset,
+                        kind: ErrorKind::NeedsUnescape,
+                    });
+                };
+                let (dest, rest) = space.split_at_mut(text.len());
+                dest.copy_from_slice(text.as_bytes());
+                self.used += dest.len();
+                self.scratch = Some(rest);
+                Ok(core::str::from_utf8(dest).expect("copied UTF-8"))
+            }
+        }
+    }
+
+    fn check_space(&self, n: usize) -> Result<(), DecodeError> {
+        if self.scratch.as_ref().is_some_and(|s| n > s.len()) {
+            return Err(self.error(ErrorKind::ScratchTooSmall {
+                needed_at_least: self.used.saturating_add(n),
+            }));
+        }
+        Ok(())
+    }
+
+    fn text(&mut self, key: bool, strict: bool) -> Result<Cow<'de, str>, DecodeError> {
         let (limit, resource) = if key {
             (self.limits.key_bytes, Resource::KeyBytes)
         } else {
@@ -184,6 +223,9 @@ impl<'de> Reader<'de> {
                     break;
                 }
                 self.reserve(used + (self.pos - start), limit, resource)?;
+                if strict && owned.is_some() {
+                    self.check_space(used + (self.pos - start) + 1)?;
+                }
                 self.pos += 1;
             }
             let run =
@@ -203,6 +245,9 @@ impl<'de> Reader<'de> {
             let escaped = self.escape()?;
             if escaped.len_utf8() > limit - used - run.len() {
                 return Err(self.error(ErrorKind::Limit(resource, limit)));
+            }
+            if strict {
+                self.check_space(used + run.len() + escaped.len_utf8())?;
             }
             let text = owned.get_or_insert_with(String::new);
             text.push_str(run);

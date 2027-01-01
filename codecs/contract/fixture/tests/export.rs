@@ -210,3 +210,68 @@ fn payload_uses_distinct_mappings_for_shared_storage() {
     assert_eq!(fields[2].binary, Some(JsonBinary::Base64));
     assert!(!fields[1].zero_pad && fields[2].zero_pad && fields[3].zero_pad);
 }
+
+#[test]
+fn tagged_payloads_preserve_input_and_limits() {
+    use contract_fixture::{Status, StatusContract};
+    for (text, value) in [
+        (r#"{"type":"Ready"}"#, Status::Ready),
+        (r#"{"type":"Count","data":7}"#, Status::Count(7)),
+        (
+            r#"{"type":"Moved","data":{"x":3,"y":5}}"#,
+            Status::Moved { x: 3, y: 5 },
+        ),
+    ] {
+        assert_eq!(json::decode::<Status>(text.as_bytes()).unwrap(), value);
+        assert_eq!(json::encode(&value).unwrap(), text.as_bytes());
+    }
+    let reordered = br#"{"data":7,"type":"Count"}"#;
+    let limits = json::Limits {
+        values: 3,
+        ..Default::default()
+    };
+    assert_eq!(
+        limits.decode::<Status>(reordered).unwrap(),
+        Status::Count(7)
+    );
+    let unknown = br#"{"data":[1,2],"type":"Paused","extra":{"k":null}}"#;
+    let value = json::decode::<Status>(unknown).unwrap();
+    assert!(matches!(&value,Status::Unknown(raw) if raw.as_bytes()==unknown));
+    assert_eq!(json::encode(&value).unwrap(), unknown);
+    let bytes = br#" {"extra":null,"type":"Ready"} "#;
+    let view = StatusContract::capture(bytes).unwrap();
+    assert_eq!(*view, Status::Ready);
+    assert_eq!(json::encode(&view).unwrap(), bytes);
+    for invalid in [
+        r#"{"type":"Count"}"#,
+        r#"{"type":"Ready","data":1}"#,
+        r#"{"type":"Paused","extra":{"a":1,"a":2}}"#,
+        r#"{"data":0}"#,
+    ] {
+        assert!(StatusContract::capture(invalid.as_bytes()).is_err());
+    }
+    let mut message = bytes.to_vec();
+    message.resize(96 * 1024, b' ');
+    assert!(StatusContract::capture(&message).is_ok());
+    message.push(b' ');
+    assert!(StatusContract::capture(&message).is_err());
+}
+
+#[test]
+fn scratch_borrows_and_escaped_input() {
+    use contract_fixture::{LabelContract, Text};
+    let input = br#"{"name":"A\u0026B","detail":"plain"}"#;
+    let mut short = [0; 2];
+    assert_eq!(
+        json::decode_in::<Text>(input, &mut short).unwrap_err().kind,
+        ErrorKind::ScratchTooSmall { needed_at_least: 3 }
+    );
+    let mut scratch = [0; 3];
+    let view = LabelContract::capture(input, &mut scratch).unwrap();
+    assert_eq!(view.name, "A&B");
+    assert!(matches!(view.detail, std::borrow::Cow::Borrowed("plain")));
+    assert_eq!(json::encode(&view).unwrap(), input);
+    assert_eq!(&scratch, b"A&B");
+    let text: Text = json::decode(br#"{"name":"abc","detail":"a\nb"}"#).unwrap();
+    assert!(matches!(text.detail, std::borrow::Cow::Owned(_)));
+}

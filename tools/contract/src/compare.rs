@@ -4,10 +4,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use wire::json;
 
 /// Compare every supported writer/reader pair and reserve IDs across all history.
-pub(crate) fn compare(
+#[cfg(test)]
+fn compare(
     history: &BTreeMap<u32, Snapshot>,
     supported: &BTreeSet<u32>,
     draft: &Snapshot,
+) -> Vec<String> {
+    check(history, supported, draft, &mut Vec::new())
+}
+
+pub(crate) fn check(
+    history: &BTreeMap<u32, Snapshot>,
+    supported: &BTreeSet<u32>,
+    draft: &Snapshot,
+    notices: &mut Vec<String>,
 ) -> Vec<String> {
     let mut errors = Vec::new();
     let mut seen = BTreeSet::new();
@@ -31,8 +41,23 @@ pub(crate) fn compare(
                 draft.name, old.version, draft.version
             ));
         }
-        direction(old, draft, &mut errors);
-        direction(draft, old, &mut errors);
+        if old.forwarding.is_some()
+            && (draft.forwarding.is_none()
+                || old.forwarding.as_deref() == Some("exact") && old.forwarding != draft.forwarding)
+        {
+            errors.push(format!(
+                "{} v{}: forwarding guarantee weakened",
+                draft.name, old.version
+            ));
+        }
+        if old.max_bytes > draft.max_bytes {
+            errors.push(format!(
+                "{} v{}: guaranteed byte capacity reduced",
+                draft.name, old.version
+            ));
+        }
+        direction(old, draft, &mut errors, notices);
+        direction(draft, old, &mut errors, notices);
     }
     errors
 }
@@ -148,8 +173,34 @@ fn compare_values(
     }
 }
 
+fn check_variants(
+    writer: &Node,
+    reader: &Node,
+    pair: &str,
+    errors: &mut Vec<String>,
+    notices: &mut Vec<String>,
+) {
+    let Some(policy) = reader.unknown.as_deref() else {
+        return;
+    };
+    for v in &writer.fields {
+        if reader.field(v.id).is_none() {
+            match policy {
+                "discard" => notices.push(format!("{pair}: discards unknown variant {}", v.id)),
+                "preserve" => {}
+                _ => errors.push(format!("{pair}: closed enum rejects variant {}", v.id)),
+            }
+        }
+    }
+}
+
 /// Match by ID before comparing accepted and emitted keys.
-fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
+fn direction(
+    writer: &Snapshot,
+    reader: &Snapshot,
+    errors: &mut Vec<String>,
+    notices: &mut Vec<String>,
+) {
     let pair = format!(
         "{} writer v{} -> reader v{}",
         writer.name, writer.version, reader.version
@@ -174,6 +225,7 @@ fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
         let pair = format!("{pair}{path}");
         if writer.owner != reader.owner
             || writer.kind != reader.kind
+            || writer.unknown.is_some() != reader.unknown.is_some()
             || writer.sequence != reader.sequence
             || (writer.unsigned == 0) != (reader.unsigned == 0)
         {
@@ -195,6 +247,7 @@ fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
         if let Some((out, input)) = mappings {
             check_keys(out, input, &pair, errors);
         }
+        check_variants(writer, reader, &pair, errors, notices);
         for field in &reader.fields {
             let id = field.id;
             let json = mappings.map(|(out, input)| {
@@ -204,6 +257,9 @@ fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
                 )
             });
             let Some(source) = writer.field(id) else {
+                if reader.unknown.is_some() {
+                    continue;
+                }
                 if let Some((_, member)) = json {
                     if member.required() {
                         errors.push(format!(
@@ -578,5 +634,47 @@ mod graph_tests {
         let mut graph = payload();
         graph.nodes[0].json.0.as_mut().unwrap()[1].binary = Some("unknown".into());
         assert!(graph.validate().is_err());
+    }
+
+    fn status() -> Snapshot {
+        Snapshot::parse(include_bytes!("../../../contracts/Status/v1.json")).unwrap()
+    }
+
+    #[test]
+    fn unknown_tags_and_publication_guarantees() {
+        let mut old = status();
+        let mut next = old.clone();
+        next.version = 2;
+        next.nodes[0].fields.push(crate::model::Edge {
+            id: 4,
+            target: 2,
+            unit: crate::model::Nullable(None),
+        });
+        let members = next.nodes[0].json.0.as_mut().unwrap();
+        let mut paused = members[1].clone();
+        paused.id = 4;
+        paused.key = "Paused".into();
+        members.push(paused);
+        next.validate().unwrap();
+        let supported = BTreeSet::from([1]);
+        let compare_old =
+            |old: Snapshot, next: &Snapshot| compare(&BTreeMap::from([(1, old)]), &supported, next);
+        assert_eq!(compare_old(old.clone(), &next), Vec::<String>::new());
+        let mut reduced = next.clone();
+        reduced.max_bytes = Some(4096);
+        reduced.forwarding = Some("value".into());
+        assert_eq!(compare_old(old.clone(), &reduced).len(), 2);
+        old.nodes[0].unknown = Some("closed".into());
+        assert!(compare_old(old.clone(), &next)[0].contains("closed"));
+        old.nodes[0].unknown = Some("discard".into());
+        assert!(old.validate().is_err());
+        old.forwarding = None;
+        old.validate().unwrap();
+        let mut notices = Vec::new();
+        assert_eq!(
+            check(&BTreeMap::from([(1, old)]), &supported, &next, &mut notices),
+            Vec::<String>::new()
+        );
+        assert!(notices[0].contains("discards unknown variant 4"));
     }
 }

@@ -12,6 +12,16 @@ use core::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EncodeError {
+    /// Fixed destination was shorter than the staged message.
+    BufferTooSmall {
+        /// Exact encoded byte count.
+        needed: usize,
+    },
+
+    /// Direct output failed after a possible partial write.
+    #[cfg(feature = "std")]
+    Write(std::io::ErrorKind),
+
     /// A handwritten implementation did not write a value.
     Incomplete,
 
@@ -83,26 +93,101 @@ pub fn encode_into(value: &(impl Encode + ?Sized), out: &mut Vec<u8>) -> Result<
     result
 }
 
+/// Stage the entire message and copy it only on success.
+///
+/// # Errors
+/// Leaves the destination unchanged on any error.
+pub fn encode_slice(value: &(impl Encode + ?Sized), out: &mut [u8]) -> Result<usize, EncodeError> {
+    let bytes = encode(value)?;
+    let needed = bytes.len();
+    out.get_mut(..needed)
+        .ok_or(EncodeError::BufferTooSmall { needed })?
+        .copy_from_slice(&bytes);
+    Ok(needed)
+}
+
+trait Sink {
+    fn extend_from_slice(&mut self, bytes: &[u8]);
+    fn push(&mut self, byte: u8) {
+        self.extend_from_slice(&[byte]);
+    }
+    fn status(&self) -> Result<(), EncodeError> {
+        Ok(())
+    }
+}
+
+impl Sink for Vec<u8> {
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        Self::extend_from_slice(self, bytes);
+    }
+}
+
+/// Direct writer with a sticky first failure.
+#[cfg(feature = "std")]
+struct Direct<'a> {
+    /// Caller-owned sink.
+    writer: &'a mut dyn std::io::Write,
+
+    /// Error preserved even when a handwritten implementation ignores it.
+    result: Result<(), EncodeError>,
+}
+
+#[cfg(feature = "std")]
+impl Sink for Direct<'_> {
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        if self.result.is_ok() {
+            self.result = self
+                .writer
+                .write_all(bytes)
+                .map_err(|e| EncodeError::Write(e.kind()));
+        }
+    }
+    fn status(&self) -> Result<(), EncodeError> {
+        self.result
+    }
+}
+
+/// Stream directly to a writer without staging or flushing.
+///
+/// # Errors
+/// A failed write or encode may leave a partial message.
+#[cfg(feature = "std")]
+pub fn encode_writer(
+    value: &(impl Encode + ?Sized),
+    writer: &mut dyn std::io::Write,
+) -> Result<(), EncodeError> {
+    write_value(
+        value,
+        &mut Direct {
+            writer,
+            result: Ok(()),
+        },
+        0,
+    )
+}
+
 /// Check for a dropped or failed handle even when the caller returns success.
 fn write_value(
     value: &(impl Encode + ?Sized),
-    out: &mut Vec<u8>,
+    out: &mut dyn Sink,
     depth: usize,
 ) -> Result<(), EncodeError> {
     let mut status = Err(EncodeError::Incomplete);
-    value.encode(Encoder {
+    let result = value.encode(Encoder {
         out,
         depth,
         allow_null: true,
         status: &mut status,
-    })?;
+    });
+    out.status()?;
+    result?;
     status
 }
 
 /// A single writable value, consumed by each operation.
 pub struct Encoder<'a> {
     /// Message destination.
-    out: &'a mut Vec<u8>,
+    out: &'a mut dyn Sink,
 
     /// Number of enclosing containers.
     depth: usize,
@@ -115,6 +200,24 @@ pub struct Encoder<'a> {
 }
 
 impl Encoder<'_> {
+    pub(super) fn replay(self, bytes: &[u8]) -> Result<(), EncodeError> {
+        if !self.allow_null && bytes.trim_ascii() == b"null" {
+            return Err(EncodeError::Invalid("Some payload cannot be null"));
+        }
+        if self.depth > 0 {
+            let limits = super::Limits {
+                depth: MAX_DEPTH - self.depth,
+                ..super::Limits::default()
+            };
+            limits
+                .decode::<super::decode::Skip>(bytes)
+                .map_err(|_| EncodeError::Depth)?;
+        }
+        self.out.extend_from_slice(bytes);
+        *self.status = self.out.status();
+        *self.status
+    }
+
     /// Write an escaped string.
     ///
     /// # Errors
@@ -219,7 +322,7 @@ impl Encoder<'_> {
 /// Shared punctuation and first child failure for a container.
 struct Scope<'a> {
     /// Destination borrowed from the parent.
-    out: &'a mut Vec<u8>,
+    out: &'a mut dyn Sink,
 
     /// Depth of this container.
     depth: usize,
@@ -293,7 +396,7 @@ impl ArrayEncoder<'_> {
 }
 
 /// Write one UTF-8 string with mandatory JSON escapes.
-fn quoted(out: &mut Vec<u8>, value: &str) {
+fn quoted(out: &mut dyn Sink, value: &str) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     out.push(b'"');
     for byte in value.bytes() {

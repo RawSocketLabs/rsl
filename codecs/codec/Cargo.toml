@@ -10,6 +10,7 @@ publish = false
 
 [features]
 default = []
+std = []
 json = ["dep:base64"]
 derive = ["dep:codec-macros"]
 

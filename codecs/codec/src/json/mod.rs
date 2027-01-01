@@ -12,6 +12,13 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod stream;
+pub use stream::{Buffered, Progress};
+mod capture;
+pub use capture::{Capture, Unknown, capture};
+pub use encode::encode_slice;
+#[cfg(feature = "std")]
+pub use encode::encode_writer;
 mod collections;
 mod decode;
 mod encode;
@@ -20,7 +27,7 @@ mod read;
 #[doc(hidden)]
 pub use collections::{binary, decode_binary, padded_array};
 use core::fmt;
-pub use decode::{ArrayDecoder, Decode, Decoder, ObjectDecoder, decode};
+pub use decode::{ArrayDecoder, Decode, Decoder, ObjectDecoder, decode, decode_in, decode_prefix};
 pub use encode::{ArrayEncoder, Encode, EncodeError, Encoder, ObjectEncoder, encode, encode_into};
 
 /// Operational reader limits. Byte counts refer to UTF-8, after unescaping
@@ -74,6 +81,9 @@ impl Default for Limits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Resource {
+    /// Pending transport bytes including one delimiter of lookahead.
+    Buffer,
+
     /// Complete input bytes.
     InputBytes,
 
@@ -122,6 +132,15 @@ impl Eq for Cause {}
 pub enum ErrorKind {
     /// A valid wire value failed domain conversion.
     Conversion(Cause),
+
+    /// Insufficient storage for a borrowed value.
+    ScratchTooSmall {
+        /// Total capacity needed to reach the first failure.
+        needed_at_least: usize,
+    },
+
+    /// A feed followed a final end-of-input signal.
+    InputEnded,
 
     /// Unexpected end of the input.
     Eof,

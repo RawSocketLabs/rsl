@@ -1,7 +1,6 @@
 //! Read immutable baseline blobs and candidate files independently.
 use crate::{
-    Result,
-    compare::compare,
+    Result, compare,
     model::{Snapshot, valid_name},
 };
 use std::{
@@ -317,14 +316,17 @@ fn reconcile(
             report
                 .notices
                 .push(format!("{name}: logical only, no wire formats covered"));
-        } else {
+        } else if draft.max_bytes.is_none() {
             report
                 .notices
                 .push(format!("{name}: JSON byte limit uncovered"));
         }
-        report
-            .errors
-            .extend(compare(&before.releases, &before.supported, draft));
+        report.errors.extend(compare::check(
+            &before.releases,
+            &before.supported,
+            draft,
+            &mut report.notices,
+        ));
     }
     if adding && retiring {
         return Err("retire supported releases in a separate reviewed change".into());

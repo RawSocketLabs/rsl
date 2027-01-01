@@ -3,7 +3,7 @@ use crate::Result;
 #[cfg(any(test, feature = "publisher"))]
 use published::{
     Descriptor,
-    schema::{JsonBinary, Kind, Representation, Type},
+    schema::{JsonBinary, Kind, Representation, Type, UnknownPolicy},
 };
 use std::collections::BTreeSet;
 use wire::{codec, json};
@@ -134,6 +134,9 @@ pub(crate) struct Node {
     /// Exact element count for fixed sequences.
     pub length: Option<u64>,
 
+    /// Unknown-tag behavior, present only on enum nodes.
+    pub unknown: Option<String>,
+
     /// Additional logical kinds, absent for original graph nodes.
     pub kind: Option<String>,
 
@@ -179,16 +182,46 @@ pub(crate) struct Snapshot {
 
     /// Reachable types in stable discovery order.
     pub nodes: Vec<Node>,
+
+    /// Semantic or exact replay.
+    pub forwarding: Option<String>,
+
+    /// Guaranteed input capacity in bytes.
+    pub max_bytes: Option<u64>,
+
+    /// Borrowed strings can use caller storage.
+    pub scratch: Option<bool>,
 }
 
 impl Node {
+    #[cfg(any(test, feature = "publisher"))]
+    fn set_domain(
+        &mut self,
+        ty: Type<'_>,
+        bits: u32,
+        minimum: Option<u128>,
+        covered: bool,
+    ) -> Result<()> {
+        self.kind = Some("newtype".into());
+        self.owner = ty.definition().owner().into();
+        self.unsigned = bits;
+        self.minimum = minimum;
+        if covered {
+            if !matches!(ty.representations(), [Representation::JsonUnsigned]) {
+                return Err(format!("{} needs an unsigned JSON conversion", self.owner).into());
+            }
+            self.json = Nullable(Some(Vec::new()));
+        }
+        Ok(())
+    }
+
     fn valid_leaf_shape(&self) -> bool {
         if let Some(kind) = &self.kind {
             !self.sequence
                 && self.unsigned == 0
                 && match kind.as_str() {
                     "option" => self.arguments.len() == 1,
-                    "text" => self.arguments.is_empty(),
+                    "text" | "unit" | "null" => self.arguments.is_empty(),
                     _ => false,
                 }
         } else if self.sequence {
@@ -204,6 +237,7 @@ impl Node {
             unsigned,
             sequence: false,
             length: None,
+            unknown: None,
             kind: None,
             minimum: None,
             arguments: vec![],
@@ -276,7 +310,10 @@ impl Snapshot {
     #[cfg(any(test, feature = "publisher"))]
     pub(crate) fn export(d: &Descriptor) -> Result<Self> {
         let root = d.graph.root();
-        let legacy = root.kind() == Kind::Struct
+        let legacy = d.forwarding.is_none()
+            && !d.scratch
+            && d.max_bytes.is_none()
+            && root.kind() == Kind::Struct
             && !d.alias
             && root.definition().owner() == d.name
             && root.arguments().len() == 0
@@ -293,20 +330,7 @@ impl Snapshot {
             match ty.kind() {
                 Kind::Unsigned(bits) => node.unsigned = bits,
                 Kind::Newtype { bits, minimum } => {
-                    node.kind = Some("newtype".into());
-                    node.owner = ty.definition().owner().into();
-                    node.unsigned = bits;
-                    node.minimum = minimum;
-                    if !d.covered.is_empty() {
-                        if !matches!(ty.representations(), [Representation::JsonUnsigned]) {
-                            return Err(format!(
-                                "{} needs an unsigned JSON conversion",
-                                node.owner
-                            )
-                            .into());
-                        }
-                        node.json = Nullable(Some(Vec::new()));
-                    }
+                    node.set_domain(ty, bits, minimum, !d.covered.is_empty())?;
                 }
                 Kind::Sequence => node.sequence = true,
                 Kind::Array(n) => {
@@ -315,7 +339,30 @@ impl Snapshot {
                 }
                 Kind::Optional => node.kind = Some("option".into()),
                 Kind::Text => node.kind = Some("text".into()),
-                Kind::Struct => {
+                Kind::Null => node.kind = Some("null".into()),
+                Kind::Unit => node.kind = Some("unit".into()),
+                Kind::BorrowedText => {
+                    if !d.covered.is_empty() && !d.scratch {
+                        return Err("borrowed text requires scratch for escaped input".into());
+                    }
+                    node.kind = Some("text".into());
+                }
+                Kind::Struct | Kind::Enum(_) => {
+                    if let Kind::Enum(policy) = ty.kind() {
+                        node.unknown = Some(
+                            match policy {
+                                UnknownPolicy::Undeclared => {
+                                    return Err(
+                                        "published enum requires an explicit unknown policy".into(),
+                                    );
+                                }
+                                UnknownPolicy::Closed => "closed",
+                                UnknownPolicy::Preserve => "preserve",
+                                UnknownPolicy::Discard => "discard",
+                            }
+                            .into(),
+                        );
+                    }
                     node.owner = if legacy {
                         d.name
                     } else {
@@ -352,6 +399,9 @@ impl Snapshot {
             format: if legacy { 1 } else { 2 },
             name: d.name.into(),
             version: d.version,
+            forwarding: d.forwarding.map(str::to_owned),
+            scratch: d.scratch.then_some(true),
+            max_bytes: d.max_bytes,
             nodes,
         };
         snapshot.validate()?;
@@ -430,6 +480,35 @@ impl Snapshot {
         }
     }
 
+    fn validate_policy(&self) -> Result<()> {
+        if (self.forwarding.is_some() || self.scratch.is_some() || self.max_bytes.is_some())
+            && (self.format != 2
+                || self.nodes[0].json.0.is_none()
+                || self.scratch == Some(false)
+                || self.max_bytes == Some(0)
+                || self
+                    .forwarding
+                    .as_deref()
+                    .is_some_and(|v| !matches!(v, "value" | "exact")))
+        {
+            return Err("invalid JSON guarantees".into());
+        }
+        for n in &self.nodes {
+            if let Some(policy) = n.unknown.as_deref() {
+                if n.owner.is_empty()
+                    || n.kind.is_some()
+                    || !matches!(policy, "discard" | "preserve" | "closed")
+                {
+                    return Err("invalid variant policy".into());
+                }
+                if self.forwarding.is_some() && policy == "discard" {
+                    return Err("discard cannot guarantee forwarding".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Validate every index before compatibility traversal.
     pub(crate) fn validate(&self) -> Result<()> {
         if !matches!(self.format, 1 | 2)
@@ -440,6 +519,7 @@ impl Snapshot {
         {
             return Err("invalid publication root".into());
         }
+        self.validate_policy()?;
         let mut reached = BTreeSet::from([0]);
         for (index, node) in self.nodes.iter().enumerate() {
             if !reached.contains(&index) {
@@ -578,6 +658,9 @@ impl Snapshot {
                 format: 1,
                 name: old.name,
                 version: old.version,
+                forwarding: None,
+                scratch: None,
+                max_bytes: None,
                 nodes,
             }
         } else {

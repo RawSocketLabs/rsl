@@ -14,7 +14,23 @@ pub fn contract(args: TokenStream, input: TokenStream) -> TokenStream {
         .into()
 }
 
-fn options(args: TokenStream) -> Result<(u32, Option<String>, bool)> {
+/// Publication options independent of field declarations.
+#[derive(Default)]
+struct Policy {
+    /// Reject unknown tags.
+    closed: bool,
+
+    /// Replay guarantee.
+    forward: Option<String>,
+
+    /// Scratch-backed borrowing.
+    scratch: bool,
+
+    /// Declared byte capacity.
+    bytes: Option<u64>,
+}
+
+fn options(args: TokenStream, policy: &mut Policy) -> Result<(u32, Option<String>, bool)> {
     let mut version = None;
     let mut published = None;
     let mut exclude = false;
@@ -31,6 +47,26 @@ fn options(args: TokenStream) -> Result<(u32, Option<String>, bool)> {
                 return Err(m.error("empty contract name"));
             }
             published = Some(name);
+        } else if m.path.is_ident("closed") && !policy.closed {
+            policy.closed = true;
+        } else if m.path.is_ident("scratch") && !policy.scratch {
+            policy.scratch = true;
+        } else if m.path.is_ident("forward") && policy.forward.is_none() {
+            let mode = if m.input.peek(syn::Token![=]) {
+                m.value()?.parse::<syn::LitStr>()?.value()
+            } else {
+                "value".into()
+            };
+            if !matches!(mode.as_str(), "value" | "exact") {
+                return Err(m.error("expected value or exact"));
+            }
+            policy.forward = Some(mode);
+        } else if m.path.is_ident("max_bytes") && policy.bytes.is_none() {
+            let value = m.value()?.parse::<LitInt>()?.base10_parse::<u64>()?;
+            if value == 0 {
+                return Err(m.error("expected positive input capacity"));
+            }
+            policy.bytes = Some(value);
         } else if m.path.is_ident("exclude") && !exclude {
             m.parse_nested_meta(|format| {
                 if !format.path.is_ident("json") || exclude {
@@ -60,8 +96,18 @@ fn options(args: TokenStream) -> Result<(u32, Option<String>, bool)> {
 }
 
 fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
-    let (version, published, exclude) = options(args)?;
+    let mut policy = Policy::default();
+    let (version, published, exclude) = options(args, &mut policy)?;
+    let scratch = policy.scratch;
+    let forward = policy
+        .forward
+        .clone()
+        .map_or_else(|| quote!(None), |v| quote!(Some(#v)));
+    let bytes = policy
+        .bytes
+        .map_or_else(|| quote!(None), |v| quote!(Some(#v)));
     let rt = macro_support::runtime("contract")?;
+    let mut borrowed = None;
     let (declaration, vis, ty, alias) = if let Ok(alias) = syn::parse::<syn::ItemType>(item.clone())
     {
         if !alias.generics.params.is_empty() {
@@ -70,6 +116,13 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
                 "publish a concrete type alias",
             ));
         }
+        if policy.closed {
+            return Err(Error::new_spanned(
+                alias,
+                "declare the unknown policy on the enum",
+            ));
+        }
+        borrowed = Some(*alias.ty.clone());
         (quote!(#alias), alias.vis, alias.ident, true)
     } else {
         let mut input: DeriveInput = syn::parse(item)?;
@@ -96,19 +149,7 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
             ));
         }
 
-        if matches!(&input.data,syn::Data::Struct(s) if matches!(s.fields,syn::Fields::Unnamed(_)))
-        {
-            macro_support::unsigned_inner(&input)?;
-        } else {
-            for field in &macro_support::fields(&mut input)?.named {
-                if macro_support::field_options(&field.attrs)?.id.is_none() {
-                    return Err(Error::new_spanned(
-                        field,
-                        "published fields require #[field(id = ...)]",
-                    ));
-                }
-            }
-        }
+        check_fields(&mut input, policy.closed)?;
         let at = input
             .attrs
             .iter()
@@ -120,6 +161,9 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
         input
             .attrs
             .push(syn::parse_quote!(#[__schema_path(#rt::schema)]));
+        if policy.closed {
+            input.attrs.push(syn::parse_quote!(#[__contract_closed]));
+        }
         if macro_support::newtype_options(&input)?.0.is_none() {
             let owner = published
                 .clone()
@@ -128,6 +172,7 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
         }
         (quote!(#input), input.vis, input.ident, false)
     };
+    let methods = methods(&policy, &ty, borrowed, exclude)?;
     let name = published.unwrap_or_else(|| ty.unraw().to_string());
     let marker = format_ident!("{}Contract", ty.unraw());
     let coverage = if exclude {
@@ -140,11 +185,100 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
         #[doc="Typed publication marker for the annotated struct."]
         #vis struct #marker;
         impl #marker{
+            #methods
             #[doc="Export the compiled schema and the wire promises of this release."]
             #[must_use]
             #vis fn descriptor()->#rt::Descriptor{
-                #rt::Descriptor{alias:#alias,name:#name,version:#version,graph:<#ty as #rt::schema::Schema>::schema(),covered:#coverage}
+                #rt::Descriptor{alias:#alias,name:#name,version:#version,forwarding:#forward,scratch:#scratch,max_bytes:#bytes,graph:<#ty as #rt::schema::Schema>::schema(),covered:#coverage}
             }
+        }
+    })
+}
+
+fn check_fields(input: &mut DeriveInput, closed: bool) -> Result<()> {
+    if closed && !matches!(input.data, syn::Data::Enum(_)) {
+        return Err(Error::new_spanned(&input.ident, "closed requires an enum"));
+    }
+    if let syn::Data::Enum(data) = &input.data {
+        let mut fallback = false;
+        for variant in &data.variants {
+            let meta = macro_support::variant(variant)?;
+            if meta.unknown.is_some() {
+                fallback = true;
+            } else if meta.id.is_none() {
+                return Err(Error::new_spanned(
+                    variant,
+                    "published variants require #[variant(id = ...)]",
+                ));
+            }
+        }
+        if closed == fallback {
+            return Err(Error::new_spanned(
+                &input.ident,
+                "choose closed or an explicit unknown fallback",
+            ));
+        }
+    } else if matches!(&input.data,syn::Data::Struct(s) if matches!(s.fields,syn::Fields::Unnamed(_)))
+    {
+        macro_support::unsigned_inner(input)?;
+    } else {
+        for field in &macro_support::fields(input)?.named {
+            if macro_support::field_options(&field.attrs)?.id.is_none() {
+                return Err(Error::new_spanned(
+                    field,
+                    "published fields require #[field(id = ...)]",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn methods(
+    policy: &Policy,
+    name: &syn::Ident,
+    alias: Option<syn::Type>,
+    excluded: bool,
+) -> Result<Tokens> {
+    if policy.forward.is_none() && !policy.scratch && policy.bytes.is_none() {
+        return Ok(Tokens::new());
+    }
+    if excluded {
+        return Err(Error::new_spanned(
+            name,
+            "JSON guarantees require JSON coverage",
+        ));
+    }
+    let rt = macro_support::runtime("codec")?;
+    let mut target = alias.unwrap_or_else(|| syn::parse_quote!(#name));
+    if let syn::Type::Path(path) = &mut target {
+        for seg in &mut path.path.segments {
+            if let syn::PathArguments::AngleBracketed(args) = &mut seg.arguments {
+                for arg in &mut args.args {
+                    if let syn::GenericArgument::Lifetime(lt) = arg {
+                        *lt = syn::parse_quote!('__input);
+                    }
+                }
+            }
+        }
+    }
+    let (scratch, arg) = if policy.scratch {
+        (quote!(,scratch:&'__input mut [u8]), quote!(Some(scratch)))
+    } else {
+        (quote!(), quote!(None))
+    };
+    let capacity = policy
+        .bytes
+        .map(|n| quote!(limits.input_bytes=const {assert!(#n<=usize::MAX as u64);#n as usize};));
+    Ok(quote! {
+        /// Validate and retain the published input under its declared limits.
+        ///
+        /// # Errors
+        /// Rejects malformed messages and exhausted resources.
+        pub fn capture<'__input>(input:&'__input [u8] #scratch)->::core::result::Result<#rt::json::Capture<'__input,#target>,#rt::json::DecodeError>{
+            let mut limits=#rt::json::Limits::default();
+            #capacity
+            limits.capture(input,#arg)
         }
     })
 }

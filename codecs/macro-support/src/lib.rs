@@ -28,11 +28,11 @@ pub fn fields(input: &mut DeriveInput) -> Result<&mut FieldsNamed> {
         .generics
         .params
         .iter()
-        .any(|p| !matches!(p, syn::GenericParam::Type(_)))
+        .any(|p| matches!(p, syn::GenericParam::Const(_)))
     {
         return Err(Error::new_spanned(
             &input.generics,
-            "only type parameters are supported",
+            "only type and lifetime parameters are supported",
         ));
     }
     if let Data::Struct(data) = &mut input.data {
@@ -185,4 +185,88 @@ pub fn newtype_options(input: &DeriveInput) -> Result<(Option<syn::LitStr>, Opti
         })?;
     }
     Ok((owner, minimum))
+}
+
+/// Variant metadata shared by the codec and logical schema.
+pub struct Variant {
+    /// Permanent identity within the enum.
+    pub id: Option<u32>,
+
+    /// Decoded tag independent of the Rust name.
+    pub tag: String,
+
+    /// Fallback, true for explicit discard.
+    pub unknown: Option<bool>,
+}
+
+/// Resolve one adjacent-tag variant.
+///
+/// # Errors
+/// Reject conflicting metadata and unsupported payload shapes.
+pub fn variant(v: &syn::Variant) -> Result<Variant> {
+    use syn::ext::IdentExt;
+    let mut id = None;
+    let mut tag = None;
+    let mut unknown = None;
+    for attr in &v.attrs {
+        if attr.path().is_ident("variant") {
+            attr.parse_nested_meta(|m| {
+                if m.path.is_ident("id") && id.is_none() {
+                    id = Some(m.value()?.parse::<LitInt>()?.base10_parse()?);
+                } else if m.path.is_ident("tag") && tag.is_none() {
+                    tag = Some(m.value()?.parse::<syn::LitStr>()?.value());
+                } else {
+                    return Err(m.error("expected id or tag once"));
+                }
+                Ok(())
+            })?;
+        } else if attr.path().is_ident("unknown") {
+            if unknown.is_some() {
+                return Err(Error::new_spanned(attr, "duplicate fallback"));
+            }
+            unknown = Some(if matches!(attr.meta, syn::Meta::Path(_)) {
+                false
+            } else {
+                if attr.parse_args::<syn::Ident>()? != "discard" {
+                    return Err(Error::new_spanned(attr, "expected discard"));
+                }
+                true
+            });
+        }
+    }
+    if let Some(discard) = unknown {
+        if id.is_some()
+            || tag.is_some()
+            || !matches!(
+                (&v.fields, discard),
+                (Fields::Unit, true) | (Fields::Unnamed(_), false)
+            )
+        {
+            return Err(Error::new_spanned(
+                v,
+                "expected #[unknown(discard)] Unknown or #[unknown] Unknown(json::Unknown)",
+            ));
+        }
+    }
+    if matches!(&v.fields,Fields::Unnamed(f) if f.unnamed.len()!=1) {
+        return Err(Error::new_spanned(v, "expected one payload"));
+    }
+    for field in &v.fields {
+        if field.attrs.iter().any(|a| {
+            a.path().is_ident("json")
+                || a.path().is_ident("codec")
+                || a.path().is_ident("schema")
+                || (field.ident.is_none() && a.path().is_ident("field"))
+        }) {
+            return Err(Error::new_spanned(
+                field,
+                "use a named payload type for field overrides",
+            ));
+        }
+    }
+    Ok(Variant {
+        id,
+        tag: tag.unwrap_or_else(|| v.ident.unraw().to_string()),
+        unknown,
+    })
 }

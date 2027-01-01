@@ -43,7 +43,7 @@ pub struct Local {
 
 /// Explicit list of typed publication roots for a host exporter.
 #[must_use]
-pub fn catalog() -> [published::Descriptor; 9] {
+pub fn catalog() -> [published::Descriptor; 11] {
     [
         EventContract::descriptor(),
         DelayContract::descriptor(),
@@ -54,6 +54,8 @@ pub fn catalog() -> [published::Descriptor; 9] {
         UpdateContract::descriptor(),
         UserIdContract::descriptor(),
         PayloadContract::descriptor(),
+        StatusContract::descriptor(),
+        LabelContract::descriptor(),
     ]
 }
 
@@ -176,3 +178,50 @@ pub struct Payload {
     #[codec(pad = 0)]
     pub samples: [u16; 4],
 }
+
+/// Adjacent-tag event with a lossless fallback.
+#[contract(version = 1, forward = "exact", max_bytes = 98304)]
+#[codec(json)]
+#[derive(Debug, PartialEq)]
+pub enum Status {
+    /// Ready to work.
+    #[variant(id = 1)]
+    Ready,
+
+    /// Completed count.
+    #[variant(id = 2)]
+    Count(u32),
+
+    /// Named payload with its own field numbers.
+    #[variant(id = 3)]
+    Moved {
+        /// Horizontal coordinate.
+        #[field(id = 1)]
+        x: u32,
+
+        /// Vertical coordinate.
+        #[field(id = 2)]
+        y: u32,
+    },
+
+    /// Full unknown envelope.
+    #[unknown]
+    Unknown(wire::json::Unknown),
+}
+
+/// Borrowed label with optional escaped text.
+#[codec(json)]
+#[derive(Schema, Debug)]
+pub struct Text<'a> {
+    /// Strict view of input or scratch.
+    #[field(id = 1)]
+    pub name: &'a str,
+
+    /// Owned only after unescaping.
+    #[field(id = 2)]
+    pub detail: alloc::borrow::Cow<'a, str>,
+}
+
+/// The static instantiation describes every borrowed use.
+#[contract(version = 1, scratch)]
+pub type Label = Text<'static>;
