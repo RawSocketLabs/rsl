@@ -507,6 +507,35 @@ A shared visitor can reuse one custom field walk if several formats agree
 on structure and field semantics. Revisit either when a caller or custom
 implementation needs that capability.
 
+### Handwritten JSON methods
+
+**Recommendation.** Pass a non-copyable handle for one value by value.
+The handle borrows the underlying cursor. Proposed signatures inside `json`
+are `fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError>` and
+`fn decode(input: Decoder<'de, '_>) -> Result<Self, DecodeError>`. The
+first decoder lifetime belongs to the input bytes. The second covers the
+short borrow of the cursor. The names and internal dispatch remain open.
+
+A scalar operation consumes the handle. An object operation consumes it
+and lends the closure an object scope that can process many fields. The
+parent decides omission before handing out a child handle. Keep constructors
+and raw cursors private so nested code cannot advance into a sibling.
+Check for completion when a custom method returns success. Propagate a
+returned error before checking completion. An outer entry point still owns
+trailing-input checks and the destination's rollback policy.
+
+**Scratch evidence.** Ten standalone Rust tests exercised token fixtures
+and a fallible sink. Both a mutable reader and a consuming handle retained
+a borrowed string across the next read. Two unchecked cursor writes of 7
+and 8 formed 78. A separate compile check rejected reuse of a consumed
+scalar handle with E0382. Dropping an unused handle still allowed empty
+success. A completion check caught it and preserved a propagated sink error.
+The nested writer produced `{"actor":{"id":7}}` and left a prefix when the
+sink rejected 7. These probes did not test a JSON parser, escaped strings,
+or enforcement of complete nested scopes. When a custom method ignored the
+sink error and returned success, the completion flag detected a missing
+value but lost the original cause. Preserving that cause remains open.
+
 ## Where the field walk happens
 
 **Exploration.** For a separate two-field example, take `Event { id: u64, timestamp: u64 }`.
