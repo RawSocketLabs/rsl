@@ -14,7 +14,7 @@ use crate::input::Input;
 use crate::note::Notes;
 use crate::{
     Codec, Coverage, ErrorKind, Fault, Format, FrameRate, Kind, Length, Moment, Note, Picture,
-    Setup, Sound, Track,
+    Refusal, Setup, Sound, Track,
 };
 
 /// An MP4 or `QuickTime` file as it is stored.
@@ -49,6 +49,27 @@ pub struct Mp4 {
 impl Mp4 {
     /// At most one MiB of byte ranges for checking packet destinations.
     const MAX_MEDIA_RANGES: usize = 65_536;
+
+    /// Count samples for clear delivery. The entry alone does not tell
+    /// us about protection information on the track or its fragments.
+    pub(crate) fn clear_sample_count(&self, track: u32) -> Result<u64, ErrorKind> {
+        let header = &self.tracks[track as usize];
+        let samples = self.samples.iter().filter(|s| s.track == track);
+        if header.sample_encryption || samples.clone().any(|s| s.sample_encryption) {
+            return Err(ErrorKind::refused(Some(track), Refusal::Encrypted));
+        }
+
+        // Auxiliary sample data can carry protection information even
+        // without a sample encryption box. We cannot interpret it here.
+        let mut extras = samples.clone().flat_map(|s| &s.other).chain(&header.other);
+        if extras.any(|atom| {
+            matches!(atom.parent, Some(Code::STBL | Code::TRAF))
+                && matches!(atom.code, Code::SAIZ | Code::SAIO)
+        }) {
+            return Err(ErrorKind::refused(Some(track), Refusal::Packed));
+        }
+        Ok(samples.fold(0_u64, |n, s| n.saturating_add(s.sample_count())))
+    }
 
     /// Payload budget for a copied track. The top-level bodies are disjoint
     /// and contained in this file, so their total cannot exceed its size.

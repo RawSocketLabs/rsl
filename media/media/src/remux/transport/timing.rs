@@ -29,7 +29,7 @@ pub(super) struct Timing {
 impl Timing {
     /// Check both orders before reading samples. Decode durations only
     /// describe presentation intervals when they also tile in display order.
-    pub(super) fn of(lane: &Lane<'_>, target: Target) -> Result<Self, Refusal> {
+    pub(super) fn of(lane: &Lane<'_>, target: Target, movie: &crate::Mp4) -> Result<Self, Refusal> {
         let first = lane.packets().next().ok_or(Refusal::EmptyFrame)?;
         let origin = Moment::new(first.dts.ok_or(Refusal::TransportTiming)?, lane.clock());
         let mut times = Self {
@@ -46,8 +46,10 @@ impl Timing {
         shown
             .try_reserve_exact(lane.available)
             .map_err(|_| Refusal::TooManyFrames)?;
+        let mut remaining = movie.media_bytes().ok_or(Refusal::DamagedVideo)?;
         let mut next = origin.ticks;
         for packet in lane.packets() {
+            super::check_picture(movie, &packet, &mut remaining)?;
             if packet.setup != first.setup {
                 return Err(Refusal::VideoSetups);
             }

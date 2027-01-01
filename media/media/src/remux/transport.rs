@@ -56,6 +56,27 @@ fn check_entry(entry: &Entry, track: u32) -> Result<(), ErrorKind> {
     }
 }
 
+/// Validate each original sample before reframing it or trusting the
+/// byte ranges of the new movie. Repeated chunk offsets can otherwise
+/// multiply a small input many times.
+fn check_picture(
+    movie: &Mp4,
+    packet: &media_types::Packet,
+    remaining: &mut u64,
+) -> Result<(), Refusal> {
+    let mut ranges = packet.payload.ranges();
+    let Some(range) = ranges.next().filter(|_| ranges.len() == 0) else {
+        return Err(Refusal::DamagedVideo);
+    };
+    if !movie.contains_media(&range) {
+        return Err(Refusal::DamagedVideo);
+    }
+    *remaining = remaining
+        .checked_sub(range.end - range.start)
+        .ok_or(Refusal::DamagedVideo)?;
+    Ok(())
+}
+
 /// A checked track and the state needed to visit its pictures in decode order.
 struct Video<'a> {
     /// Keep the original identity check around all reads.
@@ -96,8 +117,7 @@ impl<'a> Video<'a> {
         if video.entries.iter().any(|entry| entry.external) {
             return Err(refused(Refusal::External));
         }
-        let samples = stored.samples.iter().filter(|s| s.track == track);
-        let count = samples.fold(0_u64, |n, s| n.saturating_add(s.sample_count()));
+        let count = stored.clear_sample_count(track)?;
         if count > MOST as u64 {
             return Err(refused(Refusal::TooManyFrames));
         }
@@ -106,7 +126,7 @@ impl<'a> Video<'a> {
         if source.is_damaged() || count != lane.available as u64 {
             return Err(refused(Refusal::DamagedVideo));
         }
-        let times = Timing::of(&lane, target).map_err(refused)?;
+        let times = Timing::of(&lane, target, stored).map_err(refused)?;
         let (view, entry) = View::flat_mp4(stored, index, times.setup).map_err(refused)?;
         check_entry(entry, track)?;
         let avc = Avc::from_entry(entry, &view, target == Target::Program).map_err(refused)?;

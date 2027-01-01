@@ -48,6 +48,10 @@ and makes thumbnails of video and images.
   `send_h264` schedules by decode time and byte position, stamps by presentation time and
   marks just the last packet of each access unit. MPEG-TS clock lead and the 700 ms interval
   restriction apply only to program output.
+  Before AVC delivery to MPEG-TS, RTP or DASH, check the original sample ranges
+  against the top-level media data and bound their total by the combined body
+  size. Reject track and fragment protection metadata even on a plain `avc1`
+  entry. AAC shares the same protection check in `Mp4::clear_sample_count`.
   `Selection::prepare_aac` in `media/src/remux/aac.rs` accepts a continuous MP4 AAC-LC
   track at 44.1 or 48 kHz. It retains the complete codec setup and sends a single raw
   access unit per marked AAC-hbr packet. The edit and shortened last sample duration

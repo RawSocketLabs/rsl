@@ -156,21 +156,7 @@ impl AacStream {
         if audio.entries.iter().any(|entry| entry.external) {
             return Err(ErrorKind::refused(Some(track), Refusal::External));
         }
-        let samples = stored.samples.iter().filter(|s| s.track == track);
-        if audio.sample_encryption || samples.clone().any(|s| s.sample_encryption) {
-            return Err(ErrorKind::refused(Some(track), Refusal::Encrypted));
-        }
-
-        // Auxiliary sample data can carry protection information even
-        // without a sample encryption box. We cannot interpret it here.
-        let mut extras = samples.clone().flat_map(|s| &s.other).chain(&audio.other);
-        if extras.any(|atom| {
-            matches!(atom.parent, Some(Code::STBL | Code::TRAF))
-                && matches!(atom.code, Code::SAIZ | Code::SAIO)
-        }) {
-            return Err(ErrorKind::refused(Some(track), Refusal::Packed));
-        }
-        let packets = samples.fold(0_u64, |n, s| n.saturating_add(s.sample_count()));
+        let packets = stored.clear_sample_count(track)?;
         if packets > MOST as u64 {
             return Err(ErrorKind::refused(Some(track), Refusal::TooManyFrames));
         }

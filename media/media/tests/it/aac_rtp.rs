@@ -441,7 +441,7 @@ fn fragment_duration_and_first_decode_time_must_agree_with_playback() {
 
 #[test]
 fn sample_encryption_information_overrides_a_plain_audio_entry() {
-    use crate::clip::{TABLES, words};
+    use crate::clip::words;
 
     let table = Movie::new(48_000, [mono(&[1024, 1024])]).clip();
     let fragment = fragmented_audio(Duration::from_secs(1));
@@ -457,13 +457,8 @@ fn sample_encryption_information_overrides_a_plain_audio_entry() {
     ] {
         let extra = atom(name, &details);
 
-        let flat = Clip(table.0.clone())
-            .rewrite(
-                &[b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stco"],
-                |body| advance_offset(body, extra.len()),
-            )
-            .rewrite(&TABLES, |body| body.extend(&extra));
-        let split = with_fragment_extra(&fragment, &extra);
+        let flat = table.with_table_extra(&extra);
+        let split = fragment.with_fragment_extra(&extra);
         for changed in [flat, split] {
             let result = prepare(&changed);
             assert!(
@@ -542,28 +537,13 @@ fn repeated_chunks_cannot_multiply_the_spooled_payload() {
     assert!(matches!(prepare(&repeated), Err(ErrorKind::AacPayloadSize)));
 }
 
-/// Append metadata without moving the payload relative to the trun offset.
-fn with_fragment_extra(clip: &Clip, extra: &[u8]) -> Clip {
-    Clip(clip.0.clone())
-        .rewrite(&[b"moof", b"traf", b"trun"], |body| {
-            advance_offset(body, extra.len());
-        })
-        .rewrite(&[b"moof", b"traf"], |body| body.extend(extra))
-}
-
-fn advance_offset(body: &mut [u8], added: usize) {
-    let old = u32::from_be_bytes(body[8..12].try_into().unwrap());
-    let next = old + u32::try_from(added).unwrap();
-    body[8..12].copy_from_slice(&next.to_be_bytes());
-}
-
 #[test]
 fn metadata_in_a_track_fragment_can_also_hide_audio() {
     let clip = fragmented_audio(Duration::from_secs(1));
     for tag in [*b"udta", *b"meta", *b"ilst", *b"----"] {
-        let changed = with_fragment_extra(&clip, &atom(tag, b"iTunSMPB"));
+        let changed = clip.with_fragment_extra(&atom(tag, b"iTunSMPB"));
         assert!(matches!(prepare(&changed), Err(ErrorKind::AacGapless)));
     }
-    let ordinary = with_fragment_extra(&clip, &atom(*b"free", &[0; 8]));
+    let ordinary = clip.with_fragment_extra(&atom(*b"free", &[0; 8]));
     assert!(prepare(&ordinary).is_ok());
 }

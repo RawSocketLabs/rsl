@@ -726,3 +726,75 @@ fn one_buffering_period_for_each_hrd_random_access_picture() {
     track.samples[1].body.splice(..0, period);
     assert!(source(track).plan_as(TS).is_ok());
 }
+
+#[track_caller]
+fn delivery_refuses(clip: &Clip, why: &Refusal) {
+    let movie = media::spool(&clip.0[..]).unwrap();
+    for result in [
+        movie.dash().prepare().map(|_| ()),
+        movie.only(Kind::Video).prepare_h264().map(|_| ()),
+        movie.plan_as(TS).map(|_| ()),
+    ] {
+        assert!(
+            matches!(
+                &result,
+                Err(media::Error {
+                    kind: ErrorKind::Refused { track: Some(0), reason }, ..
+                }) if reason == why
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn delivery_rejects_protection_information_on_an_avc1_track() {
+    use crate::clip::words;
+
+    let flat = Movie::new(30_000, [video()]).clip();
+    let mut bytes = Vec::new();
+    media::spool(&flat.0[..])
+        .unwrap()
+        .dash()
+        .prepare()
+        .unwrap()
+        .media()
+        .write(&mut bytes)
+        .unwrap();
+    let fragment = Clip(bytes);
+
+    for (code, details, why) in [
+        (*b"senc", words(&[0, 2]), Refusal::Encrypted),
+        (
+            *b"sgpd",
+            words(&[0, u32::from_be_bytes(*b"seig"), 1]),
+            Refusal::Encrypted,
+        ),
+        (*b"saio", words(&[0, 1, 0]), Refusal::Packed),
+        (*b"saiz", words(&[0, 0]), Refusal::Packed),
+    ] {
+        let extra = atom(code, &details);
+        delivery_refuses(&flat.with_table_extra(&extra), &why);
+        delivery_refuses(&fragment.with_fragment_extra(&extra), &why);
+    }
+}
+
+#[test]
+fn delivery_checks_the_original_picture_ranges_before_copying() {
+    let clip = Movie::new(30_000, [video()]).clip().patch(b"mdat", b"free");
+    delivery_refuses(&clip, &Refusal::DamagedVideo);
+
+    let mut track = video();
+    let size = track.samples[0].body.len();
+    track.samples[1] = track.samples[0].clone();
+    let repeated = Movie::new(30_000, [track.with_keys(&[0, 1])])
+        .clip()
+        .rewrite(
+            &[b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stco"],
+            |body| {
+                body.copy_within(8..12, 12);
+            },
+        )
+        .rewrite(&[b"mdat"], |body| body.truncate(size));
+    delivery_refuses(&repeated, &Refusal::DamagedVideo);
+}

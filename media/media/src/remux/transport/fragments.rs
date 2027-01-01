@@ -42,9 +42,7 @@ impl Selection<'_> {
             return Err(refused(Refusal::DamagedVideo));
         }
         let runs = movie.samples.iter().filter(|s| s.track == index);
-        let count = runs
-            .clone()
-            .fold(0_u64, |n, s| n.saturating_add(s.sample_count()));
+        let count = movie.clear_sample_count(index)?;
         if count > MOST as u64 {
             return Err(refused(Refusal::TooManyFrames));
         }
@@ -57,7 +55,11 @@ impl Selection<'_> {
         let timing = &track.timing;
         let mut times =
             Pictures::new(first, count, timing.clock, &timing.edits).map_err(refused)?;
+        let mut remaining = movie
+            .media_bytes()
+            .ok_or_else(|| refused(Refusal::DamagedVideo))?;
         for packet in packets {
+            super::check_picture(movie, &packet, &mut remaining).map_err(refused)?;
             times.slot(&packet, 0).map_err(refused)?;
         }
         if times.next != times.total {

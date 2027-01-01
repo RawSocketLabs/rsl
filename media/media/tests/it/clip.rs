@@ -65,6 +65,34 @@ impl Clip {
         self
     }
 
+    /// Add a sample table box to a single-track test movie with stco.
+    pub(crate) fn with_table_extra(&self, extra: &[u8]) -> Self {
+        Clip(self.0.clone())
+            .rewrite(
+                &[b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stco"],
+                |body| {
+                    for offset in body[8..].as_chunks_mut::<4>().0 {
+                        let next =
+                            u32::from_be_bytes(*offset) + u32::try_from(extra.len()).unwrap();
+                        *offset = next.to_be_bytes();
+                    }
+                },
+            )
+            .rewrite(&TABLES, |body| body.extend(extra))
+    }
+
+    /// Add a box to a single-run track fragment and keep trun pointing
+    /// at the same sample in its mdat.
+    pub(crate) fn with_fragment_extra(&self, extra: &[u8]) -> Self {
+        Clip(self.0.clone())
+            .rewrite(&[b"moof", b"traf", b"trun"], |body| {
+                let old = u32::from_be_bytes(body[8..12].try_into().unwrap());
+                let next = old + u32::try_from(extra.len()).unwrap();
+                body[8..12].copy_from_slice(&next.to_be_bytes());
+            })
+            .rewrite(&[b"moof", b"traf"], |body| body.extend(extra))
+    }
+
     fn size_at(&self, at: usize) -> usize {
         let size = self.0[at..][..4].try_into().expect("four bytes");
         u32::from_be_bytes(size) as usize
