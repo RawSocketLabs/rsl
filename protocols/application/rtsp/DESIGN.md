@@ -35,3 +35,18 @@ A new method, field or version alone need not change the framing. The driver
 can decide which requests to serve, track CSeq and Session, and choose the
 proper response. Parsing a control message alone establishes no playback or
 transport support.
+
+## 4. Serve one fixed presentation
+
+The optional playback state machine applies RFC 2326 sections 10, 12 and
+Appendix A.2 to one stream. It compares an incoming target against the given
+presentation and track URLs. Only the supplied SDP can be returned. Transport
+selection requires an explicit unicast interleaved channel pair or a first
+channel with room for RTCP. No request can select a remote data destination.
+
+The caller supplies a position sampled from the actual sender. The state
+machine constructs a reply before committing the change. A driver must
+serialize control and data writes and drop the connection on a write error.
+A pause stops the presentation clock while leaving the RTSP connection and
+its timeouts active. The driver is responsible for ending the connection at
+end of media. This service does not rewind the source or queue seek requests.

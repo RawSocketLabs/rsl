@@ -1,6 +1,6 @@
 # application/rtsp
 
-RTSP 1.0 and 2.0 message framing, RFC 2326 and RFC 7826. The refcheck name is `rtsp`.
+RTSP 1.0 and 2.0 message framing and an RTSP 1.0 playback server, RFC 2326 and RFC 7826. The refcheck name is `rtsp`.
 
 > This file adds to the [protocol group guide](../../AGENTS.md) and the
 > [workspace guide](../../../AGENTS.md).
@@ -15,6 +15,9 @@ See [the design](DESIGN.md) for limits and ordering.
 - `src/text.rs` owns start lines, header fields and the meaning of Content-Length.
 - `src/wire.rs` uses the workspace bitfield codec for the big-endian binary prefix.
 - `src/decoder.rs` owns partial input and stops at the next item boundary.
+- `src/playback.rs` owns session state, `src/playback/requests.rs` chooses replies
+  and `src/transport.rs` negotiates a channel pair. `tests/playback.rs` exercises
+  these paths without a network.
 
 No sockets, polling, packet injection, features or unsafe code. Keep the crate
 `no_std + alloc`. Network I/O, scheduling and handling a closed stream are

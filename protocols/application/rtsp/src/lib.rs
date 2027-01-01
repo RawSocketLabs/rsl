@@ -6,13 +6,17 @@
 extern crate alloc;
 
 mod decoder;
+mod playback;
 mod text;
+mod transport;
 mod wire;
 
 use core::fmt;
 
 pub use decoder::Decoder;
+pub use playback::{Playback, Position, State, TRACK};
 pub use text::{Headers, Line, Message, Method, Version};
+pub use transport::Channels;
 pub use wire::{Frame, Item};
 
 /// Maximum request or response head in bytes, including the terminating empty line.
@@ -45,6 +49,9 @@ pub enum Error {
 
     /// The interleaved payload cannot fit a two-byte length.
     FrameTooLong,
+
+    /// The client or server already closed playback.
+    Closed,
 }
 
 impl fmt::Display for Error {
@@ -57,6 +64,7 @@ impl fmt::Display for Error {
             Self::HeadTooLong => "RTSP head exceeds 16 KiB",
             Self::BodyTooLong => "RTSP message body exceeds 1 MiB",
             Self::FrameTooLong => "interleaved frame exceeds 65535 bytes",
+            Self::Closed => "RTSP playback has ended",
         })
     }
 }
