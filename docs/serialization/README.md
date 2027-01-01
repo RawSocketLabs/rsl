@@ -39,8 +39,8 @@ independent versions and compatibility histories.
 requirement. Keep `bnb` and XML independently usable. Share compile-time analysis where
 it saves repeated work. Conversion and validation belong in the design, with domain
 constructors retaining their invariants. Start with separate public crates for codecs,
-schemas and contracts. Names, internal crate boundaries, a common runtime trait and
-the future of existing Serde integrations remain open.
+schemas and contracts. Each re-exports its own procedural macros. A common runtime
+trait and the future of existing Serde integrations remain open.
 
 ## Repository evidence
 
@@ -519,7 +519,7 @@ unconditionally on the other. When both are requested,
 generate the mapping at the type definition. Keep history and comparison on
 the host. Start with shared macro analysis for new declarations, re-export
 macros through their owning packages and measure host build costs separately.
-Leave bnb and XML independent. The number of internal crates remains open.
+Leave bnb and XML independent.
 
 **Alternatives.** A single feature-gated package simplifies imports and
 generated paths but shares release cadence and enabled features across users
@@ -562,17 +562,21 @@ these application crates as non-fresh, excluding runtimes and host packages.
 | Codec separate, schema and contract together | Publisher | Domain and publisher |
 | One per public crate | Publisher | Publisher |
 
-**Recommendation.** Start with three small macro packages re-exported by
-their respective public crates. The two split layouts also used one ordinary
-host library for shared analysis. Keep that library narrow. Changes to it can
-affect every macro. Share parsing of field IDs, generic parameters and
+**Decision.** Use separate `codec-macros`, `schema-macros` and `contract-macros`
+packages. Each public crate re-exports its own macros. This keeps codec and
+contract edits isolated from schema-only consumers in the tested layout.
+All three share one small host-side helper library. Consumers need no direct
+dependency on the helper or macro packages.
+
+**Proposed split.** Changes to the helper can affect every macro. Share
+parsing of field IDs, generic parameters and
 diagnostics where identical. Keep format mapping in codec, logical descriptors
 and bound-based conversions in schema, and publication identity in contract.
 Contract can request schema expansion without owning a second schema emitter.
 Leave the existing bnb and XML macro packages independent.
 
-The extra packages cost release coordination. One feature-gated package is
-still viable if shared edits dominate. The probes measured rebuild scope with
+The extra packages cost release coordination. Revisit the split if shared
+edits dominate. The probes measured rebuild scope with
 stub macros, not build speed or production code generation. No layout makes
 separate macro invocations share a parsed item automatically.
 
