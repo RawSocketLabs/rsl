@@ -231,3 +231,104 @@ fn replay_keeps_a_recoverable_result_and_the_failure_status() {
     assert!(error.contains(saved["problem"].as_str().unwrap()));
     assert!(folder.path().join("partial.png").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn appending_stdout_to_the_plan_or_a_hard_link_is_refused_before_publication() {
+    let folder = folder(&["talk.mp4"]);
+    let saved = save(&folder, &["remux", "talk.mp4", "new.mkv"]);
+    let path = folder.path().join("job.json");
+    let alias = folder.path().join("same");
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    fs::hard_link(&path, &alias).unwrap();
+    for name in [&path, &alias] {
+        for flags in [&[][..], &["--plan"][..]] {
+            let file = fs::OpenOptions::new().append(true).open(name).unwrap();
+            let output = super::rmedia(&["run", "job.json"])
+                .args(flags)
+                .current_dir(folder.path())
+                .stdout(file)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            assert!(
+                String::from_utf8(output.stderr)
+                    .unwrap()
+                    .contains("saved plan")
+            );
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert!(!folder.path().join("new.mkv").exists());
+        }
+    }
+}
+
+#[test]
+fn outcome_keys_are_unique_even_in_nested_arrays_and_after_unescaping() {
+    let folder = folder(&["talk.mp4"]);
+    let plan = save(&folder, &["remux", "talk.mp4", "new.mkv"]).to_string();
+    for (name, shadow) in [
+        ("caveats", r#""caveats":[],"#),
+        ("message", r#""mess\u0061ge":"false","#),
+        ("size", r#""size":0,"#),
+    ] {
+        let key = format!("\"{name}\":");
+        let duplicate = plan.replacen(&key, &format!("{shadow}{key}"), 1);
+        assert_ne!(plan, duplicate);
+        fs::write(folder.path().join("plan.json"), duplicate).unwrap();
+        let (out, error, code) = run_in(&folder, &["run", "plan.json"]);
+        assert_eq!(code, Some(1), "{error}");
+        assert_eq!(out, "");
+        assert!(error.contains("duplicate field"), "{error}");
+        assert!(!folder.path().join("new.mkv").exists());
+    }
+}
+
+#[test]
+fn replay_needs_file_names_and_rejects_excessive_track_lists() {
+    let folder = folder(&["talk.mp4"]);
+    let original = save(
+        &folder,
+        &["extract", "talk.mp4", "video.mp4", "--track", "0"],
+    );
+    for suffix in ["/.", "/"] {
+        let mut plan = original.clone();
+        plan["request"]["destination"] = json!(format!(
+            "{}{suffix}",
+            plan["request"]["destination"].as_str().unwrap()
+        ));
+        assert_ne!(check(&folder, &plan, true).2, Some(0));
+    }
+    let mut plan = original;
+    plan["request"]["task"]["tracks"]["numbers"] = json!(vec![0; 4097]);
+    let (out, error, status) = check(&folder, &plan, false);
+    assert_eq!(status, Some(2));
+    assert_eq!(out, "");
+    assert!(error.contains("4096"), "{error}");
+    assert!(!folder.path().join("video.mp4").exists());
+}
+
+#[test]
+fn positional_arrays_cannot_replace_named_fields() {
+    let folder = folder(&["talk.mp4"]);
+    let plan = save(&folder, &["remux", "talk.mp4", "new.mkv"]);
+    let mut wrong = plan.clone();
+    wrong["source"] = json!([plan["source"]["bytes"], plan["source"]["sha256"]]);
+    assert_eq!(check(&folder, &wrong, true).2, Some(1));
+    let mut wrong = plan;
+    wrong["expected"]["segments"] = Value::Null;
+    assert_eq!(check(&folder, &wrong, true).2, Some(1));
+    let plan = save(&folder, &["hls", "talk.mp4", "vod"]);
+    for (key, a, b) in [
+        ("", "bytes", "end"),
+        ("/end", "ticks", "ticks_per_second"),
+        ("/bytes", "start", "end"),
+    ] {
+        let mut wrong = plan.clone();
+        let pair = wrong
+            .pointer_mut(&format!("/expected/segments/0{key}"))
+            .unwrap();
+        *pair = json!([pair[a], pair[b]]);
+        assert_eq!(check(&folder, &wrong, true).2, Some(1), "{key}");
+    }
+}

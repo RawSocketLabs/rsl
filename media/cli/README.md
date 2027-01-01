@@ -43,7 +43,8 @@ The MP4 clock puts the first visible frame at `.expected.range.start`,
 A saved plan needs a regular input file and UTF-8 names for both paths.
 Use plain `--plan` for pipes. Saving reads every source byte to identify
 the input, including metadata and padding. It never creates the planned
-file or directory. The JSON document is limited to 16 MiB.
+file or directory. The JSON document is limited to 16 MiB and a selection
+may list up to 4,096 track numbers. Every object must have unique field names.
 
 ### Run a saved plan
 

@@ -195,7 +195,7 @@ impl Place {
 
     /// Whether standard output is the source, as after `>>`, so that even a text report would damage it. What can't be
     /// found out is no reason to refuse, and only Unix can tell.
-    fn is_into_source(&self) -> bool {
+    pub(crate) fn is_into_source(&self) -> bool {
         let out = Files::out().and_then(|out| out.metadata());
         let (Ok(out), Ok(source)) = (out, self.metadata()) else {
             return false;

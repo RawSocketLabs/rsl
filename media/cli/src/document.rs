@@ -3,6 +3,7 @@
 mod outcome;
 mod request;
 mod run;
+mod shape;
 
 use std::error::Error;
 use std::fmt::Write as _;

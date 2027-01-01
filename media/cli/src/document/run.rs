@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use super::{Buffer, Document, LIMIT, Mode, Output, Request, Selection, Task};
 use crate::cut::Time;
+use crate::files::Place;
 use crate::{Cli, Command};
 
 /// Check a saved JSON plan and write its output
@@ -47,6 +48,9 @@ struct Header {
 
 impl Run {
     pub(crate) fn run(&self, text: &mut impl Write) -> Result<(), Box<dyn Error>> {
+        if Place::Path(self.file.clone()).is_into_source() {
+            return Err("standard output would be written into the saved plan".into());
+        }
         let document = Document::read(&self.file)?;
         let command = document.request.command(self.plan)?;
         let mut out = Output {
@@ -118,6 +122,7 @@ impl Document<Expected> {
         let invalid =
             |error: serde_json::Error| format!("invalid JSON plan: {}", Plain(&error.to_string()));
 
+        super::shape::check(bytes).map_err(invalid)?;
         let header: Header = serde_json::from_slice(bytes).map_err(invalid)?;
         if header.version != 1 {
             return Err(format!(
@@ -155,6 +160,8 @@ impl Request {
         if !Path::new(&self.input).is_absolute() || !Path::new(&self.destination).is_absolute() {
             return Err("a saved plan needs absolute input and destination paths".into());
         }
+        self.check_names()?;
+        self.check_options()?;
         let mut args = vec![String::from("rmedia")];
         self.task.arguments(&mut args)?;
         if dry_run {

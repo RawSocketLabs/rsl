@@ -125,25 +125,38 @@ impl Request {
     ) -> Result<Self, Box<dyn Error>> {
         let input = name(input, false)?;
         let destination = name(destination, matches!(task, Task::Hls { .. }))?;
-        Ok(Self {
+        let request = Self {
             input,
             destination,
             task,
-        })
+        };
+        request.check_options()?;
+        Ok(request)
+    }
+
+    /// Both MP4 and Matroska readers accept at most 4096 tracks. Do not
+    /// expand a list of repeated indexes into an unbounded set of flags.
+    pub(super) fn check_options(&self) -> Result<(), Box<dyn Error>> {
+        let selection = match &self.task {
+            Task::Extract { tracks, .. } | Task::Hls { tracks, .. } => Some(tracks),
+            Task::Video { copy_audio, .. } => copy_audio.as_ref(),
+            _ => None,
+        };
+        if matches!(selection, Some(Selection::Numbers(numbers)) if numbers.len() > 4096) {
+            return Err(Files::wrong(
+                "a saved plan accepts at most 4096 track numbers",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_names(&self) -> Result<(), Box<dyn Error>> {
+        check_name(&self.input, false)?;
+        check_name(&self.destination, matches!(self.task, Task::Hls { .. }))
     }
 }
 
-fn name(place: &Place, directory: bool) -> Result<String, Box<dyn Error>> {
-    let Place::Path(path) = place else {
-        return Err(Files::wrong(
-            "a JSON plan needs names for both input and output. For pipes use --plan alone",
-        ));
-    };
-    // An absolute path can lose a final "/.". Never turn a name that
-    // requires a directory into one that could create a regular file.
-    let text = path
-        .to_str()
-        .ok_or_else(|| Files::wrong("a JSON plan needs UTF-8 paths"))?;
+fn check_name(text: &str, directory: bool) -> Result<(), Box<dyn Error>> {
     if !directory
         && matches!(
             text.rsplit(path::is_separator).next(),
@@ -154,6 +167,22 @@ fn name(place: &Place, directory: bool) -> Result<String, Box<dyn Error>> {
             "a JSON plan needs a file name here, not a directory",
         ));
     }
+    Ok(())
+}
+
+fn name(place: &Place, directory: bool) -> Result<String, Box<dyn Error>> {
+    let Place::Path(path) = place else {
+        return Err(Files::wrong(
+            "a JSON plan needs names for both input and output. For pipes use --plan alone",
+        ));
+    };
+
+    // An absolute path can lose a final "/.". Never turn a name that
+    // requires a directory into one that could create a regular file.
+    let text = path
+        .to_str()
+        .ok_or_else(|| Files::wrong("a JSON plan needs UTF-8 paths"))?;
+    check_name(text, directory)?;
     path::absolute(path)?
         .into_os_string()
         .into_string()
