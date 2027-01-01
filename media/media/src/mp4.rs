@@ -74,6 +74,12 @@ impl Mp4 {
         })
     }
 
+    /// Metadata containers that can carry playback instructions separately
+    /// from the movie, including inside a track fragment.
+    fn playback_metadata(code: Code) -> bool {
+        matches!(&code.0, b"udta" | b"meta" | b"ilst" | b"----")
+    }
+
     /// Reads everything but the frames.
     pub(crate) fn read(
         input: &mut Input<'_>,
@@ -108,7 +114,13 @@ impl Mp4 {
                 Event::FileType(found) => file_type = Some(found),
                 Event::Movie(found) => movie = Some(found),
                 Event::Track(track) => tracks.push(*track),
-                Event::Samples(found) => samples.push(*found),
+                Event::Samples(found) => {
+                    other_metadata |= found
+                        .other
+                        .iter()
+                        .any(|atom| Self::playback_metadata(atom.code));
+                    samples.push(*found);
+                }
                 Event::Atom(atom) => {
                     if atom.parent.is_none()
                         && atom.code == Code::MDAT
@@ -123,7 +135,7 @@ impl Mp4 {
                     }
                     let mut movie = movie.iter().map(|movie: &Movie| movie.atom.range());
                     let is_inside = movie.any(|moov| moov.contains(&atom.at));
-                    if !is_inside && matches!(&atom.code.0, b"udta" | b"meta" | b"ilst" | b"----") {
+                    if !is_inside && Self::playback_metadata(atom.code) {
                         other_metadata = true;
                     }
                     if let Some(name) = notes.atom(&atom).filter(|_| !is_inside) {
