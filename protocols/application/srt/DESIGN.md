@@ -33,8 +33,27 @@ bytes within each four-byte word. Preserve the raw address without guessing
 its family. Decode stream names after reversing all their words, since a
 multi-byte UTF-8 character can straddle a word boundary.
 
-## 5. Scope
+## 5. Caller and listener
 
-These views do not establish sessions, deliver payloads, correct timestamps
-or process keys. They use the archived Internet-Draft as a versioned description
-of the wire fields. Peer compatibility requires separate playback tests.
+`Call::start` encodes the fixed fields and the extensions once. The
+induction borrows only the first 48 bytes. On receiving a clear HSv5 reply,
+the caller rewrites those fixed fields and includes the extensions in the
+conclusion. Retry the outstanding request without changing the socket,
+cookie or sequence. Only the header timestamp advances.
+
+Draft section 4.3.1 uses the listener's induction socket ID as the destination
+for the conclusion. In a loopback exchange with libSRT 1.5.7 the listener
+echoed the caller's ID, and the reference caller addressed its conclusion
+to zero. Handle that echo separately. Use the final response's socket ID
+for data and reject a zero final ID.
+
+Advertise the 1.5.0 live message format, sender timestamps, late drop and
+the two required legacy bits. The key selector bit means the sender
+understands that field. The caller never offers key material or accepts
+encrypted settings. It takes the greater of the sender and receiver delays
+and limits flow and payload size to the smaller offer. Header sizes assume
+base IPv4 or IPv6 without options. A driver can choose a smaller payload.
+
+A connected UDP socket, elapsed time, fresh random identifiers, retries and
+the total deadline belong to the driver. A packet for another session or
+an unexpected phase cannot move the caller ahead or restart its clock.

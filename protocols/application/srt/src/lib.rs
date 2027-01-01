@@ -5,6 +5,7 @@
 
 extern crate alloc;
 
+mod caller;
 mod feedback;
 pub mod handshake;
 mod wire;
@@ -12,9 +13,10 @@ mod wire;
 use alloc::vec::Vec;
 use core::fmt;
 
+pub use caller::{Call, Caller, Connection};
 pub use feedback::{Ack, Loss, Measurements, Rates};
 
-/// Packet structure errors. No session policy is applied while reading a header.
+/// Packet and session errors. No session policy is applied while reading a header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
@@ -39,6 +41,12 @@ pub enum Error {
     /// Not an unambiguous, nonempty UTF-8 stream name of at most 512 bytes.
     StreamId,
 
+    /// A caller setting or listener response cannot be used by a live sender.
+    Negotiation(&'static str),
+
+    /// The listener declined the call, preserving its rejection code.
+    Rejected(u32),
+
     /// The requested packet buffer cannot be allocated.
     Capacity,
 }
@@ -55,6 +63,8 @@ impl fmt::Display for Error {
             Self::StreamId => {
                 f.write_str("expected an SRT stream name of 1 to 512 UTF-8 bytes without NUL")
             }
+            Self::Negotiation(reason) => write!(f, "cannot start SRT delivery ({reason})"),
+            Self::Rejected(code) => write!(f, "SRT listener rejected the call with code {code}"),
             Self::Capacity => f.write_str("could not reserve space for the SRT packet"),
         }
     }

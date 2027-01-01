@@ -10,11 +10,12 @@ SRT datagrams. The refcheck name is `srt` and the pinned reference is
 
 `Packet::decode` and `Packet::prefix` work on a single UDP payload.
 The caller owns the datagram boundary and the lifetime of all borrowed bytes.
-No sockets, timers, randomness, injection or unsafe code. Keep `no_std + alloc`.
+No sockets, clock reads, randomness, injection or unsafe code. Keep `no_std + alloc`.
 
 - `src/lib.rs` holds the public header, packet, type numbers and errors.
 - `src/wire.rs` maps the two fixed headers to big-endian bitfields.
 - `src/handshake.rs` handles the fixed handshake, extensions and stream names.
+- `src/caller.rs` advances a cleartext sender through the two HSv5 exchanges.
 - `src/feedback.rs` interprets ACKs and compressed NAK entries.
 - [Design](DESIGN.md) records how parsing is separated from session checks.
 

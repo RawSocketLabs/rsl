@@ -78,9 +78,40 @@ response extension. Its two latency fields are in milliseconds. For
 stream identifiers, the text helpers accept one to 512 UTF-8 bytes and
 reserve NUL for end padding. The raw view also preserves other encodings.
 
+## Call a live listener
+
+Use `Call` for one-way cleartext delivery. The driver supplies the local
+address, fresh socket ID and initial sequence number. The fixed values below
+make the example repeatable. The stream ID is public and optional.
+
+```rust
+use core::time::Duration;
+use srt::{Call, Packet};
+
+let call = Call::default().latency_ms(150).stream_id("studio/main");
+call.validate()?; // Can run before opening a socket.
+let mut caller = call.start("127.0.0.1".parse().unwrap(), 42, 71)?;
+let mut bytes = Vec::new();
+caller.request(Duration::ZERO).unwrap().write(&mut bytes)?;
+assert_eq!(bytes.len(), 64);
+
+// After loss, send the same request with the current clock.
+let retry = caller.request(Duration::from_millis(250)).unwrap();
+assert_eq!(retry.timestamp, 250_000);
+assert_eq!(retry.payload, Packet::decode(&bytes)?.payload);
+# Ok::<(), srt::Error>(())
+```
+
+Pass replies from the selected listener to `caller.receive(&packet)`.
+On `Ok(true)`, send the next request or take the negotiated parameters
+from `caller.connection()`. On `Ok(false)`, keep waiting with the same
+deadline. A rejection carries the listener's reason code. Use a finite
+connection timeout and keep the same monotonic clock for data and control.
+Encrypted sessions, file transfers and rendezvous are outside this caller.
+
 ## Reference
 
-The layout follows sections 3 and 3.2.4–5 and Appendix A of the
+The layout follows sections 3, 4.3.1 and 4.4 and Appendix A of the
 [September 2021 SRT draft](https://www.ietf.org/archive/id/draft-sharabayko-srt-01.txt).
 The individual draft expired. Use the repository's pinned copy for the field
 definitions and test the required features with the intended peer.

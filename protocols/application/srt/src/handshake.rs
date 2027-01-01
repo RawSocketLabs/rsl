@@ -217,14 +217,20 @@ impl<'a> Extension<'a> {
     /// the caller's output unchanged.
     //~ models ietf-sharabayko-srt#3.2.1.3
     pub fn append_stream_id(name: &str, output: &mut Vec<u8>) -> Result<(), Error> {
-        if name.is_empty() || name.len() > 512 || name.as_bytes().contains(&0) {
-            return Err(Error::StreamId);
-        }
+        Self::validate_stream_id(name)?;
         let mut storage = [0; 512];
         let data = &mut storage[..name.len().next_multiple_of(4)];
         data[..name.len()].copy_from_slice(name.as_bytes());
         reverse_words(data);
         Extension { kind: SID, data }.append(output)
+    }
+
+    /// Validate without allocating a packet or opening a transport.
+    pub(crate) fn validate_stream_id(name: &str) -> Result<(), Error> {
+        if name.is_empty() || name.len() > 512 || name.as_bytes().contains(&0) {
+            return Err(Error::StreamId);
+        }
+        Ok(())
     }
 }
 
