@@ -161,6 +161,10 @@ impl Cues {
             return Err(Fault::Text);
         }
 
+        if self.format == SubtitleFormat::SubRip && text.lines().any(looks_like_timing) {
+            return Err(Fault::TimingLine);
+        }
+
         let start = (pts / MS).max(self.window.start);
         let end = (end / MS).min(self.window.end);
         if start >= end {
@@ -192,6 +196,33 @@ impl Cues {
             .ok_or(Fault::Size)?;
         Ok(())
     }
+}
+
+/// Some readers start another cue even without a blank line or number.
+/// Allow ordinary arrows, but reject clock pairs including loose spacing,
+/// signed fields and either decimal separator.
+fn looks_like_timing(line: &str) -> bool {
+    fn clock(mut s: &str) -> bool {
+        for part in 0..3 {
+            s = s.trim_start();
+            s = s.strip_prefix(['+', '-']).unwrap_or(s);
+            let tail = s.trim_start_matches(|c: char| c.is_ascii_digit());
+            if tail.len() == s.len() {
+                return false;
+            }
+            if part == 2 {
+                return true;
+            }
+            let Some(rest) = tail.trim_start().strip_prefix(':') else {
+                return false;
+            };
+            s = rest;
+        }
+        false
+    }
+
+    line.split_once("-->")
+        .is_some_and(|(left, right)| clock(left) && clock(right))
 }
 
 impl SubtitleFormat {

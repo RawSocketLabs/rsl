@@ -97,6 +97,10 @@ pub enum SubtitleFault {
     /// The body is invalid or would split one stored cue into several.
     #[error("expected nonempty UTF-8 subtitle text without NUL or blank lines")]
     Text,
+
+    /// A line in the payload could be parsed as the next cue.
+    #[error("a line of subtitle text looks like SubRip timing, try WebVTT instead")]
+    TimingLine,
 }
 
 /// A validated extraction of one subtitle track. Plans can be written
@@ -166,7 +170,8 @@ impl Selection<'_> {
     /// A [range](Selection::range) clips cues at both ends and shifts
     /// them to the start of the range. Keep initial gaps and overlaps.
     /// Both formats use UTF-8 and LF line endings. `SubRip` keeps the text
-    /// as supplied. `WebVTT` treats it as literal text, including any tags.
+    /// as supplied and rejects lines that look like cue times. `WebVTT`
+    /// treats the payload as literal text, including any tags.
     /// Planning scans the complete segment without retaining the cue list.
     ///
     /// # Errors
@@ -248,7 +253,23 @@ impl Selected {
                 Event::Segment(s) if s.end.is_some_and(|end| end > self.len) => {
                     return Err(damaged(self.len));
                 }
-                Event::Element(e) if matches!(e.id, Id::INFO | Id::TRACKS) => {
+                // The reader reports unhandled elements verbatim. A block
+                // seen this way is misplaced and would lose a cue.
+                Event::Element(e)
+                    if matches!(
+                        e.id,
+                        Id::INFO
+                            | Id::TRACKS
+                            | Id::TRACK_ENTRY
+                            | Id::BLOCK
+                            | Id::BLOCK_GROUP
+                            | Id::SIMPLE_BLOCK
+                            | Id::BLOCK_DURATION
+                            | Id::BLOCK_ADDITIONS
+                            | Id::CODEC_STATE
+                            | Id::DISCARD_PADDING
+                    ) =>
+                {
                     return Err(damaged(e.at));
                 }
                 _ => (),
@@ -302,8 +323,13 @@ impl<To> SubtitlePlan<To> {
     }
 
     fn copy(&self, out: impl Write, path: &Path) -> Result<(), Error> {
-        let actual = self.selected.scan(BufWriter::new(out), path)?;
-        if actual != self.totals {
+        let mut buffer = BufWriter::new(out);
+        let result = self.selected.scan(&mut buffer, path);
+
+        // Only scan may flush. A drop after a short write and a terminal
+        // error must not retry the unwritten suffix.
+        let _ = buffer.into_parts();
+        if result? != self.totals {
             return Err(Error::new(
                 Action::Copy,
                 self.selected.from.name(),
@@ -326,7 +352,7 @@ impl<To> SubtitlePlan<To> {
         )?;
         writeln!(
             f,
-            "takes subtitles from track {} of {from}, first starts at {}, latest end at {}",
+            "subtitles from track {} of {from}, first cue at {}, last end at {}",
             self.track(),
             Time(self.first()),
             Time(self.end())

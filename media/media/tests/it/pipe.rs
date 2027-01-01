@@ -342,6 +342,13 @@ fn check_the_original_after_the_last_write_too() {
 
 #[test]
 fn a_buffered_copy_stops_after_the_first_write_error() {
+    let source = media::open(Clip::path("talk.mp4")).unwrap();
+    let plan = source.plan_as(Container::Matroska).unwrap();
+    stops_on_error(|sink| source.write_original(sink));
+    stops_on_error(|sink| plan.write(sink));
+}
+
+pub(super) fn stops_on_error(write: impl FnOnce(&mut dyn Write) -> Result<(), Error>) {
     /// Short first write, then a one-off failure. A retry would succeed.
     #[derive(Default)]
     struct FailOnce {
@@ -366,20 +373,11 @@ fn a_buffered_copy_stops_after_the_first_write_error() {
         }
     }
 
-    let source = media::open(Clip::path("talk.mp4")).unwrap();
-    let plan = source.plan_as(Container::Matroska).unwrap();
-    for original in [false, true] {
-        let mut sink = FailOnce::default();
-        let result = if original {
-            source.write_original(&mut sink)
-        } else {
-            plan.write(&mut sink)
-        };
-        assert!(is_io(
-            &result.unwrap_err(),
-            Action::Write,
-            IoErrorKind::BrokenPipe
-        ));
-        assert_eq!((sink.calls, sink.written), (2, 7));
-    }
+    let mut sink = FailOnce::default();
+    assert!(is_io(
+        &write(&mut sink).unwrap_err(),
+        Action::Write,
+        IoErrorKind::BrokenPipe
+    ));
+    assert_eq!((sink.calls, sink.written), (2, 7));
 }

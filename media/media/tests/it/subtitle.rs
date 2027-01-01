@@ -87,6 +87,7 @@ fn delayed_overlapping_cues_keep_millisecond_boundaries_and_unicode() {
         )
     );
     assert_eq!(text(&vtt), text(&vtt.clone()));
+    crate::pipe::stops_on_error(|sink| vtt.write(sink));
 }
 
 #[test]
@@ -218,9 +219,35 @@ fn bad_text_or_framing_at_the_end_prevents_any_plan() {
             Fault::Block
         );
     }
+    let bare = element(&[0xa1], b"\x81\x00\x14\x00lost");
+    assert_eq!(refused(&with(bare)), Fault::Segment);
     let mut partial = with(cue(20, 15, b"oops"));
     partial.0.pop();
     assert_eq!(refused(&partial), Fault::Segment);
+}
+
+#[test]
+fn a_time_line_inside_the_payload_cannot_start_a_second_cue() {
+    for body in [
+        "first\n00:00:02,000 --> 00:00:03,000\nlast",
+        "  +0:0:2.0-->0:0:3.0\rlast",
+    ] {
+        let clip = movie(&[track()], 1_000_000, 0, &[cue(0, 10, body.as_bytes())]);
+        let error = plan(&clip, SubtitleFormat::SubRip).unwrap_err();
+        assert!(matches!(
+            error.kind,
+            ErrorKind::Refused {
+                reason: Refusal::Subtitle {
+                    kind: Fault::TimingLine,
+                    ..
+                },
+                ..
+            }
+        ));
+        let vtt = plan(&clip, SubtitleFormat::WebVtt).unwrap();
+        assert_eq!(vtt.cues(), 1);
+        assert!(text(&vtt).contains("--&gt;"));
+    }
 }
 
 #[test]
