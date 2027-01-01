@@ -167,3 +167,61 @@ fn every_split_of_a_pipeline_including_crlf_and_binary_data() {
         }
     }
 }
+
+//~ models rfc2326#3.1
+//~ models rfc7826#4.1
+#[test]
+fn numeric_version_controls_whether_a_length_can_hide_a_frame() {
+    for token in ["RTSP/01.00", "rtsp/1.0", "rTsP/001.000"] {
+        for length in ["12", "4294967296", "9999999999999999999999999999"] {
+            let head = format!("{token} 304 Not Modified\r\nContent-Length: {length}\r\n\r\n");
+            let bytes = [head.as_bytes(), PACKET].concat();
+            let (Item::Message(msg), rest) = Item::parse(&bytes).unwrap() else {
+                panic!()
+            };
+            assert_eq!(msg.version, Version::V1);
+            assert_eq!(msg.body, []);
+            assert_eq!(rest, PACKET);
+            let mut input = bytes.as_slice();
+            let mut decoder = Decoder::new();
+            assert_eq!(decoder.feed(&mut input), Ok(Some(Item::Message(msg))));
+            assert_eq!(input, PACKET);
+        }
+    }
+    let (Item::Message(reply), rest) =
+        Item::parse(b"rTSp/02.0 304 Status\r\nContent-Length: 1\r\n\r\nA$").unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(reply.version, Version::V2);
+    assert_eq!(reply.body, b"A");
+    assert_eq!(rest, b"$");
+    let (Item::Message(msg), _) = Item::parse(b"OPTIONS * rtsp/0012.03\r\n\r\n").unwrap() else {
+        panic!()
+    };
+    assert_eq!(msg.version, Version::Other("rtsp/0012.03"));
+    assert!(
+        msg.line
+            .encode(msg.version, &[], &[])
+            .unwrap()
+            .starts_with(b"OPTIONS * RTSP/12.3\r\n")
+    );
+}
+
+#[test]
+fn v2_output_obeys_status_specific_body_and_reason_rules() {
+    let line = Line::Response {
+        status: 200,
+        reason: "",
+    };
+    assert_eq!(line.encode(Version::V2, &[], &[]), Err(Error::StartLine));
+    assert!(line.encode(Version::V1, &[], &[]).is_ok());
+    for status in [301, 302, 304] {
+        let reply = Line::Response {
+            status,
+            reason: "Status",
+        };
+        assert_eq!(reply.encode(Version::V2, &[], b"z"), Err(Error::Length));
+        assert!(reply.encode(Version::V2, &[], &[]).is_ok());
+    }
+}

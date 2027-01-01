@@ -34,4 +34,4 @@ Use `cargo test -p rtsp` for examples, byte vectors and every split of a
 pipeline. `tests/adversarial.rs` checks invalid input and the exact size limits.
 Use `cargo clippy -p rtsp --all-targets -- -D warnings` and the workspace
 format check. The pinned text is available through
-`uv run scripts/standards.py fetch rfc2326 rfc7826`. Keep it outside Git.
+`uv run scripts/standards.py fetch rfc2068 rfc2326 rfc7826`. Keep it outside Git.

@@ -57,8 +57,11 @@ The framing follows [RFC 2326](https://www.rfc-editor.org/rfc/rfc2326)
 sections 4, 6, 7 and 10.12 and [RFC 7826](https://www.rfc-editor.org/rfc/rfc7826)
 sections 5, 14 and 20.2.2. Both versions use an explicit octet count, zero if
 absent, and four-byte prefixes for interleaved packets. RTSP/1.0 informational,
-204 and 304 replies end at the empty line. Unknown method and version tokens
-are retained. Header order and repeated fields are available through `Headers`.
+204 and 304 replies end at the empty line. Version numbers compare numerically,
+including zero-padded forms on input, following RFC 2326 section 3.1,
+[RFC 2068 section 3.1](https://www.rfc-editor.org/rfc/rfc2068#section-3.1)
+and RFC 7826 section 4.1. Output uses unpadded version numbers. Unknown method
+and version tokens are retained on input. Header order and repeated fields are available through `Headers`.
 
 This implementation accepts CRLF and single-line UTF-8 fields. It rejects
 folded fields, transfer codings, repeated lengths, heads over 16 KiB and

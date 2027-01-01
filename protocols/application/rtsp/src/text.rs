@@ -20,20 +20,44 @@ pub enum Version<'a> {
 }
 
 impl<'a> Version<'a> {
+    fn has_prefix(raw: &str) -> bool {
+        raw.as_bytes()
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"RTSP/"))
+    }
+
+    //~ models rfc2326#3.1
+    //~ models rfc2068#3.1
+    //~ models rfc7826#4.1
+    fn numbers(raw: &'a str) -> Result<(&'a str, &'a str), Error> {
+        // The components have no machine-integer limit.
+        fn significant(s: &str) -> &str {
+            match s.trim_start_matches('0') {
+                "" => "0",
+                other => other,
+            }
+        }
+
+        if !Self::has_prefix(raw) {
+            return Err(Error::StartLine);
+        }
+        let (major, minor) = raw[5..].split_once('.').ok_or(Error::StartLine)?;
+        if !digits(major) || !digits(minor) {
+            return Err(Error::StartLine);
+        }
+
+        Ok((significant(major), significant(minor)))
+    }
+
     fn parse(raw: &'a str) -> Result<Self, Error> {
         match raw {
             "RTSP/1.0" => Ok(Self::V1),
             "RTSP/2.0" => Ok(Self::V2),
-            _ => {
-                let (major, minor) = raw
-                    .strip_prefix("RTSP/")
-                    .and_then(|s| s.split_once('.'))
-                    .ok_or(Error::StartLine)?;
-                if !digits(major) || !digits(minor) {
-                    return Err(Error::StartLine);
-                }
-                Ok(Self::Other(raw))
-            }
+            _ => match Self::numbers(raw)? {
+                ("1", "0") => Ok(Self::V1),
+                ("2", "0") => Ok(Self::V2),
+                _ => Ok(Self::Other(raw)),
+            },
         }
     }
 
@@ -175,7 +199,7 @@ impl<'a> Line<'a> {
     fn parse(s: &'a str) -> Result<(Self, Version<'a>), Error> {
         let (first, tail) = s.split_once(' ').ok_or(Error::StartLine)?;
         let (second, third) = tail.split_once(' ').ok_or(Error::StartLine)?;
-        let (line, version) = if first.starts_with("RTSP/") {
+        let (line, version) = if Version::has_prefix(first) {
             if second.len() != 3 || !digits(second) {
                 return Err(Error::StartLine);
             }
@@ -271,7 +295,7 @@ impl<'a> Headers<'a> {
 
     //~ models rfc2326#12.14
     //~ models rfc7826#18.17
-    fn length(self) -> Result<usize, Error> {
+    fn length(self, ignore: bool) -> Result<usize, Error> {
         let mut length = None;
         for line in self.raw.split_terminator("\r\n") {
             let (name, value) = field(line).ok_or(Error::Header)?;
@@ -285,10 +309,13 @@ impl<'a> Headers<'a> {
                 if length.is_some() || !digits(value) {
                     return Err(Error::Length);
                 }
-                length = Some(value.parse::<usize>().map_err(|_| Error::BodyTooLong)?);
+                length = Some(value);
             }
         }
-        Ok(length.unwrap_or(0))
+        match length {
+            Some(raw) if !ignore => raw.parse().map_err(|_| Error::BodyTooLong),
+            _ => Ok(0),
+        }
     }
 }
 
@@ -317,10 +344,7 @@ impl<'a> Message<'a> {
         let headers = Headers {
             raw: rest.strip_suffix("\r\n").ok_or(Error::Header)?,
         };
-        let mut length = headers.length()?;
-        if line.no_body(version) {
-            length = 0;
-        }
+        let length = headers.length(line.no_body(version))?;
         if length > MAX_BODY {
             return Err(Error::BodyTooLong);
         }
@@ -351,13 +375,38 @@ impl Line<'_> {
     ) -> Result<Vec<u8>, Error> {
         self.check()?;
         let version = Version::parse(version.as_str())?;
-        if self.no_body(version) && !body.is_empty() {
+        if version == Version::V2 && matches!(self, Self::Response { reason: "", .. }) {
+            return Err(Error::StartLine);
+        }
+
+        // RFC 7826 sections 5.3 and 17.3.2, 17.3.3 and 17.3.5. Accept
+        // the length on input to consume unexpected data, never send it.
+        let bodyless = self.no_body(version)
+            || (version == Version::V2
+                && matches!(
+                    self,
+                    Self::Response {
+                        status: 301 | 302 | 304,
+                        ..
+                    }
+                ));
+        if bodyless && !body.is_empty() {
             return Err(Error::Length);
         }
         if body.len() > MAX_BODY {
             return Err(Error::BodyTooLong);
         }
-        let ver = version.as_str();
+        let normalized;
+        let ver = if let Version::Other(raw) = version {
+            if raw.len() > MAX_HEAD {
+                return Err(Error::HeadTooLong);
+            }
+            let (major, minor) = Version::numbers(raw)?;
+            normalized = alloc::format!("RTSP/{major}.{minor}");
+            normalized.as_str()
+        } else {
+            version.as_str()
+        };
         let mut head = match self {
             Self::Request { method, target } => {
                 let method = method.as_str();
@@ -399,7 +448,7 @@ impl Line<'_> {
             head.push_str(value);
             head.push_str("\r\n");
         }
-        if !self.no_body(version) {
+        if !bodyless {
             let _ = write!(head, "Content-Length: {}\r\n", body.len());
         }
         head.push_str("\r\n");
