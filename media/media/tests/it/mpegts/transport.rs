@@ -369,30 +369,66 @@ fn classic_mac_language_codes_are_reported_when_lost() {
 }
 
 #[test]
-fn a_truncated_unused_picture_set_cannot_be_repeated_in_band() {
-    let track = with_record(|record| {
-        let setup = Setup::new(record).unwrap();
-        let count = 8 + setup.sets[0].bytes.len();
-        let end = count + 3 + setup.sets[1].bytes.len();
-
+fn a_broken_unused_picture_set_cannot_be_repeated_in_band() {
+    for pps in [
         // PPS 1 names SPS 0 and ends after the two identifiers.
-        record[count] += 1;
-        record.splice(end..end, [0, 2, 0x68, 0x58]);
-    });
-    let original = source(track);
-    let selected = original.keep([0]);
-    for error in [
-        selected.prepare_h264().unwrap_err(),
-        selected.plan_as(TS).unwrap_err(),
+        &[0, 2, 0x68, 0x58][..],
+        // A complete PPS followed by two zero bytes and an escape byte.
+        &[0, 7, 0x68, 0x5a, 0xe3, 0xcb, 0, 0, 3],
     ] {
-        assert!(matches!(
-            error.kind,
-            ErrorKind::Refused {
-                track: Some(0),
-                reason: Refusal::H264(_)
-            }
-        ));
+        let track = with_record(|record| {
+            let setup = Setup::new(record).unwrap();
+            let count = 8 + setup.sets[0].bytes.len();
+            let end = count + 3 + setup.sets[1].bytes.len();
+
+            record[count] += 1;
+            record.splice(end..end, pps.iter().copied());
+        });
+        let original = source(track);
+        let selected = original.keep([0]);
+        for error in [
+            selected.prepare_h264().unwrap_err(),
+            selected.plan_as(TS).unwrap_err(),
+        ] {
+            assert!(matches!(
+                error.kind,
+                ErrorKind::Refused {
+                    track: Some(0),
+                    reason: Refusal::H264(_) | Refusal::TransportPicture
+                }
+            ));
+        }
     }
+}
+
+#[test]
+fn only_slice_data_can_end_in_escaped_zero_padding() {
+    let padded = with_record(|record| {
+        let size = u16::from_be_bytes([record[6], record[7]]);
+        let end = 8 + usize::from(size);
+        record[6..8].copy_from_slice(&(size + 3).to_be_bytes());
+        record.splice(end..end, [0, 0, 3]);
+    });
+    assert_eq!(refused(padded), Refusal::TransportPicture);
+
+    // Retain the exact bytes of a CABAC slice padded with a zero word.
+    let mut track = video();
+    let sample = &mut track.samples[0].body;
+    let mut start = 0;
+    loop {
+        let size = u32::from_be_bytes(sample[start..start + 4].try_into().unwrap());
+        let next = start + 4 + usize::try_from(size).unwrap();
+        if next == sample.len() {
+            assert_eq!(sample[start + 4] & 31, 5);
+            sample[start..start + 4].copy_from_slice(&(size + 3).to_be_bytes());
+            sample.extend_from_slice(&[0, 0, 3]);
+            break;
+        }
+        start = next;
+    }
+    let original = source(track);
+    assert!(original.keep([0]).prepare_h264().is_ok());
+    assert!(original.plan_as(TS).is_ok());
 }
 
 #[test]

@@ -37,6 +37,14 @@ impl<'a> Avc<'a> {
         let mut pictures = 0;
         for unit in &setup.sets {
             Self::check(unit.bytes)?;
+
+            // Parameter sets must end in the byte containing rbsp_stop_one_bit.
+            // A final escape after two zeros hides zero padding from the raw
+            // last-byte check. Only CABAC slices can carry such zero words.
+            //~ models itu-t-h264#7.3.2.11
+            if unit.bytes.ends_with(&[0, 0, 3]) {
+                return Err(Refusal::TransportPicture);
+            }
             match unit.kind {
                 Kind::SequenceSet if unit.importance != 0 => sequences += 1,
                 Kind::PictureSet if unit.importance != 0 => pictures += 1,
