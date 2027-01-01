@@ -61,40 +61,97 @@ impl Plan<Container> {
         sender: &mut Sender,
         initial_timestamp: u32,
         datagram_bytes: u16,
-        send: impl FnMut(Duration, &rtp::Prepared<'_>) -> io::Result<()>,
+        mut send: impl FnMut(Duration, &rtp::Prepared<'_>) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        let limit = Mp2t::capacity(usize::from(datagram_bytes)) * Packet::SIZE;
+        let mut out = Vec::new();
+        self.scheduled_transport(
+            limit,
+            ErrorKind::Mp2tBudget(datagram_bytes),
+            |due, ticks, bytes| {
+                let group = Mp2t::new(initial_timestamp.wrapping_add(ticks), bytes)?;
+                let pending = group.prepare(sender, &mut out)?;
+                send(due, &pending)?;
+                pending.sent();
+                Ok(())
+            },
+        )
+    }
+
+    /// Deliver groups of complete MPEG-TS packets on the program clock.
+    /// The callback receives elapsed time from the first byte and unframed
+    /// transport bytes. Supply your own clock, wait and transport. Use
+    /// [`Self::send_mp2t`] for RTP headers and sequence tracking.
+    ///
+    /// `payload_bytes` counts only transport bytes. Each group fits within
+    /// this limit, starts with a sync byte and ends before a new program
+    /// clock reference. For example, 1316 fits seven 188-byte packets.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # std::env::set_current_dir("tests/clips")?;
+    /// use media::{Container, Kind};
+    ///
+    /// let plan = media::open("talk.mp4")?.only(Kind::Video).plan_as(Container::MpegTs)?;
+    /// let mut stream = Vec::new();
+    /// plan.send_mpeg_ts(1316, |due, bytes| {
+    ///     if stream.is_empty() {
+    ///         assert!(due.is_zero());
+    ///     }
+    ///     assert_eq!(bytes.len() % 188, 0);
+    ///     stream.extend_from_slice(bytes);
+    ///     Ok(())
+    /// })?;
+    /// assert_eq!(stream.len() as u64, plan.result().size());
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Requires a prepared MPEG-TS plan and at least 188 payload bytes.
+    /// A source change, clock or callback failure stops delivery. A new
+    /// call starts at the first group even after a partial send.
+    pub fn send_mpeg_ts(
+        &self,
+        payload_bytes: u16,
+        mut send: impl FnMut(Duration, &[u8]) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        let limit = usize::from(payload_bytes) / Packet::SIZE * Packet::SIZE;
+        self.scheduled_transport(
+            limit,
+            ErrorKind::TransportBudget(payload_bytes),
+            |due, _, bytes| Ok(send(due, bytes)?),
+        )
+    }
+
+    /// Apply the same plan and source guards to both delivery methods.
+    fn scheduled_transport(
+        &self,
+        limit: usize,
+        too_small: ErrorKind,
+        send: impl FnMut(Duration, u32, &[u8]) -> Result<(), ErrorKind>,
     ) -> Result<(), Error> {
         let failed = |kind| Error::new(Action::Stream, self.from.name(), kind);
         let (Container::MpegTs, Some(Prepared::Copied(spool))) = (&self.to, &self.prepared) else {
             return Err(failed(ErrorKind::Mp2tPlan));
         };
-        let limit = Mp2t::capacity(usize::from(datagram_bytes)) * Packet::SIZE;
         if limit == 0 {
-            return Err(failed(ErrorKind::Mp2tBudget(datagram_bytes)));
+            return Err(failed(too_small));
         }
 
         let source = self.from.open().map_err(failed)?;
-        deliver(
-            spool,
-            self.result().size(),
-            sender,
-            initial_timestamp,
-            limit,
-            send,
-        )
-        .map_err(failed)?;
+        deliver(spool, self.result().size(), limit, send).map_err(failed)?;
         self.from.check(&source).map_err(failed)
     }
 }
 
 /// Scan ahead with an independent cursor. Even a very large interval
-/// requires just two read buffers and reusable payload and datagram buffers.
+/// requires just two read buffers and one reusable payload buffer.
 fn deliver(
     spool: &Spool,
     size: u64,
-    sender: &mut Sender,
-    initial_timestamp: u32,
     limit: usize,
-    mut send: impl FnMut(Duration, &rtp::Prepared<'_>) -> io::Result<()>,
+    mut send: impl FnMut(Duration, u32, &[u8]) -> Result<(), ErrorKind>,
 ) -> Result<(), ErrorKind> {
     let mut scan = BufReader::with_capacity(super::BUFFER, spool.read());
     let mut packets = BufReader::with_capacity(super::BUFFER, spool.read());
@@ -102,7 +159,6 @@ fn deliver(
     let mut next = || next_clock(&mut scan, &mut cursor, size);
     let mut clock = Clock::new(next()?, next()?).ok_or(ErrorKind::Mp2tClock(0))?;
     let mut payload = vec![0; limit];
-    let mut out = Vec::with_capacity(limit + rtp::Header::SIZE);
     let mut at = 0;
     while at < size {
         // A clock sample is inside its packet. Time the sync byte using
@@ -119,10 +175,7 @@ fn deliver(
         }
         let n = usize::try_from(end - at).map_or(limit, |n| n.min(limit));
         packets.read_exact(&mut payload[..n])?;
-        let group = Mp2t::new(initial_timestamp.wrapping_add(ticks), &payload[..n])?;
-        let pending = group.prepare(sender, &mut out)?;
-        send(due, &pending)?;
-        pending.sent();
+        send(due, ticks, &payload[..n])?;
         at += n as u64;
     }
     Ok(())

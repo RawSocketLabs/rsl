@@ -280,12 +280,16 @@ pub enum ErrorKind {
     TransportRange,
 
     /// Only a complete, prepared MPEG transport stream has a delivery clock.
-    #[error("MP2T requires a plan for MPEG-TS output")]
+    #[error("scheduled transport requires a plan for MPEG-TS output")]
     Mp2tPlan,
 
     /// Even a single 188-byte transport packet needs a twelve-byte RTP header.
     #[error("RTP needs at least 200 bytes per MP2T datagram, got {0}")]
     Mp2tBudget(u16),
+
+    /// Each scheduled message must fit a complete transport packet.
+    #[error("MPEG-TS needs at least 188 payload bytes per message, got {0}")]
+    TransportBudget(u16),
 
     /// The prepared single-program stream lost a usable program clock.
     #[error("invalid MPEG-TS delivery clock at byte {0}")]

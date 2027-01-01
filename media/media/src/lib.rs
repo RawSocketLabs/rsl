@@ -97,6 +97,7 @@
 //! It checks message framing and sequence activation without simulating decoder buffers.
 //! It refuses setup changes, gaps, trims, timestamp rounding, and frame intervals over 700 ms.
 //!
+//! Use [`Plan::send_mpeg_ts`] for timed groups of complete transport packets.
 //! To deliver this same transport over RTP, call [`Plan::send_mp2t`] on the
 //! unnamed plan. Each datagram comes with its deadline relative to the first
 //! one. The caller controls waiting, the transport and successful sends.

@@ -24,6 +24,7 @@ fn compare(plan: &Plan<Container>, budget: u16) -> Vec<Duration> {
     let mut sequence = sender.next_sequence();
     let mut times = Vec::new();
     let mut clocks = Vec::new();
+    let mut groups = Vec::new();
     plan.send_mp2t(&mut sender, FIRST, budget, |due, pending| {
         let datagram = pending.bytes();
         assert!(datagram.len() <= usize::from(budget));
@@ -47,6 +48,7 @@ fn compare(plan: &Plan<Container>, budget: u16) -> Vec<Duration> {
                 clocks.push((index * 188 + 10, pcr.ticks(), nanos));
             }
         }
+        groups.push(packet.payload.len());
         times.push(due);
         Ok(())
     })
@@ -57,6 +59,20 @@ fn compare(plan: &Plan<Container>, budget: u16) -> Vec<Duration> {
     assert_eq!(sender.octet_count() as usize, stream.len());
     assert_eq!(times[0], Duration::ZERO);
     assert!(times.windows(2).all(|t| t[1] > t[0]));
+
+    // Leaving off the 12-byte header must preserve every byte and deadline.
+    let mut raw = Vec::new();
+    let mut at = 0;
+    plan.send_mpeg_ts(budget - 12, |due, bytes| {
+        assert_eq!(bytes, &stream[at..at + bytes.len()]);
+        assert_eq!(bytes.len(), groups[raw.len()]);
+        at += bytes.len();
+        raw.push(due);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(at, stream.len());
+    assert_eq!(raw, times);
 
     // Reconstruct PCR instants from the scheduled sync bytes, using the
     // previous interval's rate for the ten bytes before the sample.
@@ -129,6 +145,19 @@ fn a_refused_send_never_commits_the_failed_packet() {
     assert_eq!(sender.packet_count(), 1);
     assert_eq!(sender.octet_count(), 188);
     assert_eq!(sender.next_sequence(), 0);
+
+    let mut calls = 0;
+    let refused = plan
+        .send_mpeg_ts(189, |_, bytes| {
+            calls += 1;
+            assert_eq!(bytes.len(), 188);
+            Err(io::Error::other("closed"))
+        })
+        .unwrap_err();
+    assert_eq!(refused.action, Action::Stream);
+    assert!(matches!(refused.kind, ErrorKind::Io(_)));
+    assert_eq!(calls, 1);
+    compare(&plan, 201);
 }
 
 #[test]
@@ -142,6 +171,12 @@ fn incompatible_plans_budgets_and_changed_sources_fail_before_the_first_packet()
         .unwrap_err();
     assert!(matches!(err.kind, ErrorKind::Mp2tPlan));
     let plan = source.only(Kind::Video).plan_as(TS).unwrap();
+    let err = other.send_mpeg_ts(188, |_, _| panic!()).unwrap_err();
+    assert!(matches!(err.kind, ErrorKind::Mp2tPlan));
+    for budget in [0, 12, 187] {
+        let err = plan.send_mpeg_ts(budget, |_, _| panic!()).unwrap_err();
+        assert!(matches!(err.kind, ErrorKind::TransportBudget(b) if b == budget));
+    }
     for budget in [0, 12, 199] {
         let err = plan
             .send_mp2t(&mut sender, 0, budget, |_, _| panic!())
@@ -163,5 +198,7 @@ fn incompatible_plans_budgets_and_changed_sources_fail_before_the_first_packet()
     let err = plan
         .send_mp2t(&mut sender, 0, 1328, |_, _| panic!())
         .unwrap_err();
+    assert!(matches!(err.kind, ErrorKind::Changed));
+    let err = plan.send_mpeg_ts(1316, |_, _| panic!()).unwrap_err();
     assert!(matches!(err.kind, ErrorKind::Changed));
 }

@@ -39,7 +39,8 @@ and makes thumbnails of video and images.
   leading x264 identification message on output. The driver writes packets to a temporary file during
   planning. `Prepared` keeps
   a remux distinct from a video encode even though both replay from a spool.
-  `Plan<Container>::send_mp2t` schedules this spool as RTP/AVP MP2T. Two bounded readers scan
+  `Plan<Container>::send_mpeg_ts` schedules groups of whole transport packets from this spool.
+  `send_mp2t` adds RTP/AVP MP2T framing on the same schedule. Two bounded readers scan
   clocks and copy packets. `plan/mp2t/clock.rs` interpolates from the last byte of each PCR base
   (offset 10 in its packet) under H.222.0 §2.4.2.3. The RFC 2250 timestamp applies to the
   group's first transport byte. Only a successful callback advances `rtp::Sender`.
