@@ -350,14 +350,15 @@ def check_opus(rmedia, folder, addresses, gst):
                   f" {skip}+{tail} hidden, {heard.shape[1]} audible samples per channel", flush=True)
 
 
-def make_aac(path, rate, channels):
-    """Write an exact second of a deterministic two-level test signal."""
+def make_aac(path, rate, channels, seconds):
+    """Write a deterministic two-level signal with a known presentation duration."""
+    length = rate * seconds
     with av.open(path, "w", format="mp4", options={"movie_timescale":str(rate)}) as writer:
         stream = writer.add_stream("aac", rate=rate)
         stream.codec_context.layout = "mono" if channels == 1 else "stereo"
         stream.codec_context.bit_rate = channels * 64_000
-        for i in range(0, rate, 1024):
-            tick = np.arange(i, min(i + 1024, rate))
+        for i in range(0, length, 1024):
+            tick = np.arange(i, min(i + 1024, length))
             data = np.array([np.where(tick % (97 + j * 6) < 31, 0.125, -0.0625)
                              for j in range(channels)], dtype=np.float32)
             frame = av.AudioFrame.from_ndarray(data, format="fltp", layout=stream.codec_context.layout.name)
@@ -371,17 +372,20 @@ def make_aac(path, rate, channels):
 
 
 def check_aac(rmedia, folder, addresses, gst):
-    sources = [CLIPS / "talk.mp4"]
-    for rate, count in [(44_100, 2), (48_000, 2), (44_100, 1)]:
+    # Four seconds exposes a 48 kHz clock on a 44.1 kHz track even with
+    # 150 ms of scheduling jitter. It also spans the first report interval.
+    sources = [(CLIPS / "talk.mp4", 48_000, 1, 2)]
+    for rate, count, seconds in [(44_100, 2, 4), (48_000, 2, 1), (44_100, 1, 1)]:
         path = folder / f"test-{rate}-{count}.mp4"
-        make_aac(path, rate, count)
-        sources.append(path)
-    for source in sources:
+        make_aac(path, rate, count, seconds)
+        sources.append((path, rate, count, seconds))
+    for source, rate, count, seconds in sources:
         with av.open(source) as reader:
             audio = reader.streams.audio[0]
             codec = audio.codec_context
             config = codec.extradata
-            rate, count = codec.sample_rate, codec.channels
+            assert (codec.sample_rate, codec.channels) == (rate, count)
+            assert audio.duration == seconds * rate
             assert audio.time_base == Fraction(1, rate)
             audible = audio.duration
             original = [(packet.pts, bytes(packet)) for packet in reader.demux(audio) if packet.size]
@@ -421,6 +425,8 @@ def check_aac(rmedia, folder, addresses, gst):
                 frame, = decoder.decode(av.Packet(packet[16:]))
                 assert frame.samples == 1024
                 decoded.append(channels(frame, rate))
+            if seconds >= 4:
+                assert len(reports) >= 2
             check_reports(packets, reports, zero, rate)
             sound = np.concatenate(decoded, axis=1)
             assert sound.shape == (count, len(original) * 1024)

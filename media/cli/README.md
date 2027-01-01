@@ -743,7 +743,8 @@ per address family.
 
 Use `--aac` to compare mono and stereo at 44.1 and 48 kHz. It checks the SDP, raw
 access unit bytes, sample timestamps and decoded audio after applying the source
-trims. Allow about 6 seconds per address family.
+trims. The four-second stereo clip checks the 44.1 kHz clock across a periodic sender
+report. Allow about 9 seconds per address family.
 
 `--opus` checks the SDP, whole packets, sampling instants and decoded samples against
 the Ogg files. The inputs cover mono, stereo, both trims and an untrimmed stream with
