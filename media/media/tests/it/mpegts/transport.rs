@@ -369,6 +369,62 @@ fn classic_mac_language_codes_are_reported_when_lost() {
 }
 
 #[test]
+fn the_record_and_sps_cannot_agree_on_a_reserved_profile_field() {
+    for (field, value) in [(2, 1), (2, 2), (2, 0x20), (1, 0), (3, 19), (3, 63)] {
+        let track = with_record(|record| {
+            assert_eq!(&record[1..4], &[100, 0, 21]);
+            assert_eq!(&record[9..12], &[100, 0, 21]);
+            record[field] = value;
+            record[field + 8] = value;
+        });
+        let original = source(track);
+        let selected = original.keep([0]);
+        for error in [
+            selected.prepare_h264().unwrap_err(),
+            selected.plan_as(TS).unwrap_err(),
+        ] {
+            assert!(matches!(
+                error.kind,
+                ErrorKind::Refused {
+                    track: Some(0),
+                    reason: Refusal::TransportPicture
+                }
+            ));
+        }
+    }
+}
+
+#[test]
+fn export_checks_claimed_constraints_against_each_slice() {
+    for (flags, permitted) in [(0x08, true), (0x10, false)] {
+        let track = with_record(|record| {
+            record[2] = flags;
+            record[10] = flags;
+        });
+        assert_eq!(source(track).keep([0]).prepare_h264().is_ok(), permitted);
+    }
+
+    // The third picture of talk.mp4 is a B picture.
+    let mut clip = Clip::load("talk.mp4");
+    let at = clip
+        .0
+        .windows(4)
+        .position(|bytes| bytes == b"avcC")
+        .unwrap()
+        + 4;
+    clip.0[at + 2] |= 4;
+    clip.0[at + 10] |= 4;
+    let source = media::spool(&clip.0[..]).unwrap();
+    assert!(matches!(
+        source.keep([0]).prepare_h264().unwrap_err().kind,
+        ErrorKind::Refused {
+            reason: Refusal::TransportPicture,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn a_broken_unused_picture_set_cannot_be_repeated_in_band() {
     for pps in [
         // PPS 1 names SPS 0 and ends after the two identifiers.

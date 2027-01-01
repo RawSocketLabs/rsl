@@ -31,6 +31,9 @@ impl<'a> Avc<'a> {
     pub(super) fn new(record: &'a [u8], view: &View, target: Target) -> Result<Self, Refusal> {
         let setup = Setup::new(record)?;
         let profile = [record[1], record[2], record[3]];
+        if !Self::profile_fields(profile) {
+            return Err(Refusal::TransportPicture);
+        }
         let mut sets = Sets::new();
         let mut size = 7;
         let mut sequences = 0;
@@ -97,6 +100,35 @@ impl<'a> Avc<'a> {
         })
     }
 
+    /// Only advertise ordinary single-view AVC profiles. Check the fields
+    /// that are repeated verbatim in the program descriptor and in SDP.
+    /// This does not certify encoder bit rate or decoder buffer conformance.
+    //~ models itu-t-h264#7.4.2.1
+    //~ models rfc6184#8.1
+    const fn profile_fields([id, flags, level]: [u8; 3]) -> bool {
+        if flags & 3 != 0 {
+            return false;
+        }
+
+        // Level 1b uses level 1.1 with constraint_set3_flag in the
+        // original profiles and level_idc 9 in the High family.
+        let original = matches!(id, 66 | 77 | 88);
+        if !matches!(level, 10..=13 | 20..=22 | 30..=32 | 40..=42 | 50..=52 | 60..=62)
+            && (original || level != 9)
+        {
+            return false;
+        }
+        match id {
+            66 => flags & 0x0c == 0 && (level == 11 || flags & 0x10 == 0),
+            77 | 88 => level == 11 || flags & 0x10 == 0,
+            100 => flags & 0xe0 == 0,
+            110 => flags & 0xe4 == 0,
+            122 | 244 => flags & 0xec == 0,
+            44 => flags == 0x10,
+            _ => false,
+        }
+    }
+
     /// Check slice headers, including those of multi-slice pictures.
     /// No entropy decoding or motion compensation is needed.
     //~ models itu-t-h264#7.4.1.2
@@ -129,7 +161,15 @@ impl<'a> Avc<'a> {
                 }
                 Kind::Slice | Kind::IdrSlice if !filler => {
                     let slice = self.sets.slice(&unit)?;
-                    if delimiter.is_some_and(|aud| !Self::permits(aud[1] >> 5, slice.kind))
+
+                    // Do not announce an intra-only or B-free stream while
+                    // forwarding contradictory slice types.
+                    let [profile, flags, _] = self.profile;
+                    let intra = !matches!(profile, 66 | 77 | 88) && flags & 0x10 != 0;
+                    let no_b = profile == 66 || flags & 0x84 != 0;
+                    if (intra && slice.kind != SliceKind::I)
+                        || (no_b && slice.kind == SliceKind::B)
+                        || delimiter.is_some_and(|aud| !Self::permits(aud[1] >> 5, slice.kind))
                         || slice.redundant != 0
                         || (slice.idr.is_some()
                             && (unit.importance == 0 || slice.kind != SliceKind::I))
@@ -284,5 +324,35 @@ impl<'a> Messages<'a> {
             None if !hrd || (picture.idr.is_none() && !self.recovery) => Ok(None),
             _ => Err(Refusal::TransportPicture),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Avc;
+
+    #[test]
+    fn level_1b_and_profile_specific_constraints() {
+        for id in [66, 77, 88] {
+            assert!(Avc::profile_fields([id, 0x10, 11]));
+            assert!(!Avc::profile_fields([id, 0x10, 12]));
+            assert!(!Avc::profile_fields([id, 0, 9]));
+        }
+        for id in [100, 110, 122, 244] {
+            assert!(Avc::profile_fields([id, 0x10, 9]));
+            assert!(!Avc::profile_fields([id, 0x80, 11]));
+        }
+        for id in [66, 77, 88, 100, 110, 122, 244] {
+            assert_eq!(
+                Avc::profile_fields([id, 8, 30]),
+                matches!(id, 77 | 88 | 100 | 110)
+            );
+            assert_eq!(
+                Avc::profile_fields([id, 4, 30]),
+                matches!(id, 77 | 88 | 100)
+            );
+        }
+        assert!(Avc::profile_fields([44, 0x10, 30]));
+        assert!(!Avc::profile_fields([44, 0, 30]));
     }
 }

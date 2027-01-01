@@ -88,6 +88,9 @@
 //! Each sample must contain one progressive picture with square pixels. The first must be
 //! an IDR. The writer inserts access unit delimiters where missing and repeats the stream
 //! configuration before IDR pictures. It reads slice headers without decoding the image.
+//! Export accepts single-view profiles from H.264 Annex A. It checks the profile and
+//! level fields, reserved bits and intra-only or B-free claims against slice types.
+//! It does not certify the encoder's bitrate or decoder buffer conformance.
 //! Buffering periods must reference the picture's sequence and have in-band HRD settings.
 //! The writer can move a standalone buffering period ahead of the x264 encoder identifier.
 //! It checks message framing and sequence activation without simulating decoder buffers.
