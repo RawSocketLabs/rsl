@@ -875,6 +875,22 @@ in SETUP. `--packet-bytes` limits an RTP packet, excluding the four bytes of
 RTSP framing. H.264 can be fragmented. Each audio packet must fit whole.
 This one-shot command does not save or replay a file job.
 
+### Check RTSP playback locally
+
+```sh
+cargo build -p media-cli
+uv run media/scripts/rtspcheck.py target/debug/rmedia --gstreamer --ipv6
+```
+
+Each client starts a fresh server on a loopback port. FFprobe checks packet
+timing, decoded frame counts and audio payload hashes for H.264, AAC-LC and
+Opus. It can leave the first H.264 timestamp unset. The check compares every
+other timestamp, including reordered pictures and variable-length Opus packets.
+`--gstreamer` also sends the stream through `rtspsrc` and the matching depayloader.
+PyAV decodes the received video for comparison with every picture in the source.
+The audio bytes must match the original packets including the trimmed samples.
+`--ipv6` repeats the checks on IPv6 loopback. Omit either optional flag if unavailable.
+
 ## Read from a pipe, or write into one
 
 `-` stands for either:
