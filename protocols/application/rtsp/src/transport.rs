@@ -44,6 +44,10 @@ impl Channels {
                 unicast = true;
                 continue;
             }
+            // Only RECORD gives append a meaning. This server only plays.
+            if parameter.eq_ignore_ascii_case("append") {
+                continue;
+            }
             let (name, value) = parameter.split_once('=')?;
             let value = value.trim();
             if pair.is_none() && name.trim().eq_ignore_ascii_case("interleaved") {

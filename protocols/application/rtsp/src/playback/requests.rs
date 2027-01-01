@@ -36,15 +36,16 @@ impl Playback<'_> {
         if session.is_some_and(|id| self.channels.is_none() || id != self.id) {
             return Ok(SESSION);
         }
-        if body {
-            return Ok(match method {
-                Method::GetParameter | Method::SetParameter => {
-                    Decision::Refuse(451, "Parameter Not Understood")
-                }
-                _ => Decision::Refuse(415, "Unsupported Media Type"),
-            });
-        }
         Ok(match method {
+            Method::Announce
+            | Method::Record
+            | Method::Redirect
+            | Method::Other(_)
+            | Method::PlayNotify => UNKNOWN,
+            Method::GetParameter | Method::SetParameter if body => {
+                Decision::Refuse(451, "Parameter Not Understood")
+            }
+            _ if body => Decision::Refuse(415, "Unsupported Media Type"),
             Method::Options => Decision::Options,
             Method::Describe if !accepts_sdp(headers) => Decision::Refuse(406, "Not Acceptable"),
             Method::Describe => Decision::Describe,
@@ -62,8 +63,6 @@ impl Playback<'_> {
             Method::Pause if headers.single("Range")?.is_some() => UNSUPPORTED,
             Method::Pause => Decision::Pause,
             Method::Teardown => Decision::Teardown,
-            Method::Other(_) | Method::PlayNotify => UNKNOWN,
-            _ => Decision::Refuse(405, "Method Not Allowed"),
         })
     }
 
@@ -88,23 +87,24 @@ impl Playback<'_> {
             if begin == "now" || end == "now" || end.contains(';') {
                 return Ok(UNSUPPORTED);
             }
-            let Some(start) = point(begin).or_else(|| begin.is_empty().then_some(Duration::ZERO))
-            else {
+            let zero = (Duration::ZERO, "");
+            let limit = (self.duration, "");
+            let Some(start) = point(begin).or_else(|| begin.is_empty().then_some(zero)) else {
                 return Ok(RANGE);
             };
-            if start >= self.duration {
+            if start >= limit {
                 return Ok(RANGE);
             }
             if !end.is_empty() {
                 return Ok(match point(end) {
-                    Some(stop) if stop > start && stop <= self.duration => UNSUPPORTED,
+                    Some(stop) if stop > start && stop <= limit => UNSUPPORTED,
                     _ => RANGE,
                 });
             }
             if begin.is_empty() {
                 return Ok(RANGE);
             }
-            if self.state != State::Ready || !start.is_zero() {
+            if self.state != State::Ready || start != zero {
                 return Ok(UNSUPPORTED);
             }
         }
@@ -112,10 +112,10 @@ impl Playback<'_> {
     }
 }
 
-/// Round fractions up to the next nanosecond so a sub-nanosecond
-/// request cannot accidentally become a request to start at zero.
+/// Keep all significant digits after nanoseconds. For equal durations,
+/// comparing these decimal tails lexically gives exact bounds checks.
 //~ models rfc2326#3.6
-fn point(value: &str) -> Option<Duration> {
+fn point(value: &str) -> Option<(Duration, &str)> {
     fn digits(value: &str) -> Option<u64> {
         value
             .bytes()
@@ -139,9 +139,9 @@ fn point(value: &str) -> Option<Duration> {
     }
     let width = fraction.len().min(9);
     let (head, tail) = fraction.split_at(width);
-    let nanos = digits(head).unwrap_or(0) * 10u64.pow(u32::try_from(9 - width).ok()?)
-        + u64::from(tail.bytes().any(|b| b != b'0'));
-    Duration::from_secs(seconds).checked_add(Duration::from_nanos(nanos))
+    let nanos = digits(head).unwrap_or(0) * 10u64.pow(u32::try_from(9 - width).ok()?);
+    let time = Duration::from_secs(seconds).checked_add(Duration::from_nanos(nanos))?;
+    Some((time, tail.trim_end_matches('0')))
 }
 
 fn decimal(s: &str, expected: &str) -> bool {

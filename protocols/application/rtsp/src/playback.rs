@@ -173,7 +173,7 @@ impl Playback<'_> {
         }
 
         //~ models rfc2326#12.4
-        if matches!(decision, Decision::Refuse(405 | 455, _)) {
+        if matches!(decision, Decision::Refuse(455, _)) {
             let track = target.strip_prefix(self.base) == Some(TRACK);
             fields.push(("Allow", if track { PUBLIC } else { PRESENTATION }));
         }

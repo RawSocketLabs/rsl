@@ -198,7 +198,7 @@ fn choose_the_first_usable_unicast_transport_without_redirecting() {
     let first = ("Transport", "RTP/AVP;unicast;client_port=6000-6001");
     let second = (
         "transport",
-        "RTP/AVP;multicast, RTP/AVP/TCP;unicast;mode=\"PLAY\";interleaved=254",
+        "RTP/AVP;multicast, RTP/AVP/TCP;unicast;mode=\"PLAY\";interleaved=254;append",
     );
     exchange(
         &mut play,
@@ -246,7 +246,24 @@ fn the_request_must_name_the_right_session_and_presentation() {
     );
     exchange(&mut play, Method::Play, BASE, &[SESSION], START, 454);
     exchange(&mut play, Method::Other("PRIVATE"), BASE, &[], START, 501);
-    let reply = exchange(&mut play, Method::Record, BASE, &[], START, 405);
+    exchange(&mut play, Method::Record, BASE, &[], START, 501);
+    let announce = Line::Request {
+        method: Method::Announce,
+        target: BASE,
+    }
+    .encode(
+        Version::V1,
+        &[("CSeq", "9"), ("Content-Type", "application/sdp")],
+        SDP,
+    )
+    .unwrap();
+    let reply = play.respond(message(&announce), START).unwrap();
+    assert!(matches!(
+        message(&reply).line,
+        Line::Response { status: 501, .. }
+    ));
+    setup(&mut play);
+    let reply = exchange(&mut play, Method::Pause, BASE, &[SESSION], START, 455);
     let allows_setup = |reply: &[u8]| {
         message(reply)
             .headers
@@ -257,9 +274,8 @@ fn the_request_must_name_the_right_session_and_presentation() {
             .any(|s| s == "SETUP")
     };
     assert!(!allows_setup(&reply));
-    let reply = exchange(&mut play, Method::Record, MEDIA, &[], START, 405);
+    let reply = exchange(&mut play, Method::Pause, MEDIA, &[SESSION], START, 455);
     assert!(allows_setup(&reply));
-    setup(&mut play);
     exchange(&mut play, Method::Play, BASE, &[], START, 454);
     exchange(
         &mut play,
@@ -310,6 +326,9 @@ fn unsupported_operations_leave_the_session_at_the_same_packet() {
         ("npt=-", 457),
         ("npt=0-2.00200000001", 457),
         ("npt=2.002-", 457),
+        ("npt=2.0019999999-", 456),
+        ("npt=1.00000000001-1.000000000010", 457),
+        ("npt=1.00000000001-1.0000000000101", 456),
         ("npt=1-0.5", 457),
         ("npt=00:60:0-", 457),
         ("npt=0:00:000-", 457),
