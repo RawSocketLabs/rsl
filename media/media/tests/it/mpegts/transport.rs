@@ -486,6 +486,8 @@ fn a_broken_unused_picture_set_cannot_be_repeated_in_band() {
     for pps in [
         // PPS 1 names SPS 0 and ends after the two identifiers.
         &[0, 2, 0x68, 0x58][..],
+        // PPS 1 enables CABAC and redundant picture counts together.
+        &[0, 4, 0x68, 0x5b, 0x8f, 0x60],
         // A complete PPS followed by two zero bytes and an escape byte.
         &[0, 7, 0x68, 0x5a, 0xe3, 0xcb, 0, 0, 3],
     ] {

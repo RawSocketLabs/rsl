@@ -2,8 +2,8 @@
 //! Preserve all coded bytes, including emulation prevention and SEI messages.
 
 use media_h264::{
-    Entropy, Interlacing, Kind, Mix, Scaling, SequenceSet, Sets, Setup, SizeLen, Slice, SliceKind,
-    Unit, Units,
+    Entropy, Interlacing, Kind, Mix, PictureSet, SequenceSet, Sets, Setup, SizeLen, Slice,
+    SliceKind, Unit, Units,
 };
 use media_mpegts::AvcAccessUnit;
 use media_picture::Layout;
@@ -70,9 +70,14 @@ impl<'a> Avc<'a> {
             || pictures == 0
             || sequences == 0
             || sequences != sets.sequences().count()
-            || pictures != sets.check_pictures()?
+            || pictures != sets.pictures().len()
         {
             return Err(Refusal::TransportPicture);
+        }
+        for picture in sets.pictures() {
+            if !Self::permits_picture(profile, picture?) {
+                return Err(Refusal::TransportPicture);
+            }
         }
         for sequence in sets.sequences() {
             if [sequence.profile, sequence.constraints, sequence.level] != profile
@@ -166,30 +171,25 @@ impl<'a> Avc<'a> {
         }
     }
 
-    /// Apply picture constraints only to activated sets (H.264 Annex A.2).
-    /// Checking slice types alone would miss non-IDR I pictures.
-    fn permits_slice(slice: &Slice) -> bool {
-        let sequence = &slice.sequence;
-        let picture = &slice.picture;
-        let id = sequence.profile;
-        let flags = sequence.constraints;
+    /// All pictures share the advertised profile. Check even unused sets
+    /// because they are repeated before each IDR (H.264 §7.4.1.2.1, Annex A.2).
+    fn permits_picture([id, flags, _]: [u8; 3], picture: &PictureSet) -> bool {
         let baseline = id == 66 || flags & 0x80 != 0;
         let main = id == 77 || flags & 0x40 != 0;
         let extended = id == 88 || flags & 0x20 != 0;
-        if (Self::intra(sequence) && slice.idr.is_none())
-            || ((baseline || flags & 4 != 0) && slice.kind == SliceKind::B)
-            || ((baseline || extended || id == 44) && picture.entropy != Entropy::Cavlc)
-            || (baseline && (picture.is_weighted || picture.mix != Mix::Even))
-            || ((main || !matches!(id, 66 | 88)) && picture.has_redundant)
-        {
-            return false;
-        }
-        if matches!(id, 66 | 77 | 88) {
-            return !picture.has_eight
-                && picture.chroma_offsets[0] == picture.chroma_offsets[1]
-                && picture.scaling == Scaling::FLAT;
-        }
-        true
+        let cavlc = baseline || extended || id == 44;
+        let allows_redundant = !main && matches!(id, 66 | 88);
+        (!cavlc || picture.entropy == Entropy::Cavlc)
+            && (!baseline || (!picture.is_weighted && picture.mix == Mix::Even))
+            && (allows_redundant || !picture.has_redundant)
+            && (!matches!(id, 66 | 77 | 88) || !picture.has_extension)
+    }
+
+    /// Checking slice types alone would miss non-IDR I pictures.
+    fn permits_slice(slice: &Slice) -> bool {
+        let sequence = &slice.sequence;
+        let no_b = sequence.profile == 66 || sequence.constraints & 0x84 != 0;
+        (!Self::intra(sequence) || slice.idr.is_some()) && (!no_b || slice.kind != SliceKind::B)
     }
 
     /// Check slice headers, including those of multi-slice pictures.
