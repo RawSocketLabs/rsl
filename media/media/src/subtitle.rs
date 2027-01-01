@@ -247,7 +247,17 @@ fn misplaced(event: &Event) -> Option<u64> {
             | Id::TRACK_TIMESTAMP_SCALE
             | Id::DEFAULT_DURATION
             | Id::CONTENT_ENCODINGS
+            | Id::CONTENT_ENCODING
+            | Id::CONTENT_ENCODING_SCOPE
+            | Id::CONTENT_ENCODING_TYPE
+            | Id::CONTENT_COMPRESSION
+            | Id::CONTENT_COMP_ALGO
+            | Id::CONTENT_COMP_SETTINGS
             | Id::BLOCK_ADDITION_MAPPING
+            | Id::BLOCK_ADD_ID_VALUE
+            | Id::BLOCK_ADD_ID_TYPE
+            | Id::BLOCK_ADD_ID_NAME
+            | Id::BLOCK_ADD_ID_EXTRA_DATA
             | Id::BLOCK_MORE
             | Id::BLOCK_ADD_ID
             | Id::BLOCK_ADDITIONAL

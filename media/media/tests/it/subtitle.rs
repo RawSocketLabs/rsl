@@ -383,6 +383,37 @@ fn named_output_checks_the_source_and_never_overwrites() {
 }
 
 #[test]
+fn every_layer_of_a_stripped_header_must_reach_the_reader() {
+    let settings = element(&[0x42, 0x55], b"NO ");
+    let compression = element(
+        &[0x50, 0x34],
+        &[element(&[0x42, 0x54], &[3]), settings.clone()].concat(),
+    );
+    let step = element(&[0x62, 0x40], &compression);
+    let packing = element(&[0x6d, 0x80], &step);
+    let source = |data| {
+        movie(
+            &[[track(), data].concat()],
+            1_000_000,
+            0,
+            &[cue(10, 30, b"entry")],
+        )
+    };
+    let valid = plan(&source(packing.clone()), SubtitleFormat::WebVtt).unwrap();
+    assert!(text(&valid).ends_with("NO entry\n\n"));
+
+    // An empty list leaves ContentEncoding beside its former parent.
+    // A shortened compression likewise exposes the stripped bytes.
+    let mut empty = packing.clone();
+    empty[9] = 0;
+    let mut short = packing;
+    short[29] -= u8::try_from(settings.len()).unwrap();
+    for malformed in [empty, short, compression, settings] {
+        assert_eq!(refused(&source(malformed)), Fault::Segment);
+    }
+}
+
+#[test]
 fn restore_stripped_headers_before_validating_and_counting_text() {
     let compression = element(
         &[0x50, 0x34],
