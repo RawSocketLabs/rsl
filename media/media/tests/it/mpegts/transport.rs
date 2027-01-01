@@ -781,7 +781,11 @@ fn delivery_rejects_protection_information_on_an_avc1_track() {
 
 #[test]
 fn delivery_checks_the_original_picture_ranges_before_copying() {
-    let clip = Movie::new(30_000, [video()]).clip().patch(b"mdat", b"free");
+    let mut clip = Movie::new(30_000, [video()]).clip().patch(b"mdat", b"free");
+
+    // Leave enough media data to satisfy the total budget. Neither
+    // offset points into that body, even though the pictures are intact.
+    clip.0.extend(atom(*b"mdat", &vec![0; clip.0.len()]));
     delivery_refuses(&clip, &Refusal::DamagedVideo);
 
     let mut track = video();
