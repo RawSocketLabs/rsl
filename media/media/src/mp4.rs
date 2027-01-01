@@ -50,6 +50,18 @@ impl Mp4 {
     /// At most one MiB of byte ranges for checking packet destinations.
     const MAX_MEDIA_RANGES: usize = 65_536;
 
+    /// Payload budget for a copied track. The top-level bodies are disjoint
+    /// and contained in this file, so their total cannot exceed its size.
+    pub(crate) fn media_bytes(&self) -> Option<u64> {
+        Some(
+            self.media
+                .as_ref()?
+                .iter()
+                .map(|body| body.end - body.start)
+                .sum(),
+        )
+    }
+
     /// Whether the entire nonempty sample is in a single media data body.
     /// Do not trust offsets into atom headers or other metadata.
     pub(crate) fn contains_media(&self, sample: &Range<u64>) -> bool {

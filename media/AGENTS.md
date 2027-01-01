@@ -55,8 +55,9 @@ and makes thumbnails of video and images.
   Refuse disabled tracks, unplaced nonzero starts, sample encryption signals, auxiliary
   data, conflicting `mdhd`, `tkhd`, `mvhd` or `mehd` durations, any `iTunSMPB`
   marker in `moov` and separate metadata outside it. Check each sample against the
-  top-level media data bodies retained in `Mp4`. Inspection continues without this
-  index beyond 65,536 nonempty bodies.
+  top-level media data bodies retained in `Mp4` and cap the cumulative payload
+  at their total before staging. Inspection continues without this index beyond
+  65,536 nonempty bodies.
   `Selection::prepare_opus` in `media/src/ogg/stream.rs` stages a complete Ogg Opus
   track for direct RTP. It checks every packet and page position without the recovery
   heuristics used for decoding. Each packet gets its own timestamp on the 48 kHz

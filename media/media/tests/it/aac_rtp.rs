@@ -408,13 +408,13 @@ fn the_range_index_is_bounded_without_preventing_inspection() {
     ));
 }
 
-fn fragmented_audio() -> Clip {
+fn fragmented_audio(interval: Duration) -> Clip {
     let clip = Movie::new(48_000, [mono(&[1024, 1024])]).clip();
     let source = media::spool(&clip.0[..]).unwrap();
     let mut bytes = Vec::new();
     source
         .plan_as(media::Container::Mp4 {
-            fragments: Some(Duration::from_secs(1)),
+            fragments: Some(interval),
         })
         .unwrap()
         .write(&mut bytes)
@@ -424,7 +424,7 @@ fn fragmented_audio() -> Clip {
 
 #[test]
 fn fragment_duration_and_first_decode_time_must_agree_with_playback() {
-    let clip = fragmented_audio();
+    let clip = fragmented_audio(Duration::from_secs(1));
     let plain = prepare(&clip).unwrap();
     assert_eq!((plain.start_trim(), plain.end_trim()), (0, 0));
     let cutoff = Clip(clip.0.clone()).rewrite(&[b"moov", b"mvex", b"mehd"], |body| {
@@ -444,7 +444,7 @@ fn sample_encryption_information_overrides_a_plain_audio_entry() {
     use crate::clip::{TABLES, words};
 
     let table = Movie::new(48_000, [mono(&[1024, 1024])]).clip();
-    let fragment = fragmented_audio();
+    let fragment = fragmented_audio(Duration::from_secs(1));
     for (name, details, reason) in [
         (*b"senc", words(&[0, 2]), Refusal::Encrypted),
         (
@@ -480,4 +480,72 @@ fn sample_encryption_information_overrides_a_plain_audio_entry() {
             );
         }
     }
+}
+
+#[test]
+fn a_missing_final_fragment_is_not_a_complete_track() {
+    let mut clip = fragmented_audio(Duration::from_millis(1)).rewrite(
+        &[b"moov", b"trak", b"mdia", b"mdhd"],
+        |body| {
+            body[16..20].fill(0);
+        },
+    );
+    assert!(prepare(&clip).is_ok());
+    let second = clip
+        .0
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| *w == b"moof")
+        .nth(1)
+        .unwrap()
+        .0;
+    clip.0.truncate(second - 4);
+    assert!(matches!(prepare(&clip), Err(ErrorKind::AacPresentation)));
+
+    // In a streaming initialization segment the only nonzero duration
+    // may be mehd. A movie-wide duration suffices for a single track.
+    let clip = clip
+        .rewrite(&[b"moov", b"mvhd"], |body| body[16..20].fill(0))
+        .rewrite(&[b"moov", b"trak", b"tkhd"], |body| body[20..24].fill(0));
+    assert!(matches!(prepare(&clip), Err(ErrorKind::AacPresentation)));
+}
+
+#[test]
+fn only_rounding_can_make_the_track_header_longer() {
+    let on = |ticks: u32| {
+        Movie::new(1000, [mono(&[1024])])
+            .clip()
+            .rewrite(&[b"moov", b"trak", b"tkhd"], |body| {
+                body[20..24].copy_from_slice(&ticks.to_be_bytes());
+            })
+    };
+    assert!(prepare(&on(22)).is_ok());
+    for wrong in [21, 23] {
+        assert!(matches!(
+            prepare(&on(wrong)),
+            Err(ErrorKind::AacPresentation)
+        ));
+    }
+    let mut movie = Movie::new(1000, [mono(&[1024]), Strip::video(1000, [500])]).clip();
+    movie = movie.rewrite(&[b"moov", b"mvhd"], |body| {
+        body[16..20].copy_from_slice(&500_u32.to_be_bytes());
+    });
+    assert!(prepare(&movie).is_ok());
+}
+
+#[test]
+fn repeated_chunks_cannot_multiply_the_spooled_payload() {
+    let clip = Movie::new(48_000, [mono(&[1024; 64])]).clip();
+    assert!(prepare(&clip).is_ok());
+    let repeated = clip
+        .rewrite(
+            &[b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stco"],
+            |body| {
+                let (offsets, tail) = body[8..].as_chunks_mut::<4>();
+                assert_eq!(tail, []);
+                offsets.fill(offsets[0]);
+            },
+        )
+        .rewrite(&[b"mdat"], |body| body.truncate(7));
+    assert!(matches!(prepare(&repeated), Err(ErrorKind::AacPayloadSize)));
 }

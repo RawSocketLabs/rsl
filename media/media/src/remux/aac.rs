@@ -127,7 +127,8 @@ impl Selection<'_> {
     /// Refuses disabled tracks, conflicting media durations, `iTunSMPB` in
     /// the movie (even unrelated metadata), separate metadata outside it,
     /// samples outside media data or more than 65,536 nonempty top-level
-    /// media data boxes. Fails if staging a frame fails or the source changes.
+    /// media data boxes. The total payload must fit the media data in the file.
+    /// Fails if staging a frame fails or the source changes.
     pub fn prepare_aac(&self) -> Result<AacStream, Error> {
         AacStream::prepare(self)
             .map_err(|kind| Error::new(Action::Stream, self.source().origin().name(), kind))
@@ -186,27 +187,9 @@ impl AacStream {
         if lane.clock().ticks_per_second() != setup.rate {
             return Err(ErrorKind::AacRtpTiming);
         }
-        let (before, after) = Self::timing(&lane, first.setup, audio.duration)?;
-
-        // A shorter movie or track header can stop playback independently
-        // of mdhd and elst. Compare in the two original clocks, before
-        // rounding. Zero and unknown durations cannot establish a cutoff.
+        let (before, after) = Self::timing(stored, &lane, first.setup, audio.duration)?;
         let audible = packets * u64::from(Self::FRAME_SAMPLES) - before - after;
-        let movie_scale = u128::from(stored.movie.clock.ticks_per_second());
-        for ticks in [
-            stored.movie.duration,
-            stored.movie.fragment_duration,
-            audio.presentation_duration,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if ticks != 0
-                && u128::from(ticks) * u128::from(setup.rate) < u128::from(audible) * movie_scale
-            {
-                return Err(ErrorKind::AacPresentation);
-            }
-        }
+        Self::presentation(stored, audio.presentation_duration, audible, setup.rate)?;
         if stored.other_metadata {
             return Err(ErrorKind::AacGapless);
         }
@@ -220,7 +203,7 @@ impl AacStream {
         }
         drop(moov);
         let mut input = Input::new(file, source.size(), 1 << 18);
-        let staged = Self::stage(stored, &lane, &mut input);
+        let staged = Self::stage(&lane, &mut input);
         from.check(input.reading())?;
         let (spool, minimum) = staged?;
         Ok(Self {
@@ -236,9 +219,42 @@ impl AacStream {
         })
     }
 
+    /// Movie and track headers can independently limit playback. A longer
+    /// interval also indicates missing samples unless another track can
+    /// account for it. Permit rounding up to the next movie tick.
+    fn presentation(
+        stored: &Mp4,
+        track: Option<u64>,
+        audible: u64,
+        rate: u32,
+    ) -> Result<(), ErrorKind> {
+        let movie = &stored.movie;
+        let only = stored.tracks.len() == 1;
+        let span = u128::from(audible) * u128::from(movie.clock.ticks_per_second());
+        let rate = u128::from(rate);
+        for (duration, exact) in [
+            (movie.duration, only),
+            (movie.fragment_duration, only),
+            (track, true),
+        ] {
+            if let Some(ticks @ 1..) = duration {
+                let end = u128::from(ticks) * rate;
+                if end < span || (exact && end - span >= rate) {
+                    return Err(ErrorKind::AacPresentation);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Keep decoding and playback extents separate. A short last sample
     /// duration and a finite edit may describe the same trailing padding.
-    fn timing(lane: &Lane<'_>, setup: u32, declared: Option<u64>) -> Result<(u64, u64), ErrorKind> {
+    fn timing(
+        stored: &Mp4,
+        lane: &Lane<'_>,
+        setup: u32,
+        declared: Option<u64>,
+    ) -> Result<(u64, u64), ErrorKind> {
         let invalid = || ErrorKind::AacRtpTiming;
         let begin = lane
             .packets()
@@ -246,6 +262,7 @@ impl AacStream {
             .and_then(|p| p.dts)
             .ok_or_else(invalid)?;
         let mut end = begin;
+        let mut remaining = stored.media_bytes().ok_or(ErrorKind::AacMediaData)?;
         for (i, packet) in lane.packets().enumerate() {
             if packet.setup != setup {
                 return Err(ErrorKind::AacRtpConfig);
@@ -260,6 +277,20 @@ impl AacStream {
                 return Err(invalid());
             }
             end = end.checked_add_unsigned(duration).ok_or_else(invalid)?;
+
+            // Count the full copy before creating a spool. Repeated chunk
+            // offsets can otherwise multiply a small file many times.
+            let mut ranges = packet.payload.ranges();
+            let range = ranges
+                .next()
+                .filter(|_| ranges.len() == 0)
+                .ok_or_else(invalid)?;
+            if !stored.contains_media(&range) {
+                return Err(ErrorKind::AacMediaData);
+            }
+            remaining = remaining
+                .checked_sub(range.end - range.start)
+                .ok_or(ErrorKind::AacPayloadSize)?;
         }
 
         // A zero mdhd duration can mean the track was not complete when
@@ -293,11 +324,7 @@ impl AacStream {
         Ok((start.abs_diff(begin), encoded - stop.abs_diff(begin)))
     }
 
-    fn stage(
-        stored: &Mp4,
-        lane: &Lane<'_>,
-        input: &mut Input<'_>,
-    ) -> Result<(Spool, u16), ErrorKind> {
+    fn stage(lane: &Lane<'_>, input: &mut Input<'_>) -> Result<(Spool, u16), ErrorKind> {
         let mut out = BufWriter::new(tempfile::tempfile_in(Spool::folder())?);
         let mut minimum = 0;
         for packet in lane.packets() {
@@ -305,9 +332,6 @@ impl AacStream {
             let Some(range) = ranges.next().filter(|_| ranges.len() == 0) else {
                 return Err(ErrorKind::AacRtpTiming);
             };
-            if !stored.contains_media(&range) {
-                return Err(ErrorKind::AacMediaData);
-            }
             let size =
                 usize::try_from(range.end - range.start).map_err(|_| ErrorKind::AacRtpTiming)?;
             let datagram = AacHbr::datagram_len(size)?;

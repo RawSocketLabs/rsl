@@ -303,8 +303,8 @@ pub enum ErrorKind {
     #[error("AAC track {0} is disabled in the movie")]
     AacDisabled(u32),
 
-    /// The movie, fragment or track duration stops playback within this interval.
-    #[error("the MP4 movie, fragment or track duration is shorter than the AAC playback interval")]
+    /// Movie, fragment or track headers contradict the AAC interval.
+    #[error("the MP4 movie, fragment or track duration disagrees with the AAC playback interval")]
     AacPresentation,
 
     /// A separate playback trim indication may suppress additional audio.
@@ -314,6 +314,10 @@ pub enum ErrorKind {
     /// A sample points outside the contents of a media data box.
     #[error("cannot verify the AAC sample is inside one MP4 media data box")]
     AacMediaData,
+
+    /// The track would copy more data than the media bodies contain.
+    #[error("AAC sample sizes add up to more than the MP4 media data")]
+    AacPayloadSize,
 
     /// The setup cannot be signaled by the supported AAC-hbr mapping.
     #[error("AAC RTP needs one mono or stereo AAC-LC configuration at 44100 or 48000 Hz")]
