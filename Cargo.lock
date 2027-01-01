@@ -753,6 +753,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "contract-cli"
+version = "0.1.0"
+dependencies = [
+ "codec",
+ "contract",
+ "contract-fixture",
+ "tempfile",
+ "toml_edit",
+]
+
+[[package]]
 name = "contract-fixture"
 version = "0.1.0"
 dependencies = [

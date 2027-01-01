@@ -1,0 +1,1 @@
+{"format":1,"name":"Event","version":1,"fields":[{"id":1,"unsigned":64,"unit":null},{"id":2,"unsigned":32,"unit":null}],"json":[{"id":1,"key":"id","default":null},{"id":2,"key":"retries","default":3}]}

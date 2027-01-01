@@ -416,10 +416,13 @@ def bucket_of(profile):
     return next((name for name, members in BUCKETS.items() if profile in members), profile)
 
 
-def check_job(name, profiles, *, save, caches, toolchain, week, part=None, local=None):
+def check_job(name, profiles, *, save, caches, toolchain, week, part=None, local=None, contract_base=None):
     # The budget bounds the whole job's profiles, not only a silent stretch.
     selection = ' --part "$PART"' if part else ""
     command = f'timeout {BUDGET} python3 scripts/ci/run.py $PROFILES{selection}'
+    if contract_base:
+        # Keep the compiled exporter under the same exclusive runner lease.
+        command += f"\ncargo run --locked -q -p contract-cli -- check --base {contract_base} --publish --json"
     if part == "test":
         # Copied out while the build still owns its target: a runner slot may be another job's by
         # the time results upload, and a run that wrote none must not upload a previous one.
@@ -579,8 +582,15 @@ def continuation(plan, bnb, env, event):
         toolchain = next(iter(toolchains), STABLE)
         environment = {"PROFILES": " ".join(profiles), **({"RUSTUP_TOOLCHAIN": toolchain} if toolchains else {})}
         name = f"checks-{bucket}"
+        contract_base = None
+        if part == "extra" and (plan["full"] or "contract-cli" in plan["packages"]):
+            # A PR must see new trunk claims since its merge base. Local runs
+            # and trunk pushes already have an immutable comparison revision.
+            contract_base = "origin/main" if event == "pull_request" else '"$CI_MERGE_BASE"'
+            if event == "workflow_dispatch" and not plan["base"]:
+                contract_base = "HEAD" if trunk else "origin/main"
         jobs[name] = job(check_job(name, profiles, save=save, caches=caches, toolchain=toolchain,
-                                   week=week, part=part, local=local),
+                                   week=week, part=part, local=local, contract_base=contract_base),
                          **environment, **({"PROFILE": "workspace", "PART": part} if part else {}))
         selected.append(name)
     for item in plan["fuzz"]:

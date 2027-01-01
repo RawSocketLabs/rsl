@@ -24,6 +24,7 @@ members = [
     "codecs/btf",
     "codecs/codec",
     "codecs/contract/fixture",
+    "tools/contract",
     "codecs/contract",
     "codecs/contract/macros",
     "codecs/codec/macros",
@@ -153,6 +154,7 @@ macro-support = { path = "codecs/macro-support", version = "0.1.0" }
 codec-macros = { path = "codecs/codec/macros", version = "=0.1.0" }
 contract-macros = { path = "codecs/contract/macros", version = "=0.1.0" }
 published = { package = "contract", path = "codecs/contract", version = "0.1.0" }
+contract-fixture = { path = "codecs/contract/fixture", version = "0.1.0" }
 wire = { package = "codec", path = "codecs/codec", version = "0.1.0" }
 logical-schema = { package = "schema", path = "codecs/schema", version = "0.1.0", default-features = false }
 schema-macros = { path = "codecs/schema/macros", version = "=0.1.0" }
@@ -236,6 +238,7 @@ proc-macro-crate = "3"
 trybuild = "1.0"
 proptest = "1"
 tempfile = "3"
+toml_edit = { version = "0.25.17", default-features = false, features = ["parse"] }
 criterion = "0.8"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 bitbybit = "2.0.1"

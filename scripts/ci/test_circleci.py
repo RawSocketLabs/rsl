@@ -313,6 +313,23 @@ class ReleaseAssociationTests(unittest.TestCase):
 
 
 class ContinuationTests(unittest.TestCase):
+    def test_contract_history_uses_trunk_and_explicit_local_base(self):
+        graph = test_plan.fixture()
+        graph["tools/contract"] = test_plan.Package("contract-cli", {"codecs/contract/fixture"})
+        graph["codecs/contract/fixture"] = test_plan.Package("contract-fixture", set())
+        for path in ("contracts/Event/v1.json", "contracts/Event/support.toml",
+                     "codecs/contract/fixture/src/lib.rs"):
+            with mock.patch.object(test_plan, "fixture", return_value=graph):
+                plan = test_plan.planned([path])
+            self.assertFalse(plan["full"])
+            for event, base in (("pull_request", "origin/main"), ("workflow_dispatch", '"$CI_MERGE_BASE"')):
+                config = continuation(plan, BNB_GATE, {"CI_INPUT_CLASS": "ns/runner"}, event)
+                commands = run_commands(config["jobs"]["checks-workspace-extra"])
+                command, = [c for c in commands if "contract-cli" in c]
+                self.assertIn("flock -n 9", command)
+                self.assertIn(f"cargo run --locked -q -p contract-cli -- check --base {base} --publish --json",
+                              command)
+
     def test_a_manual_base_cannot_report_the_required_gate(self):
         plan = test_plan.planned(["protocols/session/socks/src/lib.rs"])
         jobs = cont(plan, BNB_GATE, {"CIRCLE_BRANCH": "feat/x", "CI_INPUT_BASE": "c" * 40})["jobs"]

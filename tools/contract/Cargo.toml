@@ -1,0 +1,25 @@
+[package]
+name = "contract-cli"
+version = "0.1.0"
+description = "Check compiled publication roots against immutable contract history"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "contract"
+path = "src/main.rs"
+
+[dependencies]
+published.workspace = true
+contract-fixture.workspace = true
+wire = { workspace = true, features = ["json", "derive"] }
+toml_edit.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

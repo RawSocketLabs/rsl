@@ -224,7 +224,7 @@ def is_prose(path):
     # These Markdown files are executable/generated fixtures, not prose exemptions.
     if any(part in {"tests", "test", "fixtures", "fixture", "fuzz"} for part in parts):
         return False
-    if path.startswith("tools/rust-skills/"):
+    if path.startswith(("tools/rust-skills/", "contracts/")):
         return False
     return (PurePosixPath(path).name in PROSE_NAMES
             or path in {f"{USDR}/PORTING.md", f"{XSDR}/PORTING.md", f"{LSDR}/PORTING.md",
@@ -238,6 +238,8 @@ def is_prose(path):
 
 
 def owners(path, graph):
+    if path.startswith("contracts/"):
+        return {"tools/contract"} & graph.keys()
     if path.startswith("tools/rust-skills/"):
         return {root for root in graph if root.startswith("tools/rust-skills/")}
     if path.startswith("pki/tests/"):
