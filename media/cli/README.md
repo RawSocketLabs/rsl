@@ -484,6 +484,30 @@ Keeping the delay in one place lets players seek without applying an MP4 edit li
 The same directory rules as for [HLS](#serve-a-video-on-demand-with-hls) apply. The destination
 must be new. Direct runs also accept `-` as the input. Damaged input cannot be published.
 
+### Check DASH playback locally
+
+From the workspace root, build the CLI and run the generated presentations over loopback HTTP.
+
+```sh
+cargo build -p media-cli
+uv run media/scripts/dashcheck.py target/debug/rmedia
+```
+
+Use an `ffprobe` build with the DASH demuxer. The check expands the XML timeline, compares
+the packet bytes and exact timestamps received over HTTP, and starts a fresh PyAV decoder
+at each segment. The reference is the original video, adjusted for the MPD offset.
+
+```sh
+uv run media/scripts/dashcheck.py target/debug/rmedia --large --gstreamer --seek-python /usr/bin/python3
+```
+
+Each option is independent. `--large` needs the libx264 encoder in PyAV. It adds a
+24000/1001 fps video and a clip with 393,217 keyframes that crosses the MP4 fragment
+table limit within one DASH file. `--gstreamer` compares every decoded picture from
+`gst-launch-1.0` and `playbin3` in the playback cases. `--seek-python` names a Python
+with the GStreamer `gi` bindings for accurate seeks in both directions. The long
+keyframe case checks packets only. The encoder and players are test dependencies.
+
 ## Send video over RTP
 
 Preview a one-way stream to a local player. This prepares the entire transport stream on

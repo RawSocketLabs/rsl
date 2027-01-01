@@ -37,8 +37,9 @@ no cross-repo version pinning to keep in sync.
 - **`rfus`** (`types/rfus`) — RF frequency / sample-rate / scan-target parsing.
 - **`uri`** (`types/uri`) — URI encodings; so far, percent-encoding of form and query data.
 - **[`media`](media/media/src/lib.rs)** — Rust builders for inspecting files, copying tracks, cutting clips,
-  converting audio and video, making thumbnails and packaging on-demand HLS. Inspect the stored packets
-  and clocks directly or ask for a plan that describes the output and any changes to timing or metadata.
+  converting audio and video, making thumbnails, packaging HLS and DASH, and sending RTP.
+  Inspect the stored packets and clocks directly or ask for a plan that describes the output
+  and any changes to timing or metadata.
 - **[`media-cli`](media/cli/README.md)** — the `rmedia` program. Start with `rmedia inspect movie.mp4`,
   add `--json` for a script, or try `rmedia hls movie.mp4 stream --plan` to preview a package.
   See the [FFmpeg command equivalents](media/cli/README.md#instead-of-ffmpeg-and-ffprobe) and
@@ -52,6 +53,9 @@ no cross-repo version pinning to keep in sync.
   byte offsets, from whole and fragmented files, and copies them into new files, doing no I/O itself.
 - **[`media-mpegts`](media/containers/mpegts/README.md)** — reads transport packets, program tables and
   PES data, tracks changes in program assignments and writes single-program H.264 streams.
+- **[`dash`](protocols/application/dash/README.md)** — writes static manifests for numbered AVC segments.
+  [Package a video](media/cli/README.md#serve-a-video-on-demand-with-dash) or
+  [check playback and seeking](media/cli/README.md#check-dash-playback-locally).
 - **[`hls`](protocols/application/hls/README.md)** — writes on-demand playlists addressing byte ranges
   in a fragmented MP4 or an MPEG transport stream.
 - **[`rtp`](protocols/application/rtp/README.md)** — reads and writes individual RTP media packets,

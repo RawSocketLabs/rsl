@@ -468,6 +468,7 @@ uv run media/scripts/h264encode.py target/release/examples --openh264 --quality
 cargo build --release -p media-cli
 uv run media/scripts/videocheck.py target/release --generate  # compare rmedia video with a direct encode of independently decoded samples
 uv run media/scripts/hlscheck.py target/release/rmedia --gstreamer  # local HTTP ranges in MP4 and TS, PyAV and GStreamer
+uv run media/scripts/dashcheck.py target/release/rmedia --large --gstreamer --seek-python /usr/bin/python3  # HTTP packets, segment starts, playback and seeks
 uv run media/scripts/rtpcheck.py target/release/rmedia --gstreamer --ipv6  # unicast loopback, transport bytes, RTCP and decoded video
 uv run media/scripts/rtpcheck.py target/release/rmedia --h264 --gstreamer --ipv6  # individual NAL units, fragments and picture timing
 uv run media/scripts/rtpcheck.py target/release/rmedia --opus --gstreamer --ipv6  # packet bytes, 48 kHz timing, trims and decoded samples
