@@ -369,6 +369,47 @@ fn classic_mac_language_codes_are_reported_when_lost() {
 }
 
 #[test]
+fn a_truncated_unused_picture_set_cannot_be_repeated_in_band() {
+    let track = with_record(|record| {
+        let setup = Setup::new(record).unwrap();
+        let count = 8 + setup.sets[0].bytes.len();
+        let end = count + 3 + setup.sets[1].bytes.len();
+
+        // PPS 1 names SPS 0 and ends after the two identifiers.
+        record[count] += 1;
+        record.splice(end..end, [0, 2, 0x68, 0x58]);
+    });
+    let original = source(track);
+    let selected = original.keep([0]);
+    for error in [
+        selected.prepare_h264().unwrap_err(),
+        selected.plan_as(TS).unwrap_err(),
+    ] {
+        assert!(matches!(
+            error.kind,
+            ErrorKind::Refused {
+                track: Some(0),
+                reason: Refusal::H264(_)
+            }
+        ));
+    }
+}
+
+#[test]
+fn replacing_an_invalid_picture_set_in_the_record_cannot_hide_it() {
+    let track = with_record(|record| {
+        let setup = Setup::new(record).unwrap();
+        let count = 8 + setup.sets[0].bytes.len();
+
+        // An invalid PPS 0, followed by the valid PPS 0 used in every slice.
+        record[count] += 1;
+        let start = count + 1;
+        record.splice(start..start, [0, 2, 0x68, 0xe0]);
+    });
+    assert_eq!(refused(track), Refusal::TransportPicture);
+}
+
+#[test]
 fn a_non_idr_cannot_activate_another_sequence_parameter_set() {
     let mut track = with_record(|record| {
         // Duplicate the fixture's SPS and PPS as pair 15. In Exp-Golomb

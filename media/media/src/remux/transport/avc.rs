@@ -48,11 +48,14 @@ impl<'a> Avc<'a> {
 
         // The optional four-byte high-profile suffix ends with a count
         // of SPS extensions. Auxiliary pictures are outside this writer.
+        // Check every set that will go on the wire, even if no slice
+        // selects it. Repeated IDs would hide earlier entries in Sets.
         if !matches!(&record[size..], [] | [_, _, _, 0])
             || setup.size_len == SizeLen::Three
             || pictures == 0
             || sequences == 0
             || sequences != sets.sequences().count()
+            || pictures != sets.check_pictures()?
         {
             return Err(Refusal::TransportPicture);
         }
