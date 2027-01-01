@@ -241,6 +241,53 @@ For example, v1 omits `source`, v2 accepts its absence but always writes it, and
 requires it. A check against v2 alone misses the v1 failure. Block v3 until v1 is
 explicitly retired through a reviewed policy change. No automatic rolling window.
 
+### Contract snapshots in Git
+
+**Recommendation.** Keep one immutable generated snapshot per published
+contract and version. Store a reviewed `supported = [1, 2]` list separately
+for each contract. Keep retired snapshots for ID history. A new publication
+adds a file. Retirement changes the list. A combined history file can retain
+the same evidence if CI protects every prior entry against edits and deletion.
+
+Rust declarations remain authoritative for the candidate. A snapshot freezes
+what a release promised. Record the snapshot format version separately from
+the contract version. Include the stable contract name, resolved concrete
+schema graph, scoped field and variant IDs, units, constraints, covered
+representations, reader and writer rules, defaults, forwarding policy and
+explicit resource guarantees. Preserve meaningful order such as binary layout.
+Use deterministic references within the snapshot. Exclude incidental Rust
+paths, spans and process-local IDs from compatibility comparisons.
+
+**Proposed checks.** Regenerate the candidate and check it against any
+submitted snapshot. Compare published history with the trusted target branch
+before reading the candidate's support policy. Reject missing or rewritten
+history. Surface retirements for review even when the candidate also adds a
+version. Check both directions against every supported snapshot. Derive
+reservations from the full history of each stable owner, including retired
+versions. Report the failing direction, field, rule and a witness when known.
+
+**Scratch evidence.** An offline fixture compared hand-authored descriptors
+with required keys, emitted keys and missing-value defaults. A latest-only
+file lacked v1 and could not establish coverage. Both complete layouts found
+`Event v1 writer → v3 reader: missing required JSON key "source"`. The
+v2 check alone passed. Adding v3 left prior per-version files unchanged.
+Changing the default from 3 to 5 failed the meaning check even though both
+writers always emitted the key. A changed JSON key failed both directions.
+The fixture excluded Rust field names by construction. Separate assertions
+detected a rewritten or deleted release and reuse of an ID after removal
+from one enum. This did not exercise Rust extraction or CI integration.
+
+[bnb's release process](../../codecs/bitsandbytes/docs/RELEASING.md) already
+distinguishes its public API snapshot from historical changes. Its
+[wire fixtures](../../codecs/bitsandbytes/bnb/tests/serde_compat.rs) also
+check actual bytes. Keep executable examples alongside semantic comparisons
+where metadata cannot establish behavior, especially for custom conversions.
+
+**Open.** Decide when a candidate becomes immutable and how shared nested
+types retain owner identity across aliases and Rust renames. A snapshot
+cannot distinguish a rename from an immediate repurposing of an unchanged
+ID with identical declared semantics.
+
 ### Enums and forwarding
 
 Published enums must explicitly choose an unknown-variant policy. If v2 adds
@@ -883,8 +930,7 @@ all three states for an omittable key. See the JSON field presence decision abov
    metadata before stripping attributes. Handle custom codecs whose mappings
    cannot be inferred.
 3. **Packaging and tooling.** Test the selected import paths and alias metadata boundary.
-   Decide how to retain supported snapshots and permanent reservations, distinguish
-   semantic changes from Rust refactors, and handle concurrent ID allocation.
+   Settle snapshot publication, shared ID reservations and concurrent ID allocation.
 4. **Research and measurement.** Compare custom structures under shared and specialized
    traversal. Study Schemars and Specta for tooling,
    and [ProtoJSON's integer mapping](https://protobuf.dev/programming-guides/json/)
