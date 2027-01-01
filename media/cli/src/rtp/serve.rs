@@ -112,7 +112,7 @@ impl Rtsp {
         let (socket, _) = listener.accept()?;
         drop(listener);
         connection::serve(socket, &base, &sdp, duration, &stream, self.packet_bytes)
-            .map_err(|error| format!("RTSP playback failed: {error}"))?;
+            .map_err(|error| format!("RTSP playback failed: {}", crate::with_causes(&*error)))?;
         Ok(ExitCode::SUCCESS)
     }
 }

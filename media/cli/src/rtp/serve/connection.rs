@@ -6,7 +6,8 @@ use std::io::{self, ErrorKind, IoSlice, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant, SystemTime};
 
-use media::rtp::{Packet, Prepared, Sender};
+use media::Caveat;
+use media::rtp::{Prepared, Sender};
 use rtsp::{Channels, Decoder, Frame, Item, Playback, State};
 
 use super::super::report::{Control, jitter};
@@ -30,6 +31,22 @@ pub(super) fn serve(
     let initial = u32::from_be_bytes(random()?);
     let id = u128::from_be_bytes(random()?);
     let rate = stream.mapping().2;
+    // The earliest presentation can follow the first packet in decode
+    // order. RTP-Info names the instant at NPT zero, even in that case.
+    //~ models rfc2326#12.33
+    let delay = if let Stream::H264(video) = stream {
+        let start = video
+            .caveats()
+            .iter()
+            .find_map(|c| match c {
+                Caveat::TransportStart { pts, .. } => Some(*pts),
+                _ => None,
+            })
+            .ok_or("missing H.264 presentation origin")?;
+        u32::try_from(start & u64::from(u32::MAX))?
+    } else {
+        0
+    };
     let mut connection = Connection {
         socket,
         decoder: Decoder::new(),
@@ -41,7 +58,7 @@ pub(super) fn serve(
         idle: Duration::ZERO,
         partial: None,
         rate,
-        first: None,
+        first: initial.wrapping_add(delay),
         stopped: false,
     };
     let result = stream.send(&mut sender, initial, budget, |due, packet| {
@@ -52,7 +69,7 @@ pub(super) fn serve(
     // without confirming the unsent packet.
     if !connection.stopped {
         result?;
-        if connection.ready(duration, &sender)? {
+        if connection.ready(duration, &sender, true)? {
             connection.report(&sender, true)?;
         }
     }
@@ -92,7 +109,7 @@ struct Connection<'a> {
     rate: u32,
 
     /// RTP timestamp of the first presentation instant.
-    first: Option<u32>,
+    first: u32,
 
     /// The client explicitly ended playback or closed between messages.
     stopped: bool,
@@ -100,15 +117,7 @@ struct Connection<'a> {
 
 impl Connection<'_> {
     fn transmit(&mut self, due: Duration, packet: &Prepared<'_>) -> io::Result<()> {
-        if self.first.is_none() {
-            self.first = Some(
-                Packet::decode(packet.bytes())
-                    .map_err(io::Error::other)?
-                    .header
-                    .timestamp,
-            );
-        }
-        if !self.ready(due, packet.sender())? {
+        if !self.ready(due, packet.sender(), false)? {
             return Err(io::Error::new(ErrorKind::ConnectionAborted, "player left"));
         }
         let channel = self.channels()?.media;
@@ -142,13 +151,17 @@ impl Connection<'_> {
 
     /// While waiting for a deadline, use the socket as the wakeup source.
     /// When due, service at most one queued chunk before the next packet.
-    fn ready(&mut self, due: Duration, sender: &Sender) -> io::Result<bool> {
+    fn ready(&mut self, due: Duration, sender: &Sender, ending: bool) -> io::Result<bool> {
         let mut checked = false;
         while !self.stopped {
             let playing = self.playback.state() == State::Playing;
             let now = self.origin.elapsed();
             let mut wait = if playing {
-                match self.schedule.action(self.clock.elapsed(now), due) {
+                let elapsed = self.clock.elapsed(now);
+                if ending && self.schedule.finish_due(elapsed, due) {
+                    return Ok(true);
+                }
+                match self.schedule.action(elapsed, due) {
                     Action::Wait(delay) => delay,
                     Action::Report => {
                         self.report(sender, false)?;
@@ -212,18 +225,15 @@ impl Connection<'_> {
         let received = self.origin.elapsed();
         while !input.is_empty() {
             let Some(item) = self.decoder.feed(&mut input).map_err(io::Error::other)? else {
-                if !self.decoder.is_empty() {
-                    self.partial.get_or_insert(received);
-                }
+                self.partial = partial_since(&self.decoder, self.partial, received);
                 break;
             };
             self.partial = None;
             match item {
                 Item::Message(message) => {
-                    let first = self
-                        .first
-                        .ok_or_else(|| io::Error::other("missing first RTP timestamp"))?;
-                    let position = self.clock.position(received, sequence, first, self.rate);
+                    let position = self
+                        .clock
+                        .position(received, sequence, self.first, self.rate);
                     let reply = self
                         .playback
                         .respond(message, position)
@@ -255,6 +265,12 @@ impl Connection<'_> {
         }
         Ok(())
     }
+}
+
+/// A standalone CRLF can arrive in two reads. Once it has been
+/// consumed, a partial request no longer holds a deadline.
+fn partial_since(decoder: &Decoder, previous: Option<Duration>, now: Duration) -> Option<Duration> {
+    (!decoder.is_empty()).then_some(previous.unwrap_or(now))
 }
 
 fn remaining(start: Duration, now: Duration) -> io::Result<Duration> {
@@ -291,4 +307,23 @@ fn write(socket: &mut TcpStream, mut bytes: &mut [IoSlice<'_>]) -> io::Result<()
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blank_line_releases_the_partial_request_deadline_at_every_split() {
+        for boundary in 0..=2 {
+            let mut decoder = Decoder::new();
+            let (mut a, mut b) = b"\r\n".split_at(boundary);
+            let start = Duration::from_secs(10);
+            assert!(decoder.feed(&mut a).unwrap().is_none());
+            let partial = partial_since(&decoder, None, start);
+            assert_eq!(partial, (boundary == 1).then_some(start));
+            assert!(decoder.feed(&mut b).unwrap().is_none());
+            assert_eq!(partial_since(&decoder, partial, start + IDLE), None);
+        }
+    }
 }

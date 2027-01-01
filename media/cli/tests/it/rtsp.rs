@@ -141,7 +141,7 @@ impl Player {
         assert!(resumed.contains(&format!(";seq={seq};")));
     }
 
-    fn finish(mut self, success: bool) {
+    fn finish(mut self, expected_error: Option<&str>) {
         let start = Instant::now();
         let status = loop {
             if let Some(status) = self.server.0.try_wait().unwrap() {
@@ -158,8 +158,12 @@ impl Player {
             .unwrap()
             .read_to_string(&mut error)
             .unwrap();
-        assert_eq!(status.success(), success, "{error}");
-        assert_eq!(error.is_empty(), success, "{error}");
+        assert_eq!(status.success(), expected_error.is_none(), "{error}");
+        if let Some(text) = expected_error {
+            assert!(error.contains(text), "{error}");
+        } else {
+            assert_eq!(error, "");
+        }
     }
 }
 
@@ -328,7 +332,7 @@ fn pause_keeps_the_pending_fragment_and_the_final_report_counts_only_sent_packet
     }
     assert!(paused && !assembler.reset());
     assert_eq!(pictures, 24);
-    player.finish(true);
+    player.finish(None);
 }
 
 #[test]
@@ -343,7 +347,7 @@ fn a_player_can_leave_without_starting_or_resuming() {
         response(&bytes, "4").headers.single("Connection"),
         Ok(Some("close"))
     );
-    player.finish(true);
+    player.finish(None);
 
     for (clip, codec, kind) in [("talk.mp4", "--aac", 97), ("talk.opus", "--opus", 111)] {
         let mut player = Player::start(clip, &[codec, "--include-trimmed"]);
@@ -374,17 +378,73 @@ fn a_player_can_leave_without_starting_or_resuming() {
             }
         }
         response(&player.next(), "6");
-        player.finish(true);
+        player.finish(None);
     }
 }
 
 #[test]
 fn a_wrong_channel_or_incomplete_message_ends_the_connection() {
-    for input in [&b"$\x04\x00\x01x"[..], b"GET_PARAMETER rtsp://"] {
+    for (input, text) in [
+        (&b"$\x04\x00\x01x"[..], "unexpected interleaved channel"),
+        (b"GET_PARAMETER rtsp://", "incomplete RTSP item"),
+    ] {
         let mut player = Player::start("talk.mp4", &["--video"]);
         player.setup();
         player.socket.write_all(input).unwrap();
         player.socket.shutdown(std::net::Shutdown::Write).unwrap();
-        player.finish(false);
+        player.finish(Some(text));
     }
+}
+
+#[test]
+fn rtp_info_starts_at_the_first_presentation_even_if_sent_later() {
+    let dir = folder(&["talk.mp4"]);
+    let path = dir.path().join("talk.mp4");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let ctts = bytes.windows(4).position(|w| w == b"ctts").unwrap();
+
+    // Exchange the first and third PTS while preserving their durations.
+    // Decode order now starts at PTS 3003, 4004, 2002 at 30 kHz.
+    for (offset, before, after) in [(16, 2002_u32, 3003_u32), (32, 1001, 0)] {
+        let entry = &mut bytes[ctts + offset..ctts + offset + 4];
+        assert_eq!(entry, before.to_be_bytes());
+        entry.copy_from_slice(&after.to_be_bytes());
+    }
+    std::fs::write(&path, bytes).unwrap();
+    let mut player = Player::start(path.to_str().unwrap(), &["--video"]);
+    let session = player.setup();
+    player.send(&format!(
+        "PLAY @ RTSP/1.0\r\nCSeq: 4\r\nSession: {session}\r\n\r\n"
+    ));
+    let reply = player.next();
+    let info = response(&reply, "4")
+        .headers
+        .single("RTP-Info")
+        .unwrap()
+        .unwrap();
+    let bytes = player.next();
+    let (Item::Frame(frame), []) = Item::parse(&bytes).unwrap() else {
+        panic!()
+    };
+    let first = Packet::decode(frame.data).unwrap().header;
+    assert_eq!(
+        info,
+        format!(
+            "url={}trackID=0;seq={};rtptime={}",
+            player.url,
+            first.sequence,
+            first.timestamp.wrapping_sub(3003)
+        )
+    );
+    player.send(&format!(
+        "TEARDOWN @ RTSP/1.0\r\nCSeq: 5\r\nSession: {session}\r\n\r\n"
+    ));
+    loop {
+        let bytes = player.next();
+        if bytes[0] != b'$' {
+            response(&bytes, "5");
+            break;
+        }
+    }
+    player.finish(None);
 }

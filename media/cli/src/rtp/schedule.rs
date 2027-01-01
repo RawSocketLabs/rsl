@@ -79,6 +79,12 @@ impl Schedule {
         }
     }
 
+    /// Attach BYE to the last eligible sender report if the final
+    /// presentation interval outlasts two RTCP intervals.
+    pub(super) fn finish_due(&self, elapsed: Duration, end: Duration) -> bool {
+        elapsed >= end || (self.remaining == 1 && elapsed >= self.base.saturating_add(self.delay))
+    }
+
     /// Reschedule from the actual send, coalescing missed reports.
     pub(super) fn reported(&mut self, elapsed: Duration, random: u32) {
         self.remaining -= 1;
@@ -110,6 +116,23 @@ mod tests {
         assert_eq!(interval(true, u32::MAX), Duration::from_micros(3_749_999));
         assert_eq!(interval(false, 0), Duration::from_millis(2500));
         assert_eq!(interval(false, u32::MAX), Duration::from_micros(7_499_999));
+    }
+
+    #[test]
+    fn a_long_final_picture_puts_bye_on_the_second_report() {
+        let middle = 1 << 31;
+        let mut schedule = Schedule::new(middle);
+        let ms = Duration::from_millis;
+        let end = ms(20_000);
+        schedule.sent(Duration::ZERO);
+        assert!(!schedule.finish_due(ms(2500), end));
+        assert_eq!(schedule.action(ms(2500), end), Action::Report);
+        schedule.reported(ms(2500), middle);
+        assert!(!schedule.finish_due(ms(7499), end));
+        assert!(schedule.finish_due(ms(7500), end));
+        assert!(schedule.finish_due(ms(4000), ms(4000)));
+        schedule.sent(ms(6000));
+        assert!(!schedule.finish_due(ms(7500), end));
     }
 
     #[test]
