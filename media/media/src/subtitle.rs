@@ -217,8 +217,9 @@ impl Selection<'_> {
 }
 
 /// A second track table or a cluster nested inside one must not hide
-/// a cue. Check the same structural IDs wherever the reader reports an
-/// unhandled element, even on an unselected track.
+/// a cue. The same applies to fields that change a track, its clock or
+/// its payload. If they surface as unhandled, the reader would otherwise
+/// proceed using defaults. Check every track, including unselected ones.
 fn misplaced(event: &Event) -> Option<u64> {
     let other = match event {
         Event::Element(e) => std::slice::from_ref(e),
@@ -236,6 +237,20 @@ fn misplaced(event: &Event) -> Option<u64> {
             | Id::INFO
             | Id::TRACKS
             | Id::TRACK_ENTRY
+            | Id::TRACK_TYPE
+            | Id::TRACK_NUMBER
+            | Id::TRACK_UID
+            | Id::CODEC_ID
+            | Id::CODEC_PRIVATE
+            | Id::CODEC_DELAY
+            | Id::TIMESTAMP_SCALE
+            | Id::TRACK_TIMESTAMP_SCALE
+            | Id::DEFAULT_DURATION
+            | Id::CONTENT_ENCODINGS
+            | Id::BLOCK_ADDITION_MAPPING
+            | Id::BLOCK_MORE
+            | Id::BLOCK_ADD_ID
+            | Id::BLOCK_ADDITIONAL
             | Id::CLUSTER
             | Id::TIMESTAMP
             | Id::BLOCK
@@ -244,6 +259,11 @@ fn misplaced(event: &Event) -> Option<u64> {
             | Id::BLOCK_DURATION
             | Id::DISCARD_PADDING => true,
             Id::BLOCK_ADDITIONS | Id::CODEC_STATE => !matches!(event, Event::Block(_)),
+            // TrackOperation and the retired TrackOffset are retained on
+            // Track. Cues checks these when that track is selected.
+            id if id == Id::TRACK_OPERATION || id.get() == 0x537f => {
+                !matches!(event, Event::Track(_))
+            }
             _ => false,
         })
         .map(|e| e.at)

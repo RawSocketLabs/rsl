@@ -255,6 +255,35 @@ fn bad_text_or_framing_at_the_end_prevents_any_plan() {
 }
 
 #[test]
+fn misplaced_timing_fields_cannot_fall_back_to_the_default_clock() {
+    let mut clip = movie(
+        &[track()],
+        2_000_000,
+        0,
+        &[cue(1000, 500, b"one"), cue(2000, 500, b"two")],
+    );
+    let first = plan(&clip, SubtitleFormat::WebVtt).unwrap().first();
+    assert_eq!(first, Duration::from_secs(2));
+
+    // Empty Info leaves TimestampScale in Segment, where it would be ignored.
+    let at = clip
+        .0
+        .windows(4)
+        .position(|s| s == [0x15, 0x49, 0xa9, 0x66])
+        .unwrap();
+    clip.0[at + 11] = 0;
+    assert_eq!(refused(&clip), Fault::Segment);
+    for field in [
+        element(&[0x23, 0x31, 0x4f], &2_f32.to_be_bytes()),
+        element(&[0x56, 0xaa], &1_000_000_u32.to_be_bytes()),
+        element(&[0x53, 0x7f], &[1]),
+    ] {
+        let clip = movie(&[track()], 1_000_000, 0, &[field, cue(10, 5, b"ok")]);
+        assert_eq!(refused(&clip), Fault::Segment);
+    }
+}
+
+#[test]
 fn a_cluster_swallowed_by_the_tracks_element_cannot_disappear() {
     let cluster = |at| {
         element(
