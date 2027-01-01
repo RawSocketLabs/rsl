@@ -271,6 +271,7 @@ input support as a compatibility failure even if the logical type stays the same
 ### JSON field presence
 
 Prefer short field overrides. Compare their resolved behavior in CI.
+The following defaults apply to a single option layer.
 
 | Field policy for `Option<T>` | Missing key | Explicit null | Write `None` |
 | --- | --- | --- | --- |
@@ -286,6 +287,20 @@ For `retries: u32`, `#[json(default = 3)]` accepts a missing key but rejects nul
 Add `null_as_default` to accept null. Write the value even when it equals 3 unless
 `omit_if_default` is explicit. Changing the default to 5 breaks compatibility because
 the same hand-written `{}` now means something different, even if all writers emit 3.
+
+**Decision.** Require `#[json(three_state)]` on a JSON object field such as
+`actor: Option<Option<u32>>`. Reject ambiguous nesting without the annotation,
+including when an alias or generic argument introduces the second option.
+
+| JSON input and output | Rust value | Example update |
+| --- | --- | --- |
+| `{}` | `None` | Leave the actor unchanged |
+| `{"actor":null}` | `Some(None)` | Clear the actor |
+| `{"actor":7}` | `Some(Some(7))` | Set the actor to 7 |
+
+The outer option controls key presence. The inner option controls nullability.
+Requiring the key or writing outer `None` as null would lose a state. CI must
+check the meaning of null even when both versions accept the same JSON.
 
 ### Collections and binary payloads
 
@@ -637,14 +652,10 @@ and let the option implementation override it. Share the resolved presence
 rules with schema output. This does not require a universal codec trait.
 An alias can still have its own published contract identity.
 
-**Open — nested options.** With `Option<Option<u32>>`, treating every encoded
+**Nested option probe.** With `Option<Option<u32>>`, treating every encoded
 null as an absent field collapsed `None` and `Some(None)` in the probe.
-A separate mapping round-tripped all three states for an omittable key:
-outer `None` as missing, `Some(None)` as null and `Some(Some(7))` as 7.
-This requires deciding omission before encoding the inner value. It changes
-how null reads compared with a single option. A required key cannot carry
-all three states with the same scalar representation. Compare an explicit
-three-state mapping with automatic nesting before choosing a default.
+Deciding omission before encoding the inner value let the probe round-trip
+all three states for an omittable key. See the JSON field presence decision above.
 
 ## Open design work
 
