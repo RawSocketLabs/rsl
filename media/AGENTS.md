@@ -43,6 +43,11 @@ and makes thumbnails of video and images.
   clocks and copy packets. `plan/mp2t/clock.rs` interpolates from the last byte of each PCR base
   (offset 10 in its packet) under H.222.0 §2.4.2.3. The RFC 2250 timestamp applies to the
   group's first transport byte. Only a successful callback advances `rtp::Sender`.
+  `Selection::prepare_h264` shares the AVC sample checks and produces a separate `AvcStream`.
+  Its private spool stores one length, DTS, PTS, duration and Annex B picture per record.
+  `send_h264` schedules by decode time and byte position, stamps by presentation time and
+  marks just the last packet of each access unit. MPEG-TS clock lead and the 700 ms interval
+  restriction apply only to program output.
 - `containers/matroska/` (`media-matroska`) — reads Matroska and WebM, and copies blocks into new
   files. `Reader` takes bytes at known offsets and gives `Event`s; it asks for headers and never for
   frames. `Index` takes the blocks of a new file, all before the first byte of it, and gives a `Plan`: which

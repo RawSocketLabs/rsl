@@ -272,11 +272,11 @@ pub enum ErrorKind {
     OtherFormat(Format),
 
     /// The transport writer needs exactly one selected AVC video track.
-    #[error("for MPEG-TS select one H.264 (avc1) video track from MP4 or QuickTime")]
+    #[error("select one H.264 (avc1) video track from MP4 or QuickTime")]
     TransportInput,
 
     /// Cutting could leave an undecodable start or require hiding extra pictures.
-    #[error("MPEG-TS output needs the complete video track without a range")]
+    #[error("H.264 delivery needs the complete video track without a range")]
     TransportRange,
 
     /// Only a complete, prepared MPEG transport stream has a delivery clock.
@@ -290,6 +290,10 @@ pub enum ErrorKind {
     /// The prepared single-program stream lost a usable program clock.
     #[error("invalid MPEG-TS delivery clock at byte {0}")]
     Mp2tClock(u64),
+
+    /// This session needs a dynamic payload type for direct H.264.
+    #[error("choose an RTP payload type from 96 through 127 for H.264, got {0}")]
+    H264PayloadType(u8),
 
     /// An RTP packet could not be assembled.
     #[error(transparent)]
@@ -392,17 +396,17 @@ pub enum Refusal {
     TransportMux(#[from] media_mpegts::MuxError),
 
     /// A discontinuity or a rounding would change the stream's timing.
-    #[error("MPEG-TS needs continuous frames and timestamps that fit 90 kHz exactly")]
+    #[error("H.264 delivery needs continuous frames and timestamps that fit 90 kHz exactly")]
     TransportTiming,
 
     /// The original container would have to override the AVC picture description.
     #[error(
-        "MPEG-TS cannot preserve this file's picture size, placement, aspect ratio or color overrides"
+        "H.264 delivery cannot preserve this file's picture size, placement, aspect ratio or color overrides"
     )]
     TransportDisplay,
 
     /// The track does not store one supported picture per sample.
-    #[error("MPEG-TS needs one progressive H.264 picture per sample with fixed parameter sets")]
+    #[error("H.264 delivery needs one progressive picture per sample with fixed parameter sets")]
     TransportPicture,
 
     /// Missing, overlapping or damaged packets cannot be copied in sync.

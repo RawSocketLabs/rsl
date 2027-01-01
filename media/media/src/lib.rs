@@ -97,6 +97,14 @@
 //! unnamed plan. Each datagram comes with its deadline relative to the first
 //! one. The caller controls waiting, the transport and successful sends.
 //!
+//! For a receiver expecting `H264/90000`, use [`Selection::prepare_h264`]
+//! and [`AvcStream::send_h264`] to send the coded pictures directly.
+//! The same picture and setup checks apply. There is no program clock,
+//! so decode time starts at zero and intervals may exceed 700 ms.
+//! Packets follow decoding order. Presentation timestamps may go backwards.
+//! The first picture carries its parameter sets. The receiver needs the
+//! negotiated payload type and `packetization-mode=1`.
+//!
 //! # Package for streaming
 //!
 //! [`Source::hls`] and [`Selection::hls`] produce an on-demand HLS playlist
@@ -306,6 +314,7 @@ pub use mpegts::{ElementaryPlan, MpegTs, MpegTsFault};
 pub use note::{Coverage, Fault, Note};
 pub use ogg::{Ogg, OggFault, OggStream};
 pub use plan::{Caveat, Hidden, Plan};
+pub use remux::AvcStream;
 pub use rtp;
 pub use selection::Selection;
 pub use show::Plain;

@@ -4,6 +4,7 @@
 use media_h264::{Interlacing, Kind, Sets, Setup, SizeLen, Slice, SliceKind, Unit, Units};
 use media_mpegts::AvcAccessUnit;
 
+use super::Target;
 use crate::Refusal;
 use crate::input::Input;
 use crate::thumbnail::View;
@@ -27,7 +28,7 @@ pub(super) struct Avc<'a> {
 }
 
 impl<'a> Avc<'a> {
-    pub(super) fn new(record: &'a [u8], view: &View) -> Result<Self, Refusal> {
+    pub(super) fn new(record: &'a [u8], view: &View, target: Target) -> Result<Self, Refusal> {
         let setup = Setup::new(record)?;
         let profile = [record[1], record[2], record[3]];
         let mut sets = Sets::new();
@@ -64,9 +65,11 @@ impl<'a> Avc<'a> {
             }
             let vui = sequence.usability.as_ref();
 
-            // Longer presentation gaps are already excluded by Timing.
+            // The program clock requires timing for this low-delay case.
             //~ models itu-t-h222-0#2.14.1
-            if vui.is_some_and(|v| v.low_delay_hrd == Some(true) && v.timing.is_none()) {
+            if target == Target::Program
+                && vui.is_some_and(|v| v.low_delay_hrd == Some(true) && v.timing.is_none())
+            {
                 return Err(Refusal::TransportTiming);
             }
             let pixels = vui
@@ -148,6 +151,9 @@ impl<'a> Avc<'a> {
         let last = previous.ok_or(Refusal::EmptyFrame)?;
         let random_access = last.idr.is_some();
         let period = messages.check(&last)?;
+        if self.last.is_none() && !random_access {
+            return Err(media_mpegts::MuxError::Start.into());
+        }
 
         // Repeat the parameter sets before any SEI that might refer to
         // them. Never infer random access from the MP4 sync table alone.

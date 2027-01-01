@@ -3,6 +3,7 @@
 use media_mpegts::AvcMuxer;
 use media_types::{Discard, Edit, Packet};
 
+use super::Target;
 use crate::exact::Exact;
 use crate::splice::lane::Lane;
 use crate::{Caveat, Moment, Refusal};
@@ -11,6 +12,9 @@ use crate::{Caveat, Moment, Refusal};
 pub(super) struct Timing {
     /// First decode time on the source clock.
     origin: Moment,
+
+    /// Added only when a program clock must precede decoding.
+    lead: u64,
 
     /// Earliest presentation time on the transport clock.
     pub(super) first: u64,
@@ -25,11 +29,15 @@ pub(super) struct Timing {
 impl Timing {
     /// Check both orders before reading samples. Decode durations only
     /// describe presentation intervals when they also tile in display order.
-    pub(super) fn of(lane: &Lane<'_>) -> Result<Self, Refusal> {
+    pub(super) fn of(lane: &Lane<'_>, target: Target) -> Result<Self, Refusal> {
         let first = lane.packets().next().ok_or(Refusal::EmptyFrame)?;
         let origin = Moment::new(first.dts.ok_or(Refusal::TransportTiming)?, lane.clock());
         let mut times = Self {
             origin,
+            lead: match target {
+                Target::Program => AvcMuxer::LEAD,
+                Target::Rtp => 0,
+            },
             first: 0,
             duration: 0,
             setup: first.setup as usize,
@@ -56,8 +64,15 @@ impl Timing {
             let end = pts
                 .checked_add_unsigned(duration)
                 .ok_or(Refusal::TransportTiming)?;
-            let (presentation, decode) = times.stamps(&packet)?;
-            if presentation < decode || times.at(next)? - decode > AvcMuxer::MAX_INTERVAL {
+            let (presentation, decode, interval) = times.stamps(&packet)?;
+
+            // Direct RTP has no program clock. Keep the decode interval
+            // and reordering delay below half the timestamp period.
+            if presentation < decode
+                || (target == Target::Program && interval > AvcMuxer::MAX_INTERVAL)
+                || (target == Target::Rtp
+                    && (interval > i32::MAX as u64 || presentation - decode > i32::MAX as u64))
+            {
                 return Err(Refusal::TransportTiming);
             }
             shown.push((pts, end));
@@ -95,22 +110,27 @@ impl Timing {
         if numerator % rate != 0 {
             return Err(Refusal::TransportTiming);
         }
-        u64::try_from(i128::from(AvcMuxer::LEAD) + numerator / rate)
+        u64::try_from(i128::from(self.lead) + numerator / rate)
             .map_err(|_| Refusal::TransportTiming)
     }
 
     /// PTS and DTS share an origin so that their difference is exact.
-    pub(super) fn stamps(&self, packet: &Packet) -> Result<(u64, u64), Refusal> {
+    pub(super) fn stamps(&self, packet: &Packet) -> Result<(u64, u64, u64), Refusal> {
         let pts = packet.pts.ok_or(Refusal::TransportTiming)?;
         let dts = packet.dts.ok_or(Refusal::TransportTiming)?;
-        Ok((self.at(pts)?, self.at(dts)?))
+        let duration = packet.duration.ok_or(Refusal::TransportTiming)?;
+        let end = dts
+            .checked_add_unsigned(duration)
+            .ok_or(Refusal::TransportTiming)?;
+        let decode = self.at(dts)?;
+        Ok((self.at(pts)?, decode, self.at(end)? - decode))
     }
 
     pub(super) const fn caveat(&self, track: u32) -> Caveat {
         Caveat::TransportStart {
             track,
             original: self.origin,
-            dts: AvcMuxer::LEAD,
+            dts: self.lead,
             pts: self.first,
         }
     }

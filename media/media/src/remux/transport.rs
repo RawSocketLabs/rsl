@@ -1,19 +1,21 @@
-//! Copy a complete AVC track into a single-program transport stream.
+//! Copy a complete AVC track to MPEG-TS or directly to RTP.
 //! The prepared bytes live on disk so the plan can be inspected and replayed.
 
 mod avc;
 mod segments;
+mod stream;
 mod timing;
 
 use std::io::{BufWriter, Seek, Write};
 use std::time::Duration;
 
 use media_isobmff::{Code, Entry, Language};
-use media_mpegts::AvcMuxer;
+use media_mpegts::{AvcAccessUnit, AvcMuxer};
 use media_types::{Packing, Segments};
 
 use self::avc::Avc;
 use self::segments::Segmenter;
+pub use self::stream::AvcStream;
 use self::timing::Timing;
 use super::Remuxed;
 use super::losses::Losses;
@@ -29,12 +31,39 @@ use crate::{
     Caveat, Container, ErrorKind, Kind, Mp4, Note, Plan, Refusal, Selection, Source, Stored,
 };
 
-impl Plan<Container> {
-    /// With an interval, also record the locations and times of HLS boundaries.
-    pub(crate) fn transport(
-        selection: &Selection<'_>,
-        interval: Option<Duration>,
-    ) -> Result<(Self, Segments), ErrorKind> {
+/// The transport stream adds clock lead and has its own timing constraints.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    /// One program, optionally segmented for HLS.
+    Program,
+
+    /// Non-interleaved H.264, with one sampling time per access unit.
+    Rtp,
+}
+
+/// A checked track and the state needed to visit its pictures in decode order.
+struct Video<'a> {
+    /// Keep the original identity check around all reads.
+    source: &'a Source,
+
+    /// Complete sample table of the selected track.
+    lane: Lane<'a>,
+
+    /// One shift for both PTS and DTS.
+    times: Timing,
+
+    /// Configuration, previous slice and reusable access unit.
+    avc: Avc<'a>,
+
+    /// Open source and window of recent sample bytes.
+    input: Input<'a>,
+
+    /// Metadata left behind and the timestamp shift.
+    caveats: Vec<Caveat>,
+}
+
+impl<'a> Video<'a> {
+    fn new(selection: &Selection<'a>, target: Target) -> Result<Self, ErrorKind> {
         let source = selection.source();
         let indices = selection.indices()?;
         let (Stored::Mp4(stored), &[track]) = (source.stored(), indices.as_slice()) else {
@@ -62,7 +91,7 @@ impl Plan<Container> {
         if source.is_damaged() || count != lane.available as u64 {
             return Err(refused(Refusal::DamagedVideo));
         }
-        let times = Timing::of(&lane).map_err(refused)?;
+        let times = Timing::of(&lane, target).map_err(refused)?;
         let (view, entry) = View::flat_mp4(stored, index, times.setup).map_err(refused)?;
         match entry.packing {
             Packing::Whole => {}
@@ -81,24 +110,74 @@ impl Plan<Container> {
                 == 1
         });
         let record = config.ok_or_else(|| refused(Refusal::Setup("H.264".into())))?;
-        let mut avc = Avc::new(record, &view).map_err(refused)?;
-        let (file, moov) = Self::moov(source, stored)?;
-        let mut input = Input::new(file, source.size(), 1 << 18);
+        let avc = Avc::new(record, &view, target).map_err(refused)?;
+        let (file, moov) = Plan::moov(source, stored)?;
+        let input = Input::new(file, source.size(), 1 << 18);
         let mut caveats = losses(source, stored, &moov, &lane, entry);
         caveats.push(times.caveat(track));
 
+        Ok(Self {
+            source,
+            lane,
+            times,
+            avc,
+            input,
+            caveats,
+        })
+    }
+
+    /// Validate and reframe each sample before passing it to the destination.
+    /// Keep only the current picture and report any source change even on error.
+    fn visit(
+        &mut self,
+        mut accept: impl FnMut(AvcAccessUnit<'_>, u64) -> Result<(), ErrorKind>,
+    ) -> Result<(), ErrorKind> {
+        let track = self.lane.described.index;
+        let refused = |why: Refusal| ErrorKind::refused(Some(track), why);
+        let result = self.lane.packets().try_for_each(|packet| {
+            let (pts, dts, duration) = self.times.stamps(&packet).map_err(refused)?;
+            let mut ranges = packet.payload.ranges();
+            let Some(range) = ranges.next().filter(|_| ranges.len() == 0) else {
+                return Err(refused(Refusal::DamagedVideo));
+            };
+            let bytes = range.end - range.start;
+            if bytes > Input::LARGEST_FRAME {
+                return Err(refused(Refusal::LargeFrame { bytes }));
+            }
+            let picture = self
+                .avc
+                .picture(self.input.get(range)?, pts, dts)
+                .map_err(refused)?;
+            accept(picture, duration)
+        });
+        self.source.origin().check(self.input.reading())?;
+        result
+    }
+}
+
+impl Plan<Container> {
+    /// With an interval, also record the locations and times of HLS boundaries.
+    pub(crate) fn transport(
+        selection: &Selection<'_>,
+        interval: Option<Duration>,
+    ) -> Result<(Self, Segments), ErrorKind> {
+        let mut video = Video::new(selection, Target::Program)?;
+        let track = video.lane.described.index;
+        let refused = |why| ErrorKind::refused(Some(track), why);
         let mut out = BufWriter::new(tempfile::tempfile_in(Spool::folder())?);
-        let mut segments = interval.map(|target| Segmenter::new(target, times.first));
-        let prepared = write_program(
-            &lane,
-            &times,
-            &mut avc,
-            &mut input,
-            &mut out,
-            segments.as_mut(),
-        );
-        source.origin().check(input.reading())?;
-        prepared?;
+        let mut segments = interval.map(|target| Segmenter::new(target, video.times.first));
+        let mut mux = AvcMuxer::new(video.avc.profile);
+        video.visit(|picture, _| {
+            let packets = mux.packets(picture).map_err(refused)?;
+            if let Some(layout) = segments.as_mut() {
+                layout.push(picture, &packets);
+            }
+            for packet in packets {
+                out.write_all(&packet)?;
+            }
+            Ok(())
+        })?;
+        out.write_all(&mux.finish().map_err(refused)?)?;
         let bytes = out.stream_position()?;
         let spool = Spool::from_file(
             out.into_inner()
@@ -106,50 +185,22 @@ impl Plan<Container> {
         );
         let made = Remuxed {
             output: Output::contiguous(bytes),
-            tracks: indices,
+            tracks: vec![track],
             range: None,
             to_end: true,
             hidden: Vec::new(),
-            caveats,
+            caveats: video.caveats,
         };
-        let plan = Self::prepared(source, made, Prepared::Copied(spool), Container::MpegTs)?;
-        let layout = segments.map_or_else(Segments::default, |s| s.finish(bytes, times.duration));
+        let plan = Self::prepared(
+            video.source,
+            made,
+            Prepared::Copied(spool),
+            Container::MpegTs,
+        )?;
+        let layout =
+            segments.map_or_else(Segments::default, |s| s.finish(bytes, video.times.duration));
         Ok((plan, layout))
     }
-}
-
-/// Read and reframe one sample at a time. The muxer owns the counters and clock.
-fn write_program(
-    lane: &Lane<'_>,
-    times: &Timing,
-    avc: &mut Avc<'_>,
-    input: &mut Input<'_>,
-    out: &mut impl Write,
-    mut segments: Option<&mut Segmenter>,
-) -> Result<(), ErrorKind> {
-    let refused = |why: Refusal| ErrorKind::refused(Some(lane.described.index), why);
-    let mut mux = AvcMuxer::new(avc.profile);
-    for packet in lane.packets() {
-        let (pts, dts) = times.stamps(&packet).map_err(refused)?;
-        let mut ranges = packet.payload.ranges();
-        let Some(range) = ranges.next().filter(|_| ranges.len() == 0) else {
-            return Err(refused(Refusal::DamagedVideo));
-        };
-        let bytes = range.end - range.start;
-        if bytes > Input::LARGEST_FRAME {
-            return Err(refused(Refusal::LargeFrame { bytes }));
-        }
-        let picture = avc.picture(input.get(range)?, pts, dts).map_err(refused)?;
-        let packets = mux.packets(picture).map_err(|err| refused(err.into()))?;
-        if let Some(layout) = segments.as_deref_mut() {
-            layout.push(picture, &packets);
-        }
-        for packet in packets {
-            out.write_all(&packet)?;
-        }
-    }
-    out.write_all(&mux.finish().map_err(|err| refused(err.into()))?)?;
-    Ok(())
 }
 
 /// Include metadata from fragments as well as the main movie header.

@@ -1,5 +1,6 @@
 //! Check transport output against the stored MP4 samples and times.
 
+mod direct;
 mod mp2t;
 
 use std::fs;

@@ -21,6 +21,7 @@ mod losses;
 mod transport;
 
 pub(crate) use from_mp4::FromMp4;
+pub use transport::AvcStream;
 
 use crate::survey::{Cut, Shown, Survey};
 
