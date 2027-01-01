@@ -389,3 +389,64 @@ fn a_lossless_encode_keeps_area_averages_on_the_luma_grid() {
     assert_eq!(frame.plane(1).row(0), &[35, 105]);
     assert_eq!(frame.plane(2).row(0), &[125, 55]);
 }
+
+fn consecutive_sequences(second: (u32, u32), transfers: [u8; 2]) -> Clip {
+    let frame = |(width, height), transfer| {
+        let mut format = media_picture::Format::new(width, height, Layout::Yuv420, 8);
+        format.color.transfer = transfer;
+        let samples = Frame::<u8>::new(format, Edges::default(), 1 << 20).unwrap();
+        let mut encoder = Encoder::lossless(format).unwrap();
+        let mut bytes = Vec::new();
+        encoder.encode(&samples.into(), &mut bytes).unwrap();
+        (encoder.setup().to_vec(), bytes)
+    };
+    let (setup, first) = frame((160, 90), transfers[0]);
+    let mut track = Strip::video(1000, [40, 40])
+        .with_size(160, 90)
+        .with_codec(*b"av01", &atom(*b"av1C", &setup));
+    for (sample, bytes) in track
+        .samples
+        .iter_mut()
+        .zip([first, frame(second, transfers[1]).1])
+    {
+        sample.body = bytes;
+        sample.is_key = true;
+    }
+    Movie::new(1000, [track]).clip()
+}
+
+#[test]
+fn consecutive_sequences_with_the_same_effective_transfer_still_encode() {
+    let clip = consecutive_sequences((160, 90), [Color::UNSPECIFIED, 1]);
+    let source = media::spool(&clip.0[..]).unwrap();
+    for job in [
+        source.av1(),
+        source.av1().width(160),
+        source.av1().width(80),
+    ] {
+        let plan = job.plan_as(MP4).unwrap();
+        assert!(
+            plan.caveats()
+                .contains(&media::Caveat::VideoTransferAssumed { track: 0 })
+        );
+    }
+}
+
+#[test]
+fn consecutive_sequences_cannot_hide_dimension_changes_by_resizing() {
+    let clip = consecutive_sequences((320, 180), [1, 1]);
+    let source = media::spool(&clip.0[..]).unwrap();
+    for result in [
+        source.av1().width(80).plan_as(MP4),
+        source.h264().width(80).plan_as(MP4),
+    ] {
+        assert!(matches!(
+            result.unwrap_err().kind,
+            ErrorKind::Refused {
+                reason: media::Refusal::Av1Encode(media_av1::EncodeError::Changed)
+                    | media::Refusal::H264Encode(media_h264::EncodeError::Changed),
+                ..
+            }
+        ));
+    }
+}

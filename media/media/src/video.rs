@@ -292,7 +292,7 @@ struct Encoded<'a> {
     /// Number of pictures actually encoded.
     count: usize,
 
-    /// First visible format, before resizing, depth reduction or transfer assumptions.
+    /// Effective first format, before resizing or depth reduction.
     original: Option<Format>,
 
     /// Had to supply a transfer function for unknown AV1 chroma siting.
@@ -649,10 +649,6 @@ impl Encoded<'_> {
             return Err(refused(Refusal::VideoHdr));
         }
 
-        if self.original.get_or_insert(format) != &format {
-            return Err(refused(options.target.changed()));
-        }
-
         // AV1 section 6.4.2 requires the container to supply the transfer
         // function for CSP_UNKNOWN. Keep the sequence header in agreement.
         if options.target == Target::Av1
@@ -661,6 +657,12 @@ impl Encoded<'_> {
         {
             format.color.transfer = 1;
             self.assumed_transfer = true;
+        }
+
+        // Compare what we would signal at the original size and depth.
+        // Resizing can make two different source formats look identical.
+        if self.original.get_or_insert(format) != &format {
+            return Err(refused(options.target.changed()));
         }
         let input =
             Self::samples(shown.picture, format, options.target, options.width).map_err(refused)?;
