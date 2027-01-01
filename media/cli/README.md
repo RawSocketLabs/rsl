@@ -45,6 +45,7 @@ rmedia cut talk.mp4 clip.mp4 --from 1.000000001 --to 1.9 --plan --json > cut.jso
 ```
 
 The requested start in `.request.task.time.from` is `{"secs":1,"nanos":1}`.
+Times must be exact to a nanosecond. Extra trailing zeros are fine. Subtitle files use whole milliseconds.
 The MP4 clock puts the first visible frame at `.expected.range.start`,
 `{"secs":1,"nanos":1000000}`. The plan keeps both values.
 
@@ -277,14 +278,14 @@ subtitles from track 0 of lecture.mkv, first cue at 0:00.000, last end at 0:01.2
 ```
 
 ```sh
-rmedia extract lecture.mkv - --track 0 --as vtt > captions.vtt
+rmedia extract lecture.mkv - --track 0 --as vtt | wc -c
 ```
 
 For a pipe, choose `--as vtt` or `--as srt`. Here `srt` means SubRip.
 The [`srt` command](#send-video-over-srt) sends media over the network.
 
 Both text formats use UTF-8 and LF and preserve gaps and overlaps. SubRip keeps the
-text and rejects a line that could start a new cue. WebVTT escapes `&`, `<` and `>`
+text and refuses lines over 4,095 bytes or resembling cue times. WebVTT escapes `&`, `<` and `>`
 so markup appears as literal text. Each cue needs an explicit positive duration.
 Times must fall on whole milliseconds. The plan checks the entire track, even outside
 the range, before writing. It rejects blank lines within a cue, invalid UTF-8,

@@ -325,20 +325,24 @@ pub(crate) fn parse_time(text: &str) -> Result<Duration, &'static str> {
     let is_number =
         |text: &str| !text.is_empty() && text.bytes().all(|digit| digit.is_ascii_digit());
     let number = |text: &str| text.parse::<u64>().ok().filter(|_| is_number(text));
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
+    let invalid = "it has to look like 1:02:03.5, 1:30 or 90";
+    if !is_number(fraction) {
+        return Err(invalid);
+    }
+    if fraction.trim_end_matches('0').len() > 9 {
+        return Err("times must be exact to whole nanoseconds");
+    }
     let time = || {
-        let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
         let mut parts = whole.split(':');
         let mut seconds = number(parts.next()?)?;
         for (place, part) in parts.enumerate() {
             let part = number(part).filter(|&part| part < 60 && place < 2)?;
             seconds = seconds.checked_mul(60)?.checked_add(part)?;
         }
-        // Digits past the ninth are less than a nanosecond.
         let digits = fraction.bytes().chain(iter::repeat(b'0')).take(9);
-        is_number(fraction).then(|| {
-            let nanoseconds = digits.fold(0, |sum, digit| sum * 10 + u32::from(digit - b'0'));
-            Duration::new(seconds, nanoseconds)
-        })
+        let nanoseconds = digits.fold(0, |sum, digit| sum * 10 + u32::from(digit - b'0'));
+        Some(Duration::new(seconds, nanoseconds))
     };
-    time().ok_or("it has to look like 1:02:03.5, 1:30 or 90")
+    time().ok_or(invalid)
 }

@@ -95,6 +95,29 @@ fn a_bad_last_cue_leaves_the_pipe_empty_even_if_the_range_ends_earlier() {
 }
 
 #[test]
+fn a_fraction_below_one_nanosecond_cannot_be_saved_as_a_whole_millisecond() {
+    let dir = folder(&[]);
+    fs::write(dir.path().join("talk.mkv"), sample()).unwrap();
+    let (out, err, code) = run_in(
+        &dir,
+        &[
+            "extract",
+            "talk.mkv",
+            "out.srt",
+            "--subtitles",
+            "--from",
+            "0.5000000001",
+            "--plan",
+            "--json",
+        ],
+    );
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("whole nanoseconds"), "{err}");
+    assert_eq!(out, "");
+    assert!(!dir.path().join("out.srt").exists());
+}
+
+#[test]
 fn invalid_subtitle_options_do_not_read_the_pipe() {
     let dir = folder(&[]);
     for (args, message) in [
