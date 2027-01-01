@@ -399,7 +399,15 @@ impl ArrayEncoder<'_> {
 fn quoted(out: &mut dyn Sink, value: &str) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     out.push(b'"');
-    for byte in value.bytes() {
+    let mut start = 0;
+    for (index, byte) in value.bytes().enumerate() {
+        if !matches!(byte, 0..=31 | b'"' | b'\\') {
+            continue;
+        }
+        if start != index {
+            out.extend_from_slice(&value.as_bytes()[start..index]);
+        }
+        start = index + 1;
         match byte {
             b'"' | b'\\' => out.extend_from_slice(&[b'\\', byte]),
             0..=31 => out.extend_from_slice(&[
@@ -410,8 +418,11 @@ fn quoted(out: &mut dyn Sink, value: &str) {
                 HEX[usize::from(byte >> 4)],
                 HEX[usize::from(byte & 15)],
             ]),
-            _ => out.push(byte),
+            _ => unreachable!(),
         }
+    }
+    if start != value.len() {
+        out.extend_from_slice(&value.as_bytes()[start..]);
     }
     out.push(b'"');
 }
