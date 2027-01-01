@@ -108,3 +108,81 @@ pub fn derives_schema(attrs: &[Attribute]) -> bool {
             })
         })
 }
+
+/// Unsigned primitive of a concrete, single-field tuple struct.
+///
+/// # Errors
+/// Rejects generic or non-unsigned wrappers.
+pub fn unsigned_inner(input: &DeriveInput) -> Result<&syn::Ident> {
+    if let Data::Struct(data) = &input.data {
+        if let Fields::Unnamed(fields) = &data.fields {
+            if fields.unnamed.len() == 1 && input.generics.params.is_empty() {
+                let field = &fields.unnamed[0];
+                if let Some(attr) = field
+                    .attrs
+                    .iter()
+                    .find(|a| a.path().is_ident("field") || a.path().is_ident("schema"))
+                {
+                    return Err(Error::new_spanned(
+                        attr,
+                        "place schema bounds on the newtype, its inner value has no field mapping",
+                    ));
+                }
+                if let syn::Type::Path(path) = &field.ty {
+                    if let Some(id) = path.path.get_ident() {
+                        if matches!(
+                            id.to_string().as_str(),
+                            "u8" | "u16" | "u32" | "u64" | "u128"
+                        ) {
+                            return Ok(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Err(Error::new_spanned(
+        &input.ident,
+        "expected a concrete newtype wrapping an unsigned primitive",
+    ))
+}
+
+/// Parse a declared unsigned minimum and optional stable owner.
+///
+/// # Errors
+/// Rejects duplicate or unrecognized annotations and suffixed bounds.
+pub fn newtype_options(input: &DeriveInput) -> Result<(Option<syn::LitStr>, Option<u128>)> {
+    if let Data::Struct(data) = &input.data {
+        for field in &data.fields {
+            if let Some(attr) = field.attrs.iter().find(|a| a.path().is_ident("schema")) {
+                return Err(Error::new_spanned(attr, "place #[schema(...)] on the type"));
+            }
+        }
+    }
+    let mut owner = None;
+    let mut minimum = None;
+    for attr in input.attrs.iter().filter(|a| a.path().is_ident("schema")) {
+        attr.parse_nested_meta(|m| {
+            if m.path.is_ident("owner") && owner.is_none() {
+                owner = Some(m.value()?.parse()?);
+            } else if m.path.is_ident("min") && minimum.is_none() {
+                let n = m.value()?.parse::<LitInt>()?;
+                if !n.suffix().is_empty() {
+                    return Err(m.error("use an unsuffixed minimum"));
+                }
+                let value = n.base10_parse::<u128>()?;
+                let width = unsigned_inner(input)?.to_string()[1..]
+                    .parse::<u32>()
+                    .map_err(|_| m.error("invalid unsigned width"))?;
+                if width < 128 && value >= 1u128 << width {
+                    return Err(m.error("minimum exceeds unsigned range"));
+                }
+                minimum = Some(value);
+            } else {
+                return Err(m.error("expected one owner or min"));
+            }
+            Ok(())
+        })?;
+    }
+    Ok((owner, minimum))
+}

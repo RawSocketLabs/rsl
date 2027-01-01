@@ -128,6 +128,9 @@ pub(crate) struct Node {
     /// Additional logical kinds, absent for original graph nodes.
     pub kind: Option<String>,
 
+    /// Inclusive lower bound on a named unsigned domain.
+    pub minimum: Option<u128>,
+
     /// Concrete generic arguments in parameter order.
     pub arguments: Vec<u32>,
 
@@ -176,6 +179,7 @@ impl Node {
             unsigned,
             sequence: false,
             kind: None,
+            minimum: None,
             arguments: vec![],
             fields: vec![],
             json: Nullable(None),
@@ -238,7 +242,8 @@ impl Snapshot {
     #[cfg(any(test, feature = "publisher"))]
     pub(crate) fn export(d: &Descriptor) -> Result<Self> {
         let root = d.graph.root();
-        let legacy = !d.alias
+        let legacy = root.kind() == Kind::Struct
+            && !d.alias
             && root.definition().owner() == d.name
             && root.arguments().len() == 0
             && root
@@ -253,6 +258,22 @@ impl Snapshot {
             }
             match ty.kind() {
                 Kind::Unsigned(bits) => node.unsigned = bits,
+                Kind::Newtype { bits, minimum } => {
+                    node.kind = Some("newtype".into());
+                    node.owner = ty.definition().owner().into();
+                    node.unsigned = bits;
+                    node.minimum = minimum;
+                    if !d.covered.is_empty() {
+                        if !matches!(ty.representations(), [Representation::JsonUnsigned]) {
+                            return Err(format!(
+                                "{} needs an unsigned JSON conversion",
+                                node.owner
+                            )
+                            .into());
+                        }
+                        node.json = Nullable(Some(Vec::new()));
+                    }
+                }
                 Kind::Sequence => node.sequence = true,
                 Kind::Optional => node.kind = Some("option".into()),
                 Kind::Text => node.kind = Some("text".into()),
@@ -306,6 +327,12 @@ impl Snapshot {
                 return false;
             };
             if node.kind.as_deref() != Some("option") {
+                if node
+                    .minimum
+                    .is_some_and(|min| m.default.0.is_some_and(|d| d < min))
+                {
+                    return false;
+                }
                 break node.unsigned;
             }
             let [arg] = node.arguments.as_slice() else {
@@ -369,6 +396,26 @@ impl Snapshot {
                     return Err("dangling type reference".into());
                 }
                 reached.insert(*target as usize);
+            }
+            if node.kind.as_deref() == Some("newtype") {
+                if self.format != 2
+                    || !valid_name(&node.owner)
+                    || node.sequence
+                    || !node.arguments.is_empty()
+                    || !node.fields.is_empty()
+                    || !matches!(node.unsigned, 8 | 16 | 32 | 64 | 128)
+                    || node
+                        .minimum
+                        .is_some_and(|m| node.unsigned < 128 && m >= 1u128 << node.unsigned)
+                    || node.json.0.is_some() != self.nodes[0].json.0.is_some()
+                    || node.json.0.as_ref().is_some_and(|v| !v.is_empty())
+                {
+                    return Err("invalid unsigned newtype".into());
+                }
+                continue;
+            }
+            if node.minimum.is_some() {
+                return Err("unexpected minimum".into());
             }
             if node.owner.is_empty() {
                 let shape = if let Some(kind) = &node.kind {

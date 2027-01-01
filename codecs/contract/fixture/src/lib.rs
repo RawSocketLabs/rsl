@@ -43,7 +43,7 @@ pub struct Local {
 
 /// Explicit list of typed publication roots for a host exporter.
 #[must_use]
-pub fn catalog() -> [published::Descriptor; 7] {
+pub fn catalog() -> [published::Descriptor; 8] {
     [
         EventContract::descriptor(),
         DelayContract::descriptor(),
@@ -52,6 +52,7 @@ pub fn catalog() -> [published::Descriptor; 7] {
         AlertEventContract::descriptor(),
         ArchivedBatchContract::descriptor(),
         UpdateContract::descriptor(),
+        UserIdContract::descriptor(),
     ]
 }
 
@@ -134,4 +135,17 @@ pub struct Update {
     #[field(id = 5)]
     #[json(default = 0, null_as_default, omit_if_default)]
     pub delay: u16,
+}
+
+/// Stable domain identity with a checked integer conversion.
+#[contract(version = 1)]
+#[codec(via = u64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, published::schema::TryFrom)]
+#[schema(min = 1)]
+pub struct UserId(u64);
+
+impl From<UserId> for u64 {
+    fn from(value: UserId) -> Self {
+        value.0
+    }
 }

@@ -34,7 +34,24 @@ use alloc::vec::Vec;
 use core::any::TypeId;
 
 #[cfg(feature = "derive")]
-pub use schema_macros::Schema;
+pub use schema_macros::{Schema, TryFrom};
+
+/// An unsigned newtype rejected a value below its inclusive minimum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BelowMinimum {
+    /// Input before conversion.
+    pub value: u128,
+
+    /// Smallest permitted value.
+    pub minimum: u128,
+}
+
+impl core::fmt::Display for BelowMinimum {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{} is below minimum {}", self.value, self.minimum)
+    }
+}
+impl core::error::Error for BelowMinimum {}
 
 /// A type whose logical structure can be inspected without constructing a value.
 ///
@@ -82,6 +99,15 @@ pub trait Schema: Sized + 'static {
 pub enum Kind {
     /// A record with named fields.
     Struct,
+
+    /// A named domain value backed by an unsigned primitive.
+    Newtype {
+        /// Storage width in bits.
+        bits: u32,
+
+        /// Declared inclusive lower bound, if any.
+        minimum: Option<u128>,
+    },
 
     /// An unsigned integer of the given width in bits.
     Unsigned(u32),
@@ -141,6 +167,9 @@ impl<T: Schema> Schema for Vec<T> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Representation {
+    /// Convert through the unsigned primitive described by the newtype.
+    JsonUnsigned,
+
     /// JSON object members in writer order. Unknown keys are validated and skipped.
     Json(&'static [JsonField]),
 }

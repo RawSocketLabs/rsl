@@ -573,3 +573,94 @@ mod presence {
         assert_eq!(json::encode(&Some(vec![None::<u8>])).unwrap(), b"[null]");
     }
 }
+
+#[cfg(feature = "derive")]
+mod conversions {
+    use codec::{codec, json};
+
+    #[derive(Debug, PartialEq)]
+    enum IdError {
+        /// Reserved domain identifier.
+        Reserved(u64),
+    }
+
+    impl core::fmt::Display for IdError {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            write!(f, "{self:?}")
+        }
+    }
+    impl core::error::Error for IdError {}
+
+    #[codec(json, via = u64)]
+    #[derive(Debug, Clone, Copy)]
+    struct Id(u64);
+
+    impl TryFrom<u64> for Id {
+        type Error = IdError;
+        fn try_from(value: u64) -> Result<Self, IdError> {
+            if value == 42 {
+                Err(IdError::Reserved(value))
+            } else {
+                Ok(Self(value))
+            }
+        }
+    }
+    impl From<Id> for u64 {
+        fn from(id: Id) -> Self {
+            id.0
+        }
+    }
+
+    #[codec(json)]
+    #[derive(Debug)]
+    struct User {
+        id: Id,
+    }
+
+    #[codec(json)]
+    #[derive(Debug)]
+    struct Users {
+        users: Vec<User>,
+    }
+
+    #[derive(Debug)]
+    struct Ignored;
+    impl<'de> json::Decode<'de> for Ignored {
+        fn decode(input: json::Decoder<'de, '_>) -> Result<Self, json::DecodeError> {
+            let _ = Id::decode(input);
+            Ok(Self)
+        }
+    }
+
+    #[test]
+    fn domain_failures_preserve_payload_and_location() {
+        fn send_sync<T: Send + Sync>() {}
+        send_sync::<json::DecodeError>();
+        for (error, offset) in [
+            (
+                json::decode::<Users>(br#"{"users":[{"id":42}]}"#).unwrap_err(),
+                16,
+            ),
+            (json::decode::<Ignored>(b" 42").unwrap_err(), 1),
+        ] {
+            assert_eq!(error.offset, offset);
+            assert_eq!(error.cause::<IdError>(), Some(&IdError::Reserved(42)));
+            assert!(error.cause::<std::io::Error>().is_none());
+            assert_eq!(
+                core::error::Error::source(&error).unwrap().to_string(),
+                "Reserved(42)"
+            );
+        }
+        for input in [r#""42""#, "18446744073709551616"] {
+            let error = json::decode::<Id>(input.as_bytes()).unwrap_err();
+            assert!(error.cause::<IdError>().is_none());
+        }
+        let value: Id = json::Limits {
+            values: 1,
+            ..Default::default()
+        }
+        .decode(b"0")
+        .unwrap();
+        assert_eq!(json::encode(&value).unwrap(), b"0");
+    }
+}

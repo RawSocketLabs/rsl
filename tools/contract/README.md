@@ -49,6 +49,34 @@ also accepts null. On an option, null always means `None`. Only
 omissions against required keys in both directions and checks that shared
 missing and null inputs keep their meanings. See the Update fixture.
 
+## Unsigned domain values
+
+A copyable tuple struct can publish its own identity and JSON integer mapping.
+
+```rust
+#[contract(version = 1)]
+#[codec(via = u64)]
+#[derive(Clone, Copy, contract::schema::TryFrom)]
+#[schema(min = 1)]
+pub struct UserId(u64);
+
+impl From<UserId> for u64 {
+    fn from(id: UserId) -> Self { id.0 }
+}
+```
+
+The codec calls the same constructor as direct callers. Omit the `TryFrom`
+derive for handwritten validation and test its boundaries against the declared
+minimum. Conversion errors retain the token offset and the original owned
+`Error + Send + Sync + 'static` error through `err.cause::<E>()`. Parse failures have
+no domain cause. The checker compares each writer's minimum against each
+supported reader's minimum. A lower writer minimum can introduce values the
+reader rejects. This check cannot prove handwritten conversion behavior.
+
+Format 2 uses a named `newtype` node with an unsigned width and optional
+inclusive minimum. An empty JSON member list on this node denotes integer
+coverage. A null mapping keeps only the logical guarantee.
+
 ## Shared declarations
 
 Format 2 stores a root-first list of concrete nodes. Each record has an owner

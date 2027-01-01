@@ -80,6 +80,7 @@ fn publication_and_tamper_detection() {
     }
     let report = cli(root, CHECK, 0);
     assert!(report.contains("byte limit uncovered"));
+    assert!(report.contains("UserId: conversion behavior beyond declared bounds unverified"));
     assert!(report.contains("no wire formats covered"));
     commit(root);
     cli(root, CHECK, 0);

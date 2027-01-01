@@ -96,10 +96,30 @@ pub enum Resource {
     ActiveKeys,
 }
 
+#[cfg(not(target_has_atomic = "ptr"))]
+use alloc::rc::Rc as Shared;
+#[cfg(target_has_atomic = "ptr")]
+use alloc::sync::Arc as Shared;
+use core::error::Error;
+
+/// Original domain failure. Clones compare equal by allocation identity.
+#[derive(Clone, Debug)]
+pub struct Cause(Shared<dyn Error + Send + Sync>);
+
+impl PartialEq for Cause {
+    fn eq(&self, other: &Self) -> bool {
+        Shared::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Cause {}
+
 /// Reason a JSON value could not be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ErrorKind {
+    /// A valid wire value failed domain conversion.
+    Conversion(Cause),
+
     /// Unexpected end of the input.
     Eof,
 
@@ -132,7 +152,7 @@ pub enum ErrorKind {
 }
 
 /// A JSON error with a zero-based input byte offset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodeError {
     /// Failure category.
     pub kind: ErrorKind,
@@ -141,13 +161,31 @@ pub struct DecodeError {
     pub offset: usize,
 }
 
+impl DecodeError {
+    /// Recover the original conversion failure, if it has the requested type.
+    #[must_use]
+    pub fn cause<E: Error + 'static>(&self) -> Option<&E> {
+        match &self.kind {
+            ErrorKind::Conversion(cause) => cause.0.downcast_ref(),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "JSON {:?} at byte {}", self.kind, self.offset)
     }
 }
 
-impl core::error::Error for DecodeError {}
+impl Error for DecodeError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match &self.kind {
+            ErrorKind::Conversion(cause) => Some(cause.0.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 /// Unsigned literals accepted in generated field defaults.
 #[doc(hidden)]

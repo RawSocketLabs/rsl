@@ -151,8 +151,31 @@ impl<'de> Decoder<'de, '_> {
         f: impl FnOnce(&mut Reader<'de>) -> Result<T, DecodeError>,
     ) -> Result<T, DecodeError> {
         let result = f(self.reader);
-        *self.status = result.as_ref().map(|_| ()).map_err(|e| *e);
+        *self.status = result.as_ref().map(|_| ()).map_err(Clone::clone);
         result
+    }
+
+    /// Decode one wire value and convert it without opening another value slot.
+    ///
+    /// # Errors
+    /// Keeps wire errors intact and attaches conversion failures at the token start.
+    pub fn convert<W: Decode<'de>, T: TryFrom<W>>(self) -> Result<T, DecodeError>
+    where
+        T::Error: core::error::Error + Send + Sync + 'static,
+    {
+        self.read(|reader| {
+            let offset = reader.pos;
+            let mut status = Err(reader.error(ErrorKind::Incomplete));
+            let wire = W::decode(Decoder {
+                reader,
+                status: &mut status,
+            })?;
+            status?;
+            T::try_from(wire).map_err(|error| DecodeError {
+                offset,
+                kind: ErrorKind::Conversion(super::Cause(super::Shared::new(error))),
+            })
+        })
     }
 
     /// Read a string, borrowing unescaped input.
@@ -305,9 +328,9 @@ impl<'de> ObjectDecoder<'de, '_> {
         &mut self,
         mut f: impl FnMut(&str, Decoder<'de, '_>) -> Result<(), DecodeError>,
     ) -> Result<(), DecodeError> {
-        self.status?;
+        self.status.clone()?;
         self.status = self.visit(&mut f);
-        self.status
+        self.status.clone()
     }
 
     /// Keep the current key charged while traversing its child.
@@ -356,9 +379,9 @@ impl<'de> ArrayDecoder<'de, '_> {
     /// # Errors
     /// Propagates element errors and rejects invalid separators or excess elements.
     pub fn next_element<T: Decode<'de>>(&mut self) -> Result<Option<T>, DecodeError> {
-        self.status?;
+        self.status.clone()?;
         let result = self.next_value();
-        self.status = result.as_ref().map(|_| ()).map_err(|e| *e);
+        self.status = result.as_ref().map(|_| ()).map_err(Clone::clone);
         result
     }
 

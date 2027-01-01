@@ -134,3 +134,38 @@ fn update_matches_published_presence() {
     assert!(json::decode::<Update>(br#"{"source":null,"delay":nulx}"#).is_err());
     assert!(json::decode::<Update>(b"{}").is_err());
 }
+
+#[test]
+fn published_minimum_matches_constructor_and_wire() {
+    use contract_fixture::{UserId, UserIdContract};
+    let descriptor = UserIdContract::descriptor();
+    assert_eq!(
+        descriptor.graph.root().kind(),
+        Kind::Newtype {
+            bits: 64,
+            minimum: Some(1)
+        }
+    );
+    assert!(matches!(descriptor.covered, [Representation::JsonUnsigned]));
+    let failure = UserId::try_from(0).unwrap_err();
+    assert_eq!(
+        failure,
+        published::schema::BelowMinimum {
+            value: 0,
+            minimum: 1
+        }
+    );
+    let err = json::decode::<UserId>(b" 0").unwrap_err();
+    assert_eq!(err.offset, 1);
+    assert_eq!(
+        err.cause::<published::schema::BelowMinimum>(),
+        Some(&failure)
+    );
+    for n in [1, 7, u64::MAX] {
+        let id = UserId::try_from(n).unwrap();
+        assert_eq!(u64::from(id), n);
+        let bytes = n.to_string();
+        assert_eq!(json::encode(&id).unwrap(), bytes.as_bytes());
+        assert_eq!(json::decode::<UserId>(bytes.as_bytes()).unwrap(), id);
+    }
+}

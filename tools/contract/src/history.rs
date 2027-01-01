@@ -303,6 +303,16 @@ fn reconcile(
         } else if !after.has_policy || (fresh && !after.supported.contains(&draft.version)) {
             return Err(format!("{name}: current version missing from support list").into());
         }
+        if draft.nodes[0].json.0.is_some()
+            && draft
+                .nodes
+                .iter()
+                .any(|n| n.kind.as_deref() == Some("newtype"))
+        {
+            report.notices.push(format!(
+                "{name}: conversion behavior beyond declared bounds unverified"
+            ));
+        }
         if draft.nodes[0].json.0.is_none() {
             report
                 .notices

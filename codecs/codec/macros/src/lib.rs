@@ -93,14 +93,7 @@ fn policy(field: &mut syn::Field) -> Result<Policy> {
     Ok(p)
 }
 
-fn declaration(args: TokenStream, input: TokenStream) -> Result<DeriveInput> {
-    let format: syn::Ident = syn::parse(args)?;
-    if format != "json" {
-        return Err(Error::new_spanned(
-            format,
-            "only #[codec(json)] is supported",
-        ));
-    }
+fn declaration(input: TokenStream) -> Result<DeriveInput> {
     let item: DeriveInput = syn::parse(input)?;
     if let Some(attr) = item.attrs.iter().find(|a| {
         a.path()
@@ -119,11 +112,53 @@ fn declaration(args: TokenStream, input: TokenStream) -> Result<DeriveInput> {
     Ok(item)
 }
 fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
-    let mut item = declaration(args, input)?;
+    let mut item = declaration(input)?;
+    let mut via = None;
+    let mut json_format = false;
+    syn::parse::Parser::parse(
+        syn::meta::parser(|m| {
+            if m.path.is_ident("json") && !json_format {
+                json_format = true;
+            } else if m.path.is_ident("via") && via.is_none() {
+                via = Some(m.value()?.parse::<syn::Ident>()?);
+            } else {
+                return Err(m.error("expected json or via = unsigned"));
+            }
+            Ok(())
+        }),
+        args,
+    )?;
+    if !json_format && via.is_none() {
+        return Err(Error::new_spanned(&item.ident, "expected a codec"));
+    }
     let rt = macro_support::runtime("codec")?;
     // Register metadata even when Schema is imported under an alias or absent.
     item.attrs
         .push(syn::parse_quote!(#[derive(#rt::__JsonMapping)]));
+    if let Some(via) = via {
+        if macro_support::unsigned_inner(&item)? != &via {
+            return Err(Error::new_spanned(
+                via,
+                "via must match the unsigned newtype field",
+            ));
+        }
+        item.attrs.push(syn::parse_quote!(#[__schema_json(via)]));
+        let name = &item.ident;
+        return Ok(quote! {
+            #item
+            impl #rt::json::Encode for #name {
+                fn encode(&self,out:#rt::json::Encoder<'_>)->::core::result::Result<(),#rt::json::EncodeError>{
+                    let value=<#via as ::core::convert::From<Self>>::from(*self);
+                    #rt::json::Encode::encode(&value,out)
+                }
+            }
+            impl<'de> #rt::json::Decode<'de> for #name {
+                fn decode(input:#rt::json::Decoder<'de,'_>)->::core::result::Result<Self,#rt::json::DecodeError>{
+                    input.convert::<#via,Self>()
+                }
+            }
+        });
+    }
     item.attrs.push(syn::parse_quote!(#[__schema_json]));
     let json = quote!(#rt::json);
     let concrete = item.generics.params.is_empty();

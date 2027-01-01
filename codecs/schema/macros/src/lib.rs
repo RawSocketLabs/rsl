@@ -20,17 +20,8 @@ pub fn derive(input: TokenStream) -> TokenStream {
 fn expand(mut input: DeriveInput) -> Result<Tokens> {
     let mut path = None;
     let mut json = false;
-    let mut owner = None;
+    let (owner, minimum) = macro_support::newtype_options(&input)?;
     for attr in &input.attrs {
-        if attr.path().is_ident("schema") {
-            attr.parse_nested_meta(|m| {
-                if !m.path.is_ident("owner") || owner.is_some() {
-                    return Err(m.error("expected one owner"));
-                }
-                owner = Some(m.value()?.parse::<LitStr>()?);
-                Ok(())
-            })?;
-        }
         if attr.path().is_ident("field") {
             return Err(Error::new_spanned(attr, "place #[field(...)] on a field"));
         }
@@ -58,6 +49,24 @@ fn expand(mut input: DeriveInput) -> Result<Tokens> {
         macro_support::runtime("schema")
             .or_else(|_| macro_support::runtime("contract").map(|p| quote!(#p::schema)))?
     };
+    if matches!(&input.data,syn::Data::Struct(data) if matches!(data.fields,syn::Fields::Unnamed(_)))
+    {
+        let inner = macro_support::unsigned_inner(&input)?;
+        let name = &input.ident;
+        let label = name.unraw().to_string();
+        let owner = owner.map_or_else(|| label.clone(), |v| v.value());
+        let minimum = optional(minimum);
+        let mapping=json.then(||quote!(const REPRESENTATIONS:&'static [#runtime::Representation]=&[#runtime::Representation::JsonUnsigned];));
+        return Ok(quote! {
+            impl #runtime::Schema for #name {
+                const NAME:&'static str=#label;
+                const OWNER:&'static str=#owner;
+                const KIND:#runtime::Kind=#runtime::Kind::Newtype{bits:#inner::BITS,minimum:#minimum};
+                #mapping
+                fn describe(_: &mut #runtime::Fields<'_>){}
+            }
+        });
+    }
     let mut ids = BTreeMap::new();
     let mut registrations = Tokens::new();
     let mut mappings = Tokens::new();
@@ -161,4 +170,33 @@ fn json_field(field: &syn::Field, runtime: &Tokens, label: &str) -> Result<Token
     required:#required || (!#has_default && depth == 0),
     omit_none:#omit_none && depth != 0,
     null_as_default:#null_as_default,omit_if_default:#omit_if_default,three_state:#three_state}},})
+}
+/// Generate the checked constructor of an unsigned newtype with a declared minimum.
+#[proc_macro_derive(TryFrom, attributes(schema))]
+pub fn derive_try_from(input: TokenStream) -> TokenStream {
+    syn::parse(input)
+        .and_then(|input| constructor(&input))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+fn constructor(input: &DeriveInput) -> Result<Tokens> {
+    let inner = macro_support::unsigned_inner(input)?;
+    let (_, minimum) = macro_support::newtype_options(input)?;
+    let minimum =
+        minimum.ok_or_else(|| Error::new_spanned(&input.ident, "expected #[schema(min = ...)]"))?;
+    let name = &input.ident;
+    let rt = macro_support::runtime("schema")
+        .or_else(|_| macro_support::runtime("contract").map(|p| quote!(#p::schema)))?;
+    Ok(quote! {
+        impl ::core::convert::TryFrom<#inner> for #name {
+            type Error=#rt::BelowMinimum;
+            fn try_from(value:#inner)->::core::result::Result<Self,Self::Error>{
+                let wide=<u128 as ::core::convert::From<#inner>>::from(value);
+                if wide < #minimum {
+                    ::core::result::Result::Err(#rt::BelowMinimum{value:wide,minimum:#minimum})
+                }else{::core::result::Result::Ok(Self(value))}
+            }
+        }
+    })
 }

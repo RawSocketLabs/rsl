@@ -151,6 +151,14 @@ fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
             errors.push(format!("{pair}: incompatible logical types"));
             continue;
         }
+        let emitted = writer.minimum.unwrap_or(0);
+        let accepted = reader.minimum.unwrap_or(0);
+        if emitted < accepted {
+            errors.push(format!(
+                "{pair} {}: writer minimum {emitted} below reader minimum {accepted}",
+                writer.owner
+            ));
+        }
         if writer.unsigned > reader.unsigned {
             errors.push(format!(
                 "{pair}: u{} exceeds u{}",
@@ -464,5 +472,31 @@ mod graph_tests {
         );
         graph.nodes[0].json.0 = None;
         graph.validate().unwrap();
+    }
+
+    #[test]
+    fn bounds_constrain_writers_and_readers() {
+        let old = Snapshot::parse(include_bytes!("../../../contracts/UserId/v1.json")).unwrap();
+        let mut new = old.clone();
+        let history = BTreeMap::from([(1, old)]);
+        let supported = BTreeSet::from([1]);
+        new.version = 2;
+        for (min, direction) in [
+            (10, "writer v1 -> reader v2"),
+            (0, "writer v2 -> reader v1"),
+        ] {
+            new.nodes[0].minimum = Some(min);
+            new.validate().unwrap();
+            let errors = compare(&history, &supported, &new);
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0].contains(direction) && errors[0].contains("minimum"));
+        }
+        new.nodes[0].minimum = Some(1u128 << 64);
+        assert!(new.validate().is_err());
+        let mut graph = update();
+        graph.nodes[6] = history[&1].nodes[0].clone();
+        graph.validate().unwrap();
+        graph.nodes[6].minimum = Some(4);
+        assert!(graph.validate().is_err());
     }
 }

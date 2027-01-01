@@ -1,0 +1,1 @@
+{"format":2,"name":"UserId","version":1,"nodes":[{"owner":"UserId","unsigned":64,"sequence":false,"kind":"newtype","minimum":1,"arguments":[],"fields":[],"json":[]}]}

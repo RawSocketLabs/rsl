@@ -96,21 +96,31 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
             ));
         }
 
-        for field in &macro_support::fields(&mut input)?.named {
-            if macro_support::field_options(&field.attrs)?.id.is_none() {
-                return Err(Error::new_spanned(
-                    field,
-                    "published fields require #[field(id = ...)]",
-                ));
+        if matches!(&input.data,syn::Data::Struct(s) if matches!(s.fields,syn::Fields::Unnamed(_)))
+        {
+            macro_support::unsigned_inner(&input)?;
+        } else {
+            for field in &macro_support::fields(&mut input)?.named {
+                if macro_support::field_options(&field.attrs)?.id.is_none() {
+                    return Err(Error::new_spanned(
+                        field,
+                        "published fields require #[field(id = ...)]",
+                    ));
+                }
             }
         }
+        let at = input
+            .attrs
+            .iter()
+            .position(|a| a.path().is_ident("schema"))
+            .unwrap_or(input.attrs.len());
         input
             .attrs
-            .push(syn::parse_quote!(#[derive(#rt::schema::Schema)]));
+            .insert(at, syn::parse_quote!(#[derive(#rt::schema::Schema)]));
         input
             .attrs
             .push(syn::parse_quote!(#[__schema_path(#rt::schema)]));
-        if !input.attrs.iter().any(|a| a.path().is_ident("schema")) {
+        if macro_support::newtype_options(&input)?.0.is_none() {
             let owner = published
                 .clone()
                 .unwrap_or_else(|| input.ident.unraw().to_string());
