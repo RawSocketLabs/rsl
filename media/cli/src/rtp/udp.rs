@@ -145,6 +145,10 @@ pub(super) fn send(stream: &Stream, pair: Pair, budget: u16) -> Result<(), Box<d
         Stream::H264(video) => video.send_h264(&mut sender, payload, initial, budget, transmit)?,
     }
     if let Some(start) = origin {
+        // Media and control use separate sockets. A receiver such as
+        // FFmpeg can handle BYE first and discard the last queued NAL.
+        // Allow it to drain before taking the final clock sample.
+        thread::sleep(Duration::from_millis(50));
         control
             .send(&reports, &sender, start, true)
             .map_err(|error| format!("media sent, final RTCP report failed: {error}"))?;

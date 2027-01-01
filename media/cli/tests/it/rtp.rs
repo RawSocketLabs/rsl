@@ -347,6 +347,12 @@ fn direct_video_marks_complete_pictures_and_reports_payload_octets() {
     let report = receive(&control).unwrap();
     assert_eq!(report.len(), 64);
     assert_eq!(&report[4..8], &identity.unwrap().0.to_be_bytes());
+
+    // The session starts 7500 ticks before the first PTS. The final
+    // picture is due at 23/24 s, followed by a 50 ms drain before BYE.
+    let zero = initial.unwrap().wrapping_sub(7500);
+    let final_stamp = u32::from_be_bytes(report[16..20].try_into().unwrap());
+    assert!(final_stamp.wrapping_sub(zero) >= 23 * 3750 + 4500);
     assert_eq!(&report[20..24], &packets.to_be_bytes());
     assert_eq!(&report[24..28], &octets.to_be_bytes());
     assert_eq!(&report[56..60], &[0x81, 203, 0, 1]);
