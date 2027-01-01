@@ -1,5 +1,7 @@
 //! Timed text must not invent cue boundaries or lose selected words.
 
+mod webvtt;
+
 use std::fs;
 use std::time::Duration;
 

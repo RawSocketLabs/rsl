@@ -1,17 +1,19 @@
 //! Map Matroska blocks to complete, millisecond-aligned text cues.
 
+use std::borrow::Cow;
 use std::fmt::Write;
 use std::ops::Range;
 use std::time::Duration;
 
-use media_matroska::{Block, Id, Track};
+use media_matroska::{Block, Element, Id, Track};
 use media_types::Packing;
 
+use super::webvtt::WebVtt;
 use super::{SubtitleFault as Fault, SubtitleFormat, Totals};
 use crate::ErrorKind;
 
 /// Maximum restored cue length, including any stripped header.
-const LIMIT: u64 = 1 << 20;
+pub(super) const LIMIT: u64 = 1 << 20;
 
 /// Interval on the source clock, in milliseconds.
 #[derive(Clone, Copy, Debug)]
@@ -42,6 +44,19 @@ impl Window {
     }
 }
 
+/// Milliseconds on the source and output clocks. The full span is needed
+/// for inline timestamps even if this cue lies outside the requested range.
+pub(super) struct Timing {
+    /// Interval of the unclipped cue on the source clock.
+    pub(super) source: Range<u64>,
+
+    /// Portion kept, in output milliseconds.
+    pub(super) output: Option<Range<u64>>,
+
+    /// Source time corresponding to zero in the output.
+    pub(super) origin: u64,
+}
+
 /// State for a single selected track. Order is by start, even for overlaps.
 pub(super) struct Cues {
     /// Original nanoseconds to subtract from each presentation time.
@@ -52,6 +67,9 @@ pub(super) struct Cues {
 
     /// Destination syntax.
     format: SubtitleFormat,
+
+    /// Globals and cue identifiers for a native `WebVTT` track.
+    native: Option<WebVtt>,
 
     /// Range in the original file.
     window: Window,
@@ -65,11 +83,8 @@ pub(super) struct Cues {
 
 impl Cues {
     pub(super) fn new(track: Track, format: SubtitleFormat, window: Window) -> Result<Self, Fault> {
-        // S_TEXT/UTF8 has no initialization or secondary stream. Do not
-        // flatten virtual tracks or ignore the retired TrackOffset field.
+        // Do not flatten virtual tracks or ignore the retired TrackOffset.
         if track.kind != media_matroska::Kind::Subtitle
-            || track.codec != "S_TEXT/UTF8"
-            || track.private.as_ref().is_some_and(|v| !v.is_empty())
             || track.private_packing != Packing::Whole
             || !track.additions.is_empty()
             || track
@@ -80,7 +95,15 @@ impl Cues {
         {
             return Err(Fault::Track);
         }
+        let private = track.private.as_deref().unwrap_or_default();
+        let native = match track.codec.as_str() {
+            "S_TEXT/UTF8" if private.is_empty() => None,
+            "S_TEXT/WEBVTT" if format == SubtitleFormat::WebVtt => Some(WebVtt::new(private)?),
+            "S_TEXT/WEBVTT" => return Err(Fault::WebVttOutput),
+            _ => return Err(Fault::Track),
+        };
         Ok(Self {
+            native,
             delay: track.timing.delay,
             packing: track.timing.packing,
             format,
@@ -91,16 +114,28 @@ impl Cues {
     }
 
     /// Inspect framing and bound the restored size before reading any text.
-    pub(super) fn payload(&self, block: &Block) -> Result<Range<u64>, Fault> {
-        if block.invisible
-            || block.discard.start != 0
-            || block.discard.end != 0
-            || block
-                .other
-                .iter()
-                .any(|e| matches!(e.id, Id::CODEC_STATE | Id::BLOCK_ADDITIONS))
-        {
+    pub(super) fn payload<'a>(
+        &self,
+        block: &'a Block,
+    ) -> Result<(Range<u64>, Option<&'a Element>), Fault> {
+        if block.invisible || block.discard.start != 0 || block.discard.end != 0 {
             return Err(Fault::Block);
+        }
+        let mut extra = None;
+        for element in &block.other {
+            match element.id {
+                Id::BLOCK_ADDITIONS if self.native.is_some() => {
+                    if extra.is_some() {
+                        return Err(Fault::Addition);
+                    }
+                    if element.body.end - element.body.start > LIMIT {
+                        return Err(Fault::Size);
+                    }
+                    extra = Some(element);
+                }
+                Id::CODEC_STATE | Id::BLOCK_ADDITIONS => return Err(Fault::Block),
+                _ => (),
+            }
         }
         let mut packets = block.packets();
         let packet = packets.next().ok_or(Fault::Block)?;
@@ -116,19 +151,11 @@ impl Cues {
         if prefix.saturating_add(bytes.end - bytes.start) > LIMIT {
             return Err(Fault::Size);
         }
-        Ok(bytes)
+        Ok((bytes, extra))
     }
 
-    /// Validate the complete cue, even when it is outside the window.
-    /// Reuse one string for the output of each step.
-    pub(super) fn push(
-        &mut self,
-        block: &Block,
-        stored: &[u8],
-        out: &mut String,
-    ) -> Result<(), Fault> {
+    fn timing(&mut self, block: &Block) -> Result<Timing, Fault> {
         const MS: u64 = 1_000_000;
-        out.clear();
         let pts = block
             .pts
             .and_then(|pts| u64::try_from(pts).ok())
@@ -143,61 +170,51 @@ impl Cues {
             return Err(Fault::Order);
         }
         self.previous = Some(pts);
+        let origin = self.window.start;
+        let source = pts / MS..end / MS;
+        let start = source.start.max(origin);
+        let end = source.end.min(self.window.end);
+        let output = (start < end).then(|| start - origin..end - origin);
+        Ok(Timing {
+            source,
+            output,
+            origin,
+        })
+    }
+
+    /// Validate the whole cue even when it lies outside the window.
+    pub(super) fn push(
+        &mut self,
+        block: &Block,
+        stored: &[u8],
+        extra: Option<&[u8]>,
+        out: &mut String,
+    ) -> Result<(), Fault> {
+        out.clear();
+        let timing = self.timing(block)?;
         let data = self.packing.unpack(stored).ok_or(Fault::Track)?;
-        let text = std::str::from_utf8(&data).map_err(|_| Fault::Text)?;
-        let normalized;
-        let text = if text.contains('\r') {
-            normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-            &normalized
-        } else {
-            text
-        };
-        let text = text.strip_suffix('\n').unwrap_or(text);
-        if text.contains('\0')
-            || text
-                .split('\n')
-                .any(|s| s.trim_matches([' ', '\t']).is_empty())
+        let text = normalized(&data)?;
+        let text = text.strip_suffix('\n').unwrap_or(&text);
+        if text
+            .split('\n')
+            .any(|s| s.trim_matches([' ', '\t']).is_empty())
         {
             return Err(Fault::Text);
         }
 
-        if self.format == SubtitleFormat::SubRip {
-            for line in text.lines() {
-                // FFmpeg splits longer lines, even mid-character. A new
-                // line at that boundary may itself look like cue timing.
-                if line.len() > 4095 {
-                    return Err(Fault::LongLine);
-                }
-                if looks_like_timing(line) {
-                    return Err(Fault::TimingLine);
-                }
-            }
+        if let Some(native) = &mut self.native {
+            native.append(out, &timing, extra, text)?;
+        } else {
+            self.format.plain(out, &timing, self.totals.count, text)?;
         }
-
-        let start = (pts / MS).max(self.window.start);
-        let end = (end / MS).min(self.window.end);
-        if start >= end {
+        let Some(span) = timing.output else {
             return Ok(());
-        }
-        let start = start - self.window.start;
-        let end = end - self.window.start;
+        };
         if self.totals.count == 0 {
-            self.totals.first = start;
-            if self.format == SubtitleFormat::WebVtt {
-                out.push_str("WEBVTT\n\n");
-            }
+            self.totals.first = span.start;
         }
         self.totals.count += 1;
-        self.totals.end = self.totals.end.max(end);
-        if self.format == SubtitleFormat::SubRip {
-            writeln!(out, "{}", self.totals.count).expect("writing a string");
-        }
-        self.format.timestamp(out, start);
-        out.push_str(" --> ");
-        self.format.timestamp(out, end);
-        out.push('\n');
-        self.format.text(out, text);
-        out.push_str("\n\n");
+        self.totals.end = self.totals.end.max(span.end);
         self.totals.size = self
             .totals
             .size
@@ -205,6 +222,19 @@ impl Cues {
             .ok_or(Fault::Size)?;
         Ok(())
     }
+}
+
+/// Normalize the allowed line endings without allocating for ordinary LF.
+pub(super) fn normalized(bytes: &[u8]) -> Result<Cow<'_, str>, Fault> {
+    let s = std::str::from_utf8(bytes).map_err(|_| Fault::Text)?;
+    if s.contains('\0') {
+        return Err(Fault::Text);
+    }
+    Ok(if s.contains('\r') {
+        Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(s)
+    })
 }
 
 /// Some readers start another cue even without a blank line or number.
@@ -235,7 +265,41 @@ fn looks_like_timing(line: &str) -> bool {
 }
 
 impl SubtitleFormat {
-    fn timestamp(self, out: &mut String, ms: u64) {
+    fn plain(self, out: &mut String, timing: &Timing, count: u64, text: &str) -> Result<(), Fault> {
+        if self == SubtitleFormat::SubRip {
+            for line in text.lines() {
+                // FFmpeg splits longer lines, even mid-character. A new
+                // line at that boundary may itself look like cue timing.
+                if line.len() > 4095 {
+                    return Err(Fault::LongLine);
+                }
+                if looks_like_timing(line) {
+                    return Err(Fault::TimingLine);
+                }
+            }
+        }
+        let Some(span) = &timing.output else {
+            return Ok(());
+        };
+        match self {
+            Self::SubRip => writeln!(out, "{}", count + 1).expect("writing a string"),
+            Self::WebVtt if count == 0 => out.push_str("WEBVTT\n\n"),
+            Self::WebVtt => (),
+        }
+        self.times(out, span);
+        out.push('\n');
+        self.text(out, text);
+        out.push_str("\n\n");
+        Ok(())
+    }
+
+    pub(super) fn times(self, out: &mut String, span: &Range<u64>) {
+        self.timestamp(out, span.start);
+        out.push_str(" --> ");
+        self.timestamp(out, span.end);
+    }
+
+    pub(super) fn timestamp(self, out: &mut String, ms: u64) {
         let separator = match self {
             Self::SubRip => ',',
             Self::WebVtt => '.',

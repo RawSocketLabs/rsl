@@ -130,7 +130,7 @@ pub enum ErrorKind {
     Unreadable(Fault),
 
     /// Text export requires one supported subtitle track.
-    #[error("select one Matroska SubRip (S_TEXT/UTF8) subtitle track")]
+    #[error("select one Matroska SubRip (S_TEXT/UTF8) or WebVTT (S_TEXT/WEBVTT) track")]
     SubtitleInput,
 
     /// Standalone text records cue endpoints in whole milliseconds.

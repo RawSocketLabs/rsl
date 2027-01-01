@@ -1,6 +1,7 @@
 //! Validate and export one Matroska text track without building a cue index.
 
 mod cues;
+mod webvtt;
 
 use std::fmt;
 use std::io::{self, BufWriter, Write};
@@ -63,7 +64,7 @@ impl fmt::Display for SubtitleFormat {
 #[non_exhaustive]
 pub enum SubtitleFault {
     /// The track has an unsupported setup or frame packing.
-    #[error("expected a plain Matroska S_TEXT/UTF8 track, optionally with a stripped header")]
+    #[error("expected Matroska text with no transformations except a stripped header")]
     Track,
 
     /// The source or part of the segment could not be read unambiguously.
@@ -105,6 +106,42 @@ pub enum SubtitleFault {
     /// Some `SubRip` readers insert line breaks into longer payloads.
     #[error("a SubRip line exceeds 4095 bytes, try WebVTT instead")]
     LongLine,
+
+    /// Native cue syntax cannot be flattened without losing formatting.
+    #[error("export Matroska WebVTT to .vtt to preserve its cue settings and markup")]
+    WebVttOutput,
+
+    /// The track is missing its signature or contains unexpected global data.
+    #[error("expected a WebVTT header with only STYLE, REGION or NOTE blocks")]
+    Header,
+
+    /// A cue has unsupported, malformed or repeated supplementary data.
+    #[error("expected one WebVTT addition with settings, a cue identifier and optional notes")]
+    Addition,
+
+    /// A demuxer could skip the whole cue as a non-cue block.
+    #[error("a WebVTT cue ID is blank or starts with NOTE, STYLE, REGION or WEBVTT")]
+    CueId,
+
+    /// Two cues cannot share an identifier.
+    #[error("a WebVTT cue identifier occurs more than once")]
+    DuplicateId,
+
+    /// Tracking unique names would exceed the scan's memory bound.
+    #[error("WebVTT allows up to 65536 named cues and 8 MiB of identifiers in this exporter")]
+    Identifiers,
+
+    /// An inline timestamp is malformed, out of order or outside the cue.
+    #[error("WebVTT inline timestamps must increase strictly inside the cue")]
+    Timestamp,
+
+    /// The selected interval would remove part of a timed text run.
+    #[error("the range clips a WebVTT inline timestamp, extend the range to include it")]
+    ClippedTimestamp,
+
+    /// A cue could become another block on export.
+    #[error("invalid WebVTT text or an unexpected timing arrow in a cue")]
+    WebVttText,
 }
 
 /// A validated extraction of one subtitle track. Plans can be written
@@ -158,7 +195,7 @@ struct Totals {
 }
 
 impl Selection<'_> {
-    /// Extract one Matroska `S_TEXT/UTF8` track as `SubRip` or `WebVTT`.
+    /// Export one Matroska subtitle track as `SubRip` or `WebVTT`.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), media::Error> {
@@ -175,16 +212,26 @@ impl Selection<'_> {
     /// them to the start of the range. Keep initial gaps and overlaps.
     /// Both formats use UTF-8 and LF line endings. `SubRip` keeps the text
     /// as supplied and rejects lines longer than 4095 bytes or resembling
-    /// cue times. `WebVTT` treats the payload as literal text, including tags.
+    /// cue times. When converting `S_TEXT/UTF8` to `WebVTT`, all text is literal.
+    ///
+    /// `S_TEXT/WEBVTT` requires `WebVTT` output. It preserves global blocks,
+    /// settings, cue IDs, comments and markup. Inline timestamps are stored
+    /// relative to each block and become absolute on the output clock.
+    /// This checks cue structure, not the semantics of CSS or markup.
     /// Planning scans the complete segment without retaining the cue list.
     ///
     /// # Errors
     ///
-    /// Select exactly one `SubRip` track. It must have one visible cue per
+    /// Select exactly one supported track. It must have one visible cue per
     /// block with an explicit positive duration. Cue times after codec delay
     /// and range bounds must be nonnegative whole milliseconds. A missing
     /// cue end, an empty selection, a damaged segment, unreadable text
-    /// or a restored cue larger than 1 MiB fails the plan.
+    /// or a restored cue larger than 1 MiB fails the plan. The same limit
+    /// applies separately to each addition and the global header. Reject
+    /// cuts through inline timestamps of retained cues. IDs must be unique
+    /// across the track, at most 65,536 in number and 8 MiB in total. Refuse
+    /// whitespace-only IDs or ones beginning with `NOTE`, `STYLE`, `REGION`
+    /// or `WEBVTT` as some readers skip these cues.
     pub fn subtitles_as(&self, format: SubtitleFormat) -> Result<SubtitlePlan<()>, Error> {
         let source = self.source();
         let reading = |kind| Error::new(Action::Copy, source.origin().name(), kind);
@@ -196,7 +243,10 @@ impl Selection<'_> {
             return Err(reading(ErrorKind::SubtitleInput));
         };
         if source.tracks()[track as usize].kind != Kind::Subtitle
-            || stored.tracks[track as usize].codec != "S_TEXT/UTF8"
+            || !matches!(
+                stored.tracks[track as usize].codec.as_str(),
+                "S_TEXT/UTF8" | "S_TEXT/WEBVTT"
+            )
         {
             return Err(reading(ErrorKind::SubtitleInput));
         }
@@ -294,6 +344,7 @@ impl Selected {
         let mut scan = Scan::new(Input::new(file, self.len, Scan::CHUNK));
         let mut cues = None;
         let mut text = String::new();
+        let mut addition = Vec::new();
         while let Some(event) = scan.next().map_err(reading)? {
             if let Some(at) = misplaced(&event) {
                 return Err(damaged(at));
@@ -309,12 +360,32 @@ impl Selected {
                 Event::Block(block) if block.track == self.track => {
                     let at = block.element.at;
                     let cues = cues.as_mut().ok_or_else(|| damaged(at))?;
-                    let bytes = cues.payload(&block).map_err(|kind| refused(at, kind))?;
+                    let (bytes, extra) = cues.payload(&block).map_err(|kind| refused(at, kind))?;
                     if bytes.end > self.len {
                         return Err(damaged(at));
                     }
+                    // The input reuses its window on the next read.
+                    let metadata = if let Some(element) = extra {
+                        if element.body.end > self.len {
+                            return Err(damaged(element.at));
+                        }
+                        let raw = scan
+                            .source
+                            .get(element.body.clone())
+                            .map_err(|e| reading(e.into()))?;
+                        let data = element
+                            .codec_addition(raw)
+                            .ok()
+                            .flatten()
+                            .ok_or_else(|| refused(element.at, SubtitleFault::Addition))?;
+                        addition.clear();
+                        addition.extend_from_slice(data);
+                        Some(addition.as_slice())
+                    } else {
+                        None
+                    };
                     let body = scan.source.get(bytes).map_err(|e| reading(e.into()))?;
-                    cues.push(&block, body, &mut text)
+                    cues.push(&block, body, metadata, &mut text)
                         .map_err(|kind| refused(at, kind))?;
                     out.write_all(text.as_bytes()).map_err(writing)?;
                 }
