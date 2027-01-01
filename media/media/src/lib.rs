@@ -89,8 +89,9 @@
 //! an IDR. The writer inserts access unit delimiters where missing and repeats the stream
 //! configuration before IDR pictures. It reads slice headers without decoding the image.
 //! Export accepts single-view profiles from H.264 Annex A. It checks the profile and
-//! level fields, reserved bits and intra-only or B-free claims against slice types.
-//! It does not certify the encoder's bitrate or decoder buffer conformance.
+//! level fields and reserved bits, plus picture and sequence constraints such as
+//! bit depth and IDR-only coding. Full profile and level conformance, including
+//! bitrate, decoder buffering and picture-timing SEI contents, remains unchecked.
 //! Buffering periods must reference the picture's sequence and have in-band HRD settings.
 //! The writer can move a standalone buffering period ahead of the x264 encoder identifier.
 //! It checks message framing and sequence activation without simulating decoder buffers.

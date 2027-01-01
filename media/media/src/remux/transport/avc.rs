@@ -1,8 +1,12 @@
 //! Turn a length-prefixed AVC sample into a self-delimiting access unit.
 //! Preserve all coded bytes, including emulation prevention and SEI messages.
 
-use media_h264::{Interlacing, Kind, Sets, Setup, SizeLen, Slice, SliceKind, Unit, Units};
+use media_h264::{
+    Entropy, Interlacing, Kind, Mix, Scaling, SequenceSet, Sets, Setup, SizeLen, Slice, SliceKind,
+    Unit, Units,
+};
 use media_mpegts::AvcAccessUnit;
+use media_picture::Layout;
 
 use super::Target;
 use crate::Refusal;
@@ -74,6 +78,7 @@ impl<'a> Avc<'a> {
             if [sequence.profile, sequence.constraints, sequence.level] != profile
                 || sequence.interlacing != Interlacing::None
                 || sequence.has_separate_planes
+                || !Self::permits_sequence(sequence)
             {
                 return Err(Refusal::TransportPicture);
             }
@@ -129,6 +134,64 @@ impl<'a> Avc<'a> {
         }
     }
 
+    /// The original profiles use `constraint_set3_flag` for level 1b.
+    /// In the High family the same bit declares an Intra stream.
+    const fn intra(sequence: &SequenceSet) -> bool {
+        !matches!(sequence.profile, 66 | 77 | 88) && sequence.constraints & 0x10 != 0
+    }
+
+    /// H.264 Annex A.2.3 to A.2.11. Check the decoded sequence fields
+    /// before publishing a profile, including the Intra buffer limits.
+    fn permits_sequence(sequence: &SequenceSet) -> bool {
+        if Self::intra(sequence) {
+            let limits = sequence.usability.as_ref().and_then(|v| v.buffering);
+            if sequence.references != 0 || limits.is_some_and(|b| b.held != 0 || b.reordered != 0) {
+                return false;
+            }
+        }
+        let depth = sequence.luma_bits.max(sequence.chroma_bits);
+        let low = matches!(sequence.layout, Layout::Gray | Layout::Yuv420);
+        match sequence.profile {
+            66 | 77 | 88 => {
+                (sequence.profile != 88 && sequence.constraints & 0x20 == 0)
+                    || sequence.has_coarse_direct
+            }
+            100 => low && depth == 8 && !sequence.has_lossless,
+            110 => low && depth <= 10 && !sequence.has_lossless,
+            122 => {
+                (low || sequence.layout == Layout::Yuv422) && depth <= 10 && !sequence.has_lossless
+            }
+            44 | 244 => true,
+            _ => false,
+        }
+    }
+
+    /// Apply picture constraints only to activated sets (H.264 Annex A.2).
+    /// Checking slice types alone would miss non-IDR I pictures.
+    fn permits_slice(slice: &Slice) -> bool {
+        let sequence = &slice.sequence;
+        let picture = &slice.picture;
+        let id = sequence.profile;
+        let flags = sequence.constraints;
+        let baseline = id == 66 || flags & 0x80 != 0;
+        let main = id == 77 || flags & 0x40 != 0;
+        let extended = id == 88 || flags & 0x20 != 0;
+        if (Self::intra(sequence) && slice.idr.is_none())
+            || ((baseline || flags & 4 != 0) && slice.kind == SliceKind::B)
+            || ((baseline || extended || id == 44) && picture.entropy != Entropy::Cavlc)
+            || (baseline && (picture.is_weighted || picture.mix != Mix::Even))
+            || ((main || !matches!(id, 66 | 88)) && picture.has_redundant)
+        {
+            return false;
+        }
+        if matches!(id, 66 | 77 | 88) {
+            return !picture.has_eight
+                && picture.chroma_offsets[0] == picture.chroma_offsets[1]
+                && picture.scaling == Scaling::FLAT;
+        }
+        true
+    }
+
     /// Check slice headers, including those of multi-slice pictures.
     /// No entropy decoding or motion compensation is needed.
     //~ models itu-t-h264#7.4.1.2
@@ -162,13 +225,7 @@ impl<'a> Avc<'a> {
                 Kind::Slice | Kind::IdrSlice if !filler => {
                     let slice = self.sets.slice(&unit)?;
 
-                    // Do not announce an intra-only or B-free stream while
-                    // forwarding contradictory slice types.
-                    let [profile, flags, _] = self.profile;
-                    let intra = !matches!(profile, 66 | 77 | 88) && flags & 0x10 != 0;
-                    let no_b = profile == 66 || flags & 0x84 != 0;
-                    if (intra && slice.kind != SliceKind::I)
-                        || (no_b && slice.kind == SliceKind::B)
+                    if !Self::permits_slice(&slice)
                         || delimiter.is_some_and(|aud| !Self::permits(aud[1] >> 5, slice.kind))
                         || slice.redundant != 0
                         || (slice.idr.is_some()
