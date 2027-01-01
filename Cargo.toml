@@ -109,6 +109,7 @@ members = [
     "protocols/application/dash",
     "protocols/application/hls",
     "protocols/application/rtp",
+    "protocols/application/rtsp",
     "protocols/application/http1",
     "protocols/application/soap",
     "protocols/application/cookie",
