@@ -1,7 +1,11 @@
-//! Writes an MP4 or `QuickTime` file again without fragments and with its index first, so that it can
-//! play while it is still arriving. The frames are copied as they are.
+//! Writes an MP4 or `QuickTime` file again, with its index first, so that it can play while it is still
+//! arriving. The frames are copied as they are. If the source has fragments, the new file has none unless
+//! they are asked for.
 //!
 //! `cargo run -p media-isobmff --example remux_mp4 -- film.mp4 new.mp4`
+//!
+//! With a number of seconds after the names, the new file has fragments that are at least that long. Each
+//! starts with a key frame, so programs that take video in parts, such as browsers, can start at any of them.
 //!
 //! `-` as the second name writes to standard output, as to a pipe. What is not copied is named on
 //! standard error.
@@ -15,7 +19,7 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 
 use media_isobmff::{
-    Event, FileType, Index, Movie, Plan, Preface, Reader, Samples, Step, Track, TrackPreface,
+    Code, Event, FileType, Index, Movie, Plan, Preface, Reader, Samples, Step, Track, TrackPreface,
 };
 
 /// Bytes to read at once.
@@ -33,11 +37,13 @@ struct Source {
 fn main() -> Result<(), Box<dyn Error>> {
     let mut names = env::args_os().skip(1);
     let (Some(from), Some(to)) = (names.next(), names.next()) else {
-        return Err("usage: remux_mp4 FROM TO".into());
+        return Err("usage: remux_mp4 FROM TO [SECONDS]".into());
     };
+    let seconds = names.next().map(|text| text.to_string_lossy().parse());
+    let seconds: Option<u32> = seconds.transpose()?;
     let mut file = File::open(from)?;
     let source = Source::read(&mut file)?;
-    let plan = source.plan(&mut file)?;
+    let plan = source.plan(&mut file, seconds)?;
     for atom in &plan.left_out {
         eprintln!("not copied: {} at byte {}", atom.code, atom.at);
     }
@@ -58,8 +64,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// Writes the new file from start to end.
 fn write(plan: &Plan, file: &mut File, out: impl Write) -> Result<(), Box<dyn Error>> {
     let mut out = BufWriter::new(out);
-    out.write_all(&plan.head)?;
+    let mut new = &plan.bytes[..];
     for piece in &plan.pieces {
+        let (before, after) = new.split_at(piece.new);
+        out.write_all(before)?;
+        new = after;
         let Range { start, end } = piece.range;
         file.seek(SeekFrom::Start(start))?;
         let copied = io::copy(&mut Read::by_ref(file).take(end - start), &mut out)?;
@@ -67,6 +76,7 @@ fn write(plan: &Plan, file: &mut File, out: impl Write) -> Result<(), Box<dyn Er
             return Err(format!("the frames at byte {start} are cut off").into());
         }
     }
+    out.write_all(new)?;
     Ok(out.flush()?)
 }
 
@@ -121,14 +131,27 @@ impl Source {
         movie.is_some_and(|movie| movie.atom.range().contains(&at))
     }
 
-    /// Puts all packets in a new file, in the order that they are stored in.
-    fn plan(&self, file: &mut File) -> Result<Plan, Box<dyn Error>> {
+    /// Puts all packets in a new file, in the order that they are stored in. If it is to have fragments, `seconds`
+    /// is how long they are at least.
+    fn plan(&self, file: &mut File, seconds: Option<u32>) -> Result<Plan, Box<dyn Error>> {
         let movie = self.movie.as_ref().ok_or("no movie")?;
         let moov = fetch(file, movie.atom.range())?;
         let preface = Preface::copied(self.file_type.as_ref(), movie, &moov)?;
         let tracks = self.tracks.iter();
         let tracks = tracks.map(|track| TrackPreface::copied(track, movie, &moov));
-        let mut index = Index::new(preface, tracks.collect::<Result<_, _>>()?)?;
+        let tracks = tracks.collect::<Result<_, _>>()?;
+        let mut index = if seconds.is_some() {
+            Index::fragmented(preface, tracks)?
+        } else {
+            Index::new(preface, tracks)?
+        };
+        // Fragments follow the pictures if there are any, or else the first track.
+        let mut tracks = self.tracks.iter();
+        let main = tracks.position(|track| track.handler == Code::VIDE);
+        let main = main.unwrap_or(0);
+        let rate = self.tracks[main].timing.clock.ticks_per_second();
+        let length = i64::from(seconds.unwrap_or(0)) * i64::from(rate);
+        let mut started = None;
 
         let packets = self.tracks.iter().map(|track| {
             let samples = self.samples.iter();
@@ -144,6 +167,16 @@ impl Source {
             .min()
         {
             if let Some(packet) = packets[track as usize].next() {
+                if track as usize == main && packet.key {
+                    let start = *started.get_or_insert(packet.dts);
+                    if start
+                        .zip(packet.dts)
+                        .is_some_and(|(start, dts)| dts - start >= length)
+                    {
+                        index.start_fragment();
+                        started = Some(packet.dts);
+                    }
+                }
                 index.add(track, &packet)?;
             }
         }

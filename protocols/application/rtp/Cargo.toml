@@ -1,0 +1,18 @@
+[package]
+name = "rtp"
+version = "0.1.0"
+description = "Borrowed RTP media packets and reusable output buffers (RFC 3550)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bnb.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

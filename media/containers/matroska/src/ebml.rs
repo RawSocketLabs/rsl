@@ -78,6 +78,11 @@ ids! {
     CODEC_PRIVATE = 0x63A2, "CodecPrivate";
     CODEC_DELAY = 0x56AA, "CodecDelay";
     SEEK_PRE_ROLL = 0x56BB, "SeekPreRoll";
+    BLOCK_ADDITION_MAPPING = 0x41E4, "BlockAdditionMapping";
+    BLOCK_ADD_ID_VALUE = 0x41F0, "BlockAddIDValue";
+    BLOCK_ADD_ID_NAME = 0x41A4, "BlockAddIDName";
+    BLOCK_ADD_ID_TYPE = 0x41E7, "BlockAddIDType";
+    BLOCK_ADD_ID_EXTRA_DATA = 0x41ED, "BlockAddIDExtraData";
     TRACK_OPERATION = 0xE2, "TrackOperation";
     TRACK_COMBINE_PLANES = 0xE3, "TrackCombinePlanes";
     TRACK_PLANE = 0xE4, "TrackPlane";
@@ -85,6 +90,7 @@ ids! {
     TRACK_JOIN_BLOCKS = 0xE9, "TrackJoinBlocks";
     TRACK_JOIN_UID = 0xED, "TrackJoinUID";
     VIDEO = 0xE0, "Video";
+    ALPHA_MODE = 0x53C0, "AlphaMode";
     PIXEL_WIDTH = 0xB0, "PixelWidth";
     PIXEL_HEIGHT = 0xBA, "PixelHeight";
     PIXEL_CROP_BOTTOM = 0x54AA, "PixelCropBottom";
@@ -96,6 +102,8 @@ ids! {
     DISPLAY_UNIT = 0x54B2, "DisplayUnit";
     COLOUR = 0x55B0, "Colour";
     MATRIX_COEFFICIENTS = 0x55B1, "MatrixCoefficients";
+    CHROMA_SITING_HORZ = 0x55B7, "ChromaSitingHorz";
+    CHROMA_SITING_VERT = 0x55B8, "ChromaSitingVert";
     RANGE = 0x55B9, "Range";
     TRANSFER_CHARACTERISTICS = 0x55BA, "TransferCharacteristics";
     PRIMARIES = 0x55BB, "Primaries";
@@ -138,6 +146,9 @@ ids! {
     BLOCK_GROUP = 0xA0, "BlockGroup";
     BLOCK = 0xA1, "Block";
     BLOCK_ADDITIONS = 0x75A1, "BlockAdditions";
+    BLOCK_MORE = 0xA6, "BlockMore";
+    BLOCK_ADD_ID = 0xEE, "BlockAddID";
+    BLOCK_ADDITIONAL = 0xA5, "BlockAdditional";
     BLOCK_DURATION = 0x9B, "BlockDuration";
     REFERENCE_PRIORITY = 0xFA, "ReferencePriority";
     REFERENCE_BLOCK = 0xFB, "ReferenceBlock";
@@ -399,7 +410,8 @@ impl Placed {
     }
 }
 
-/// An element whose contents are in memory.
+/// An element whose contents are in memory. Only [`Field::prefix_children`]
+/// can return a field with a partial body, for the final child of a known type.
 pub(crate) struct Field<'a> {
     pub(crate) element: Element,
     pub(crate) bytes: &'a [u8],
@@ -429,6 +441,26 @@ impl<'a> Field<'a> {
             bytes: self.bytes,
             at: self.element.body.start,
         }
+    }
+
+    /// Children in a prefix of this field. Only the contents of the very last
+    /// child may be incomplete, and only when that child has ID `last`.
+    pub(crate) fn prefix_children(
+        &self,
+        last: Id,
+    ) -> impl Iterator<Item = Result<Field<'a>, Error>> + use<'a> {
+        let mut children = self.children();
+        let end = self.element.body.end;
+        core::iter::from_fn(move || {
+            if children.at == end {
+                return None;
+            }
+            let child = children.advance(end, Some(last));
+            if child.is_err() {
+                children.at = end;
+            }
+            Some(child)
+        })
     }
 
     /// All bytes of `child`, one of the elements inside it.
@@ -577,12 +609,18 @@ pub(crate) struct Children<'a> {
 }
 
 impl<'a> Children<'a> {
-    fn advance(&mut self) -> Result<Field<'a>, Error> {
-        let end = self.at + self.bytes.len() as u64;
+    fn advance(&mut self, end: u64, last: Option<Id>) -> Result<Field<'a>, Error> {
         let head =
             Head::read(self.bytes).map_err(|_| Error::new(self.at, ErrorKind::BadElement))?;
         let element = head.place(self.at, Some(end))?.closed()?;
-        let length = usize::try_from(element.body.end - self.at).expect("it is inside `bytes`");
+        let length = element.body.end - self.at;
+        let length = if length <= self.bytes.len() as u64 {
+            usize::try_from(length).expect("it is inside `bytes`")
+        } else if last == Some(element.id) && element.body.end == end {
+            self.bytes.len()
+        } else {
+            return Err(element.error(ErrorKind::Overrun(element.id)));
+        };
         let (whole, rest) = self.bytes.split_at(length);
         self.bytes = rest;
         self.at = element.body.end;
@@ -600,7 +638,7 @@ impl<'a> Iterator for Children<'a> {
         if self.bytes.is_empty() {
             return None;
         }
-        let child = self.advance();
+        let child = self.advance(self.at + self.bytes.len() as u64, None);
         if child.is_err() {
             self.bytes = &[];
         }

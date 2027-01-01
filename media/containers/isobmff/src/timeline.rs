@@ -7,6 +7,7 @@ use core::num::NonZeroU32;
 use media_types::{Clock, Edit, Span};
 
 use crate::encode::Atoms;
+use crate::tables::LAST_TICK;
 use crate::{Code, WriteError};
 
 /// The largest number that divides both.
@@ -48,6 +49,19 @@ impl Length {
         Some(Self::reduced(left, self.per_second * other.per_second))
     }
 
+    /// Both one after the other. The same goes for these as in [`Length::after`].
+    fn plus(self, other: Self) -> Self {
+        let own = self.ticks * other.per_second;
+        let more = other.ticks * self.per_second;
+        Self::reduced(own + more, self.per_second * other.per_second)
+    }
+
+    /// The length in ticks of `clock`, rounded down.
+    fn whole_ticks_of(self, clock: Clock) -> u128 {
+        // Neither is over 64 bits.
+        self.ticks * u128::from(clock.ticks_per_second()) / self.per_second
+    }
+
     /// The length in ticks of `clock`, rounded up.
     pub(crate) fn ticks_of(self, clock: Clock) -> Option<u64> {
         let scaled = self.ticks.checked_mul(clock.ticks_per_second().into())?;
@@ -76,6 +90,158 @@ impl Row {
             start: -1,
             rate: Self::NORMAL,
         }
+    }
+}
+
+/// Where a track of a file with fragments is in time.
+///
+/// Players that take a file fragment by fragment, such as browsers, know at most one edit, and only where it
+/// starts. So a delay goes into the decode times if it can, and there is an edit only for what comes before
+/// the start.
+#[derive(Clone, Debug)]
+pub(crate) struct Place {
+    clock: Clock,
+
+    /// How long nothing is shown at first, in whole ticks of `clock`, if decode times are to say so.
+    wait: i64,
+
+    /// The same for what an empty edit has to say.
+    empty: Length,
+
+    /// Whole ticks in `empty`.
+    delay: i64,
+
+    /// Packet time that is shown first.
+    start: i64,
+
+    /// How long it is shown from there on, if not to the end.
+    length: Option<Length>,
+
+    /// How far packet times are moved. It follows from the first packets.
+    moved: i64,
+
+    /// How much of the new file's track comes before what is shown.
+    hidden: i64,
+}
+
+impl Place {
+    /// For a track with these edits, of which there may be one that plays, and one before it that is empty.
+    pub(crate) fn new(edits: &[Edit], clock: Clock) -> Result<Self, WriteError> {
+        let exact = |span: Span| Length::new(span.ticks, span.clock);
+        let nothing = Length::new(0, clock);
+        let (empty, start, length) = match *edits {
+            [] => (nothing, 0, None),
+            [Edit::Play { start, length }] => (nothing, start, length),
+            [Edit::Empty(wait), Edit::Play { start, length }] => (exact(wait), start, length),
+            _ => return Err(WriteError::Edit),
+        };
+        let delay = i64::try_from(empty.whole_ticks_of(clock));
+        Ok(Self {
+            clock,
+            wait: 0,
+            empty,
+            delay: delay.map_err(|_| WriteError::TimeRange)?,
+            start,
+            length: length.map(exact),
+            moved: 0,
+            hidden: start.max(0),
+        })
+    }
+
+    /// The same for a track whose first packet decodes at `dts`, and the earliest is shown from `pts` on. That
+    /// first one is put as early as the edits have it, or at 0 if that would be before. `None` if that is too
+    /// far.
+    pub(crate) fn begun(&self, dts: i64, pts: i64) -> Option<Self> {
+        let mut begun = self.clone();
+        // What comes before the start would be shown if it were put where the wait is.
+        if pts >= self.start {
+            let wait = Length::new(self.delay.unsigned_abs(), self.clock);
+            let nothing = Length::new(0, self.clock);
+            begun.wait = self.delay;
+            begun.empty = self.empty.after(wait).unwrap_or(nothing);
+            begun.delay = 0;
+        }
+        let as_edited = begun.wait.checked_sub(begun.start)?;
+        let at = dts.checked_add(as_edited)?;
+        begun.hidden = at.min(0).checked_neg()?;
+        begun.moved = as_edited.checked_add(begun.hidden)?;
+        Some(begun)
+    }
+
+    /// A packet time in the new file. Every packet has to be fit for this, which [`Self::check`] says.
+    pub(crate) const fn of(&self, time: i64) -> i64 {
+        time + self.moved
+    }
+
+    /// Says whether a packet that is shown from `pts` to `end` fits, and a sample after it that decodes at
+    /// `next`.
+    pub(crate) fn check(&self, pts: i64, end: i64, next: i64) -> Result<(), WriteError> {
+        let last = LAST_TICK.cast_signed();
+        let fits = |time: i64| {
+            let to = time.checked_add(self.moved).filter(|&to| to <= last);
+            to.is_some_and(|to| to.checked_sub(self.hidden).is_some())
+        };
+        if ![pts, end, next].into_iter().all(fits) {
+            return Err(WriteError::TimeRange);
+        }
+        // It would be shown while the track waits, now or once it is made to last longer.
+        if self.wait > 0 && pts < self.start {
+            return Err(WriteError::Edit);
+        }
+        Ok(())
+    }
+
+    /// When a packet time is shown, in whole ticks. It is 0 for what comes before all that is.
+    pub(crate) fn shown(&self, time: i64) -> u64 {
+        let shown = self.of(time) - self.hidden;
+        shown.max(0).unsigned_abs() + self.delay.unsigned_abs()
+    }
+
+    /// Undo the rounding of the leading empty edit in [`Self::shown`].
+    /// A streaming movie clock can count both that edit and every track tick.
+    pub(crate) fn boundary(&self, shown: u64, clock: Clock) -> Option<u64> {
+        let ticks = shown.checked_sub(self.delay.unsigned_abs())?;
+        let from_start = Length::new(ticks, self.clock).ticks_of(clock)?;
+        self.empty.ticks_of(clock)?.checked_add(from_start)
+    }
+
+    /// How long it is shown, the wait included, if not to the end.
+    fn shown_for(&self) -> Option<Length> {
+        let wait = Length::new(self.wait.unsigned_abs(), self.clock);
+        self.length.map(|length| length.plus(wait))
+    }
+
+    /// Its edits as the new file will state them. A length of 0 stands for all that follows, so there is no way
+    /// to say that nothing is shown.
+    pub(crate) fn timeline(&self) -> Result<Timeline, WriteError> {
+        let mut rows = Vec::new();
+        if self.empty.ticks > 0 {
+            rows.push(Row::empty(self.empty));
+        }
+        let length = self.shown_for();
+        if length.is_some_and(|length| length.ticks == 0) {
+            return Err(WriteError::Edit);
+        }
+        if self.hidden > 0 || length.is_some() || !rows.is_empty() {
+            rows.push(Row {
+                length: length.unwrap_or(Length::new(0, self.clock)),
+                start: self.hidden,
+                rate: Row::NORMAL,
+            });
+        }
+        Ok(Timeline(rows))
+    }
+
+    /// How long the track is as presented, in ticks of `clock`, if its last packet is shown until `end`.
+    pub(crate) fn duration(&self, end: i64, clock: Clock) -> Option<u64> {
+        let all = end
+            .checked_add(self.moved)?
+            .checked_sub(self.hidden)?
+            .max(0)
+            .unsigned_abs();
+        let all = Length::new(all, self.clock);
+        let shown = self.shown_for().unwrap_or(all).ticks_of(clock)?;
+        self.empty.ticks_of(clock)?.checked_add(shown)
     }
 }
 
@@ -111,6 +277,8 @@ impl Timeline {
         for edit in edits {
             let row = match *edit {
                 Edit::Empty(length) => Row::empty(exact(length)),
+                // There is nothing to hold before the first packet.
+                Edit::Hold { at, length } if at < origin => Row::empty(exact(length)),
                 Edit::Hold { at, length } => Row {
                     length: exact(length),
                     start: place(at)?,
@@ -120,12 +288,13 @@ impl Timeline {
                     start,
                     length: Some(length),
                     rate,
-                } => Row {
+                } if !matches!(rate, 0 | Row::NORMAL) => Row {
                     length: exact(length),
                     start: place(start)?,
                     rate,
                 },
-                Edit::Scaled { length: None, .. } => return Err(WriteError::Edit),
+                // Without a length, or at a rate that stands for another kind of edit.
+                Edit::Scaled { .. } => return Err(WriteError::Edit),
                 Edit::Play { start, length } => {
                     let first = start.max(origin);
                     let stated = length.map(exact);
@@ -155,11 +324,16 @@ impl Timeline {
         Ok(Self(rows))
     }
 
-    /// The clock that all the edits of a movie can be counted in without rounding. It is the source's
-    /// if that will do, or else one as near to it as possible.
-    pub(crate) fn clock(source: Clock, tracks: &[Self]) -> Result<Clock, WriteError> {
+    /// Count all edits and, for streaming, all track ticks without rounding.
+    /// Keep the original movie clock if possible.
+    pub(crate) fn clock(
+        source: Clock,
+        tracks: &[Self],
+        clocks: impl Iterator<Item = Clock> + Clone,
+    ) -> Result<Clock, WriteError> {
         let rates = tracks.iter().flat_map(|track| &track.0);
         let rates = rates.map(|row| row.length.per_second);
+        let rates = rates.chain(clocks.map(|c| u128::from(c.ticks_per_second())));
         let own = u128::from(source.ticks_per_second());
         if rates.clone().all(|rate| own.is_multiple_of(rate)) {
             return Ok(source);
@@ -187,6 +361,10 @@ impl Timeline {
         let mut lengths = self.0.iter().map(|row| row.length.ticks_of(clock));
         let sum = lengths.try_fold(0u64, |sum, length| sum.checked_add(length?));
         sum.map(Some).ok_or(WriteError::TimeRange)
+    }
+
+    pub(crate) const fn count(&self) -> usize {
+        self.0.len()
     }
 
     /// How many bytes it takes to write, at most.

@@ -1,13 +1,18 @@
 //! A [`Source`] and a [`Plan`] as text for people.
 
 use std::fmt::{self, Write};
+use std::ops::Range;
+use std::slice;
 use std::time::Duration;
 
+use media_picture::Turn;
 use media_types::Packing;
+use media_wav::Signature;
 
+use crate::origin::Origin;
 use crate::{
-    Caveat, Codec, Coverage, Format, FrameRate, Hidden, Moment, Note, Picture, Plan, Setup, Sound,
-    Source, Track,
+    Caveat, Codec, Conversion, Coverage, Format, FrameRate, Hidden, Length, Moment, Note, Picture,
+    Plan, Setup, Shown, Sound, Source, Still, Stored, Thumbnail, Track,
 };
 
 /// Things to list one by one, damaged or not read. What is beyond that is only counted.
@@ -17,58 +22,79 @@ impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.write_summary(f)?;
         self.write_tracks(f)?;
+        if let Stored::MpegTs(transport) = self.stored() {
+            transport.write_programs(f)?;
+        }
+        for image in self.images() {
+            writeln!(f, "  image  {image}")?;
+        }
         self.write_notes(f)
+    }
+}
+
+/// One line without its end.
+impl fmt::Display for Still {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (width, height, bits) = (self.width, self.height, self.bits);
+        let plural = if bits == 1 { "" } else { "s" };
+        write!(f, "{}  {width}x{height}, {bits} bit{plural}", self.codec)?;
+        if self.has_alpha {
+            f.write_str(", with transparency")?;
+        }
+        let turn = match self.turn {
+            Turn::None => "",
+            Turn::Quarter => "turned by 90° clockwise",
+            Turn::Half => "turned by 180°",
+            Turn::ThreeQuarters => "turned by 90° counterclockwise",
+        };
+        match (self.is_mirrored, turn) {
+            (false, "") => Ok(()),
+            (false, turn) => write!(f, ", shown {turn}"),
+            (true, "") => f.write_str(", shown mirrored"),
+            (true, turn) => write!(f, ", shown mirrored, then {turn}"),
+        }
     }
 }
 
 impl Source {
     /// One line about the whole file.
     fn write_summary(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let format = self.format();
-        write!(f, "{}  {format}", Plain(&self.path().to_string_lossy()))?;
-        let (Format::Mp4 { fragmented } | Format::QuickTime { fragmented }) = format else {
-            return self.write_size(f);
-        };
-        if fragmented {
-            f.write_str(", fragmented")?;
-        }
-        self.write_size(f)
+        self.write_summary_as(f, &self.origin().name().to_string_lossy())
     }
 
-    /// The rest of that line: length, size, and what they make together.
-    fn write_size(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let length = self.length().map(|length| length.span().to_duration());
-        if let Some(length) = length {
-            write!(f, "  {}", Time(length))?;
-        }
-        write!(f, "  {}", Bytes(self.size()))?;
-        if let Some(length) = length.filter(|length| !length.is_zero()) {
-            #[expect(clippy::cast_precision_loss, reason = "a rate for people to read")]
-            let bits = self.size() as f64 * 8.0;
-            write!(f, "  {:.0} kb/s", bits / length.as_secs_f64() / 1000.0)?;
-        }
-        writeln!(f)
+    fn write_summary_as(&self, f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
+        let format = self.format();
+        let size = Size {
+            length: self.length(),
+            bytes: Some(self.size()),
+        };
+        write!(f, "{}  {format}", Plain(name))?;
+        f.write_str(match (format, self.stored()) {
+            (Format::Mp4 { fragmented } | Format::QuickTime { fragmented }, _) if fragmented => {
+                ", fragmented"
+            }
+            (_, Stored::Wav(stored)) => match stored.signature {
+                Signature::Rf64 => ", RF64",
+                Signature::Bw64 => ", BW64",
+                _ => "",
+            },
+            _ => "",
+        })?;
+        size.write(f)
     }
 
     /// One line for each track, or for each setup if there are more, in columns.
     fn write_tracks(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let rows: Vec<_> = self.tracks().iter().flat_map(Track::rows).collect();
-        let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
-        let widths: [_; COLUMNS] = std::array::from_fn(|column| width(column).unwrap_or(0));
-        for row in &rows {
-            let mut line = String::new();
-            for (cell, width) in row.iter().zip(widths).filter(|&(_, width)| width > 0) {
-                write!(line, "  {cell:width$}")?;
-            }
-            writeln!(f, "{}", line.trim_end())?;
-        }
-        Ok(())
+        Track::write_rows(self.tracks(), f)
     }
 
     /// What is wrong or was left out.
     fn write_notes(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.coverage() {
             Coverage::Whole => {}
+            Coverage::UpTo { at } if self.format() == Format::MpegTs => {
+                writeln!(f, "read the first {at} bytes for program maps")?;
+            }
             Coverage::UpTo { .. } => {
                 writeln!(
                     f,
@@ -103,6 +129,24 @@ impl Source {
                         write!(not_read, " and {} more", count - 1)?;
                     }
                 }
+                Note::MissingProgramMaps { searched, count } => {
+                    let plural = if *count == 1 { "" } else { "s" };
+                    writeln!(
+                        f,
+                        "{count} program map{plural} missing in the first {searched} bytes"
+                    )?;
+                }
+                Note::Animation => writeln!(
+                    f,
+                    "not read: the animation, only the image that programs without animations show"
+                )?,
+                Note::MoreFiles => {
+                    writeln!(f, "not read: all files after the first in this one")?;
+                }
+                Note::NoEnd { track } => writeln!(
+                    f,
+                    "no end: track {track} does not say that it ends where it does, so some may be missing"
+                )?,
                 Note::Trailing { at } => {
                     writeln!(
                         f,
@@ -127,9 +171,149 @@ impl Source {
     }
 }
 
-impl fmt::Display for Plan {
+impl crate::MpegTs {
+    /// Show which track to choose for a program, even if several share one.
+    fn write_programs(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let id = self.associations()[0].transport_stream_id();
+        write!(f, "transport stream {id}")?;
+        if let Some(pid) = self.network_pid() {
+            write!(f, ", network PID {pid}")?;
+        }
+        writeln!(f)?;
+        let mut programs = self.entries();
+        for program in programs.by_ref().take(LISTED) {
+            write!(f, "  program {}  map PID {}", program.number, program.pid)?;
+            let Some(map) = self.map(program.number) else {
+                writeln!(f, ", map missing")?;
+                continue;
+            };
+            if let Some(pid) = map.pcr_pid() {
+                write!(f, ", PCR PID {pid}")?;
+            }
+            let mut streams = map.streams();
+            for stream in streams.by_ref().take(LISTED) {
+                if let Some(index) = self.track_index(stream.pid) {
+                    write!(f, ", track {index} PID {}", stream.pid)?;
+                }
+            }
+            let more = streams.count();
+            if more > 0 {
+                write!(f, ", {more} more streams")?;
+            }
+            writeln!(f)?;
+        }
+        let more = programs.count();
+        if more > 0 {
+            writeln!(f, "  {more} more programs")?;
+        }
+        Ok(())
+    }
+}
+
+/// The end of the line about a whole file: length, size, and what they make together.
+struct Size {
+    length: Option<Length>,
+    bytes: Option<u64>,
+}
+
+impl Size {
+    fn write(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let length = self.length.map(|length| length.span().to_duration());
+        if let Some(length) = length {
+            write!(f, "  {}", Time(length))?;
+        }
+        if let Some(bytes) = self.bytes {
+            write!(f, "  {}", Bytes(bytes))?;
+            if let Some(length) = length.filter(|length| !length.is_zero()) {
+                #[expect(clippy::cast_precision_loss, reason = "a rate for people to read")]
+                let bits = bytes as f64 * 8.0;
+                write!(f, "  {:.0} kb/s", bits / length.as_secs_f64() / 1000.0)?;
+            }
+        }
+        writeln!(f)
+    }
+}
+
+impl<To> fmt::Display for Conversion<To> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.result().write_summary(f)?;
+        let name = self.new.name().to_string_lossy();
+        write!(f, "{}  {}", Plain(&name), self.kind())?;
+        let size = Size {
+            length: self.track().length,
+            bytes: self.size(),
+        };
+        size.write(f)?;
+        Track::write_rows(slice::from_ref(self.track()), f)?;
+        f.write_str("converts ")?;
+        self.from.write_range(self.range(), self.to_end, f)?;
+        Caveat::write_all(self.caveats(), f)
+    }
+}
+
+impl<To> fmt::Display for Thumbnail<To> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = self.new.name().to_string_lossy();
+        let (width, height) = (self.width(), self.height());
+        let bytes = Bytes(self.bytes().len() as u64);
+        writeln!(
+            f,
+            "{}  {}  {width}x{height}  {bytes}",
+            Plain(&name),
+            self.image()
+        )?;
+        let from = self.from.name().to_string_lossy();
+        write!(f, "shows {}", Plain(&from))?;
+        let (at, instead_of) = match self.shown() {
+            Shown::Video { at, instead_of, .. } => (Some(at), instead_of),
+            Shown::Image => (None, None),
+        };
+        if let Some(at) = at {
+            write!(f, " at {}", Time(at))?;
+        }
+        match instead_of {
+            Some(asked) if at > Some(asked) => {
+                let kind = if self.is_keyframe {
+                    "keyframe"
+                } else {
+                    "picture"
+                };
+                write!(f, ", its first {kind}")?;
+            }
+            Some(asked) => write!(f, ", the last keyframe before {}", Time(asked))?,
+            None => {}
+        }
+        writeln!(f)?;
+        Caveat::write_all(self.caveats(), f)
+    }
+}
+
+impl Origin {
+    /// The rest of a line on what is taken of it.
+    fn write_range(
+        &self,
+        range: Option<&Range<Duration>>,
+        to_end: bool,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        write!(f, "{}", Plain(&self.name().to_string_lossy()))?;
+        if let Some(range) = range {
+            let end = if to_end { "its end at " } else { "" };
+            write!(f, " from {} to {end}{}", Time(range.start), Time(range.end))?;
+        }
+        writeln!(f)
+    }
+}
+
+impl<To> fmt::Display for Plan<To> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.describe_as(f, &self.result().origin().name().to_string_lossy())
+    }
+}
+
+impl<To> Plan<To> {
+    /// A DASH package has a total byte count but no single media filename.
+    pub(crate) fn describe_as(&self, f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
+        self.result().write_summary_as(f, name)?;
         self.result().write_tracks(f)?;
         self.write_origin(f)?;
         // Without a cut, what is hidden is what the source hides too.
@@ -138,16 +322,36 @@ impl fmt::Display for Plan {
                 .iter()
                 .try_for_each(|hidden| hidden.write(f))?;
         }
-        let (not_copied, others): (Vec<_>, Vec<_>) = self
-            .caveats()
+        Caveat::write_all(self.caveats(), f)
+    }
+}
+
+impl Caveat {
+    /// A line for each, but only for the first few silences and pauses, and one for everything that is not copied.
+    fn write_all(all: &[Self], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (not_copied, others): (Vec<_>, Vec<_>) = all
             .iter()
-            .partition(|caveat| matches!(caveat, Caveat::NotCopied { .. }));
-        others
-            .iter()
-            .try_for_each(|caveat| writeln!(f, "{caveat}"))?;
+            .partition(|caveat| matches!(caveat, Self::NotCopied { .. }));
+        let (mut silences, mut pauses) = (0, 0);
+        for caveat in others {
+            let count = match caveat {
+                Self::Silence { .. } => &mut silences,
+                Self::Pause { .. } => &mut pauses,
+                _ => &mut 0,
+            };
+            *count += 1;
+            if *count <= LISTED {
+                writeln!(f, "{caveat}")?;
+            }
+        }
+        for (name, count) in [("silence", silences), ("pause", pauses)] {
+            if count > LISTED {
+                writeln!(f, "{name}: {} more times", count - LISTED)?;
+            }
+        }
         let mut names = String::new();
         for caveat in not_copied.iter().take(LISTED) {
-            let Caveat::NotCopied { name, count } = caveat else {
+            let Self::NotCopied { name, count } = caveat else {
                 continue;
             };
             let comma = if names.is_empty() { "" } else { ", " };
@@ -167,32 +371,39 @@ impl fmt::Display for Plan {
     }
 }
 
-impl Plan {
+impl<To> Plan<To> {
     /// One line on what is taken of which file.
     fn write_origin(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("copies ")?;
-        if self.tracks().len() < self.of_tracks {
-            f.write_str(if self.tracks().len() == 1 {
+        let tracks = self.tracks();
+        let mixed = self.encodes_video() && tracks.len() > 1;
+        let tracks = if mixed {
+            write!(f, "encodes track {} and copies ", tracks[0])?;
+            &tracks[1..]
+        } else {
+            f.write_str(if self.encodes_video() {
+                "encodes "
+            } else {
+                "copies "
+            })?;
+            tracks
+        };
+        if mixed || tracks.len() < self.of_tracks {
+            f.write_str(if tracks.len() == 1 {
                 "track "
             } else {
                 "tracks "
             })?;
-            for (place, track) in self.tracks().iter().enumerate() {
+            for (place, track) in tracks.iter().enumerate() {
                 let before = match place {
                     0 => "",
-                    _ if place + 1 == self.tracks().len() => " and ",
+                    _ if place + 1 == tracks.len() => " and ",
                     _ => ", ",
                 };
                 write!(f, "{before}{track}")?;
             }
             f.write_str(" of ")?;
         }
-        write!(f, "{}", Plain(&self.from.to_string_lossy()))?;
-        if let Some(range) = self.range() {
-            let end = if self.to_end { "its end at " } else { "" };
-            write!(f, " from {} to {end}{}", Time(range.start), Time(range.end))?;
-        }
-        writeln!(f)
+        self.from.write_range(self.range(), self.to_end, f)
     }
 }
 
@@ -217,8 +428,14 @@ impl Hidden {
 
 /// One line without its end.
 impl fmt::Display for Caveat {
+    #[expect(clippy::too_many_lines, reason = "each kind has its own words")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::TransportStart { track, original, dts, pts } => write!(
+                f,
+                "track {track} starts decoding at {dts}/90000 s (was {}/{} s) and playing at {pts}/90000 s",
+                original.ticks, original.clock.ticks_per_second(),
+            ),
             Self::Damaged => f.write_str("damaged: what can't be read of the source is left out"),
             Self::Wider { before, after } => {
                 f.write_str("wider: ")?;
@@ -245,12 +462,96 @@ impl fmt::Display for Caveat {
                 "starts early: track {track} starts {} earlier, with pictures that others depend on",
                 Time(*by)
             ),
+            Self::Silence { at, length } => write!(
+                f,
+                "silence: {} at {}, for what is missing or damaged in the source",
+                Time(*length),
+                Time(*at)
+            ),
+            Self::Pause { at, length } => write!(
+                f,
+                "pause: {} at {}, where the source plays nothing either",
+                Time(*length),
+                Time(*at)
+            ),
+            Self::Overlaps {
+                track,
+                count,
+                longest,
+            } => write!(
+                f,
+                "overlaps: {count} in track {track} of up to {}, where only what comes first is kept",
+                Time(*longest)
+            ),
+            Self::NotSound { track, kind } => write!(
+                f,
+                "left out: track {track} ({kind}), as the new file only has sound"
+            ),
+            Self::SampleSize { counted, stored } => write!(
+                f,
+                "sample size: {stored} bits, of which the source says that only {counted} count"
+            ),
+            Self::OtherSound => f.write_str(
+                "other sound: it is not what the checksum in the source is of, though no frame is damaged",
+            ),
             Self::CutShort { track } => {
                 write!(
                     f,
-                    "cut short: the last frames of track {track} are missing in the source"
+                    "cut short: the last frames of track {track} are missing or damaged in the source"
                 )
             }
+            Self::MissingPicture { track } => write!(
+                f,
+                "missing picture: the one at that time is missing in track {track}, and this is another"
+            ),
+            Self::VideoDepth { track, bits: (y, c) } => write!(
+                f,
+                "track {track} was rounded from {y}-bit luma and {c}-bit chroma to 8 bits"
+            ),
+            Self::VideoTransferAssumed { track } => write!(
+                f,
+                "track {track} has no transfer function or chroma position, assuming BT.709 transfer for AV1"
+            ),
+            Self::Uncropped { track } => write!(
+                f,
+                "not cropped: track {track} has edges that are not to be shown, but not for a picture of this size"
+            ),
+            Self::DamagedPicture { track: Some(track) } => write!(
+                f,
+                "damaged picture: parts of it may be gray or from another one, as track {track} is damaged there"
+            ),
+            Self::DamagedPicture { track: None } => f.write_str(
+                "damaged picture: parts of it may be gray or wrong, as the source is damaged",
+            ),
+            Self::UnknownColors => f.write_str(
+                "colors assumed: what the image says of them is not known here in full, and the rest is taken for sRGB",
+            ),
+            Self::OnWhite => f.write_str(
+                "on white: the image is transparent in places, which a JPEG file can't be",
+            ),
+            Self::ColorsAssumed {
+                track,
+                primaries,
+                matrix,
+            } => {
+                let (unsaid, number) = match matrix {
+                    Some(number) => ("how they are stored", Some(*number)),
+                    None => ("which red, green and blue they are made of", *primaries),
+                };
+                let usual = if number == Some(1) {
+                    "high definition (BT.709)"
+                } else {
+                    "standard definition (BT.601)"
+                };
+                write!(
+                    f,
+                    "colors assumed: track {track} does not say {unsaid}, and they are read as those of {usual}"
+                )
+            }
+            Self::NoEnd { track } => write!(
+                f,
+                "no end: track {track} does not say that it ends where it does, so some may be missing"
+            ),
             Self::NoKeyframe { track } => write!(
                 f,
                 "no keyframe: track {track} may start with frames that can't be decoded"
@@ -258,6 +559,10 @@ impl fmt::Display for Caveat {
             Self::Disabled { track } => {
                 write!(f, "not enabled: track {track}, which players may leave out")
             }
+            Self::AudioEnd { track } => write!(
+                f,
+                "delayed sound: some players may trim the end of track {track} differently"
+            ),
             Self::Gaps {
                 track,
                 count,
@@ -267,9 +572,37 @@ impl fmt::Display for Caveat {
                 "gaps: {count} in track {track} of up to {}, filled by the frames before",
                 Time(longest.to_duration())
             ),
+            Self::AnotherFile { at } => {
+                write!(f, "left out: another file in this one, which starts at byte {at}")
+            }
             Self::Trailing { at } => write!(
                 f,
                 "left out: everything from byte {at}, where the source should end"
+            ),
+            Self::SetupInFrames { track } => write!(
+                f,
+                "setup in frames: track {track} has what a decoder starts with between its frames, where some players don't look"
+            ),
+            Self::RangeAssumed { track } => write!(
+                f,
+                "color range assumed: track {track} does not say whether it is limited or full, and the new file says limited"
+            ),
+            Self::Concealed { track, length } => write!(
+                f,
+                "made up: {} in track {track}, where frames have no sound in them and the decoder goes on from what was before",
+                Time(*length)
+            ),
+            Self::Clipped { track, count } => write!(
+                f,
+                "too loud: {count} samples in track {track} are louder than the new file has numbers for, and are as loud as can be"
+            ),
+            Self::Resampled { track, from, to } => write!(
+                f,
+                "resampled track {track} from {from} Hz to {to} Hz, limiting any peaks above full scale"
+            ),
+            Self::SpeakersAssumed { track } => write!(
+                f,
+                "speakers assumed: track {track} does not say which its channels are for, and the new file plays them on the usual ones"
             ),
             Self::Incomplete { track } => write!(
                 f,
@@ -305,6 +638,21 @@ impl fmt::Display for Caveat {
 const COLUMNS: usize = 7;
 
 impl Track {
+    /// One line for each, or for each setup if there are more, in columns.
+    fn write_rows(tracks: &[Self], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let rows: Vec<_> = tracks.iter().flat_map(Track::rows).collect();
+        let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
+        let widths: [_; COLUMNS] = std::array::from_fn(|column| width(column).unwrap_or(0));
+        for row in &rows {
+            let mut line = String::new();
+            for (cell, width) in row.iter().zip(widths).filter(|&(_, width)| width > 0) {
+                write!(line, "  {cell:width$}")?;
+            }
+            writeln!(f, "{}", line.trim_end())?;
+        }
+        Ok(())
+    }
+
     /// The track's line, and one more for each further setup.
     fn rows(&self) -> Vec<[String; COLUMNS]> {
         let plain = |text: &Option<String>| Plain::shortened(text.as_deref().unwrap_or_default());
@@ -389,8 +737,17 @@ impl Setup {
 
     /// Picture size, or sample rate and channels.
     fn details(&self) -> String {
-        if let Some(Picture { width, height }) = self.picture {
-            return format!("{width}x{height}");
+        if let Some(Picture {
+            width,
+            height,
+            alpha_mode,
+        }) = self.picture
+        {
+            return match alpha_mode {
+                None | Some(0) => format!("{width}x{height}"),
+                Some(1) => format!("{width}x{height}, alpha"),
+                Some(mode) => format!("{width}x{height}, unknown alpha mode {mode}"),
+            };
         }
         let Some(Sound {
             rate,
@@ -408,7 +765,7 @@ impl Setup {
 }
 
 /// Hours, minutes, seconds and thousandths. Hours are left out if there are none.
-struct Time(Duration);
+pub(crate) struct Time(pub(crate) Duration);
 
 impl fmt::Display for Time {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -425,7 +782,7 @@ impl fmt::Display for Time {
 }
 
 /// A size in the largest unit that fits, in steps of 1000.
-struct Bytes(u64);
+pub(crate) struct Bytes(pub(crate) u64);
 
 impl fmt::Display for Bytes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

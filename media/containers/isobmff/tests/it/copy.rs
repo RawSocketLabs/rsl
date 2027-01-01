@@ -3,14 +3,18 @@
 //! What is expected is put together with this suite's own code, or read back. That other programs
 //! agree is for `media/scripts/crosscheck.py` to show, on real files.
 
+use std::ops::Range;
+
 use media_isobmff::{
     Atom, Code, Event, FileType, Gap, Index, Piece, Plan, Preface, Track, TrackPreface, WriteError,
 };
 use media_types::{Clock, Discard, Edit, Packet, Payload, Span};
 use proptest::collection::vec;
+use proptest::option;
 use proptest::prelude::*;
 
 use crate::build::*;
+use crate::made::assembled;
 use crate::read::{Driver, Pick, Read, Row, find, row};
 
 /// A file to copy from, and what to change on the way.
@@ -61,17 +65,35 @@ impl Source {
         &self.file[place(range.start)..place(range.end)]
     }
 
-    fn index(&self) -> Result<Index, WriteError> {
+    fn prefaces(&self) -> Result<(Preface, Vec<TrackPreface>), WriteError> {
         let movie = self.events.movie();
         let preface = Preface::copied(self.file_type.as_ref(), movie, self.moov())?;
         let tracks = self.tracks.iter();
         let tracks = tracks.map(|track| TrackPreface::copied(track, movie, self.moov()));
-        Index::new(preface, tracks.collect::<Result<_, _>>()?)
+        Ok((preface, tracks.collect::<Result<_, _>>()?))
+    }
+
+    fn index(&self) -> Result<Index, WriteError> {
+        let (preface, tracks) = self.prefaces()?;
+        Index::new(preface, tracks)
     }
 
     fn plan(&self) -> Result<Plan, WriteError> {
         let mut index = self.index()?;
         for (track, packet) in &self.packets {
+            index.add(*track, packet)?;
+        }
+        index.finish()
+    }
+
+    /// The same in fragments. One starts before each of the packets that `breaks` counts, from 0 on.
+    fn plan_in_fragments(&self, breaks: &[usize]) -> Result<Plan, WriteError> {
+        let (preface, tracks) = self.prefaces()?;
+        let mut index = Index::fragmented(preface, tracks)?;
+        for (nth, (track, packet)) in self.packets.iter().enumerate() {
+            if breaks.contains(&nth) {
+                index.start_fragment();
+            }
             index.add(*track, packet)?;
         }
         index.finish()
@@ -84,11 +106,18 @@ impl Source {
     }
 
     fn assemble(&self, plan: &Plan) -> Bytes {
-        let mut new = plan.head.clone();
-        for Piece { range, .. } in &plan.pieces {
-            new.extend_from_slice(&self.file[place(range.start)..place(range.end)]);
+        let mut new = Bytes::new();
+        let mut bytes = &plan.bytes[..];
+        for piece in &plan.pieces {
+            new.extend_from_slice(
+                bytes
+                    .split_off(..piece.new)
+                    .expect("no more than there are"),
+            );
+            let Range { start, end } = piece.range;
+            new.extend_from_slice(&self.file[place(start)..place(end)]);
         }
-        new
+        bytes![new, bytes]
     }
 }
 
@@ -159,8 +188,12 @@ fn a_whole_file() {
     };
     let frames = u32::try_from(head(0).len()).unwrap();
     let plan = source.plan().unwrap();
-    assert_eq!(plan.head, head(frames));
-    let pieces = [1000..1003, 2000..2007].map(|range| Piece { track: 0, range });
+    assert_eq!(plan.bytes, head(frames));
+    let pieces = [(head(frames).len(), 1000..1003), (0, 2000..2007)].map(|(new, range)| Piece {
+        new,
+        track: 0,
+        range,
+    });
     assert_eq!(plan.pieces, pieces);
     assert_eq!((plan.left_out.len(), plan.gaps.len()), (0, 0));
     // A copy of the copy is the same.
@@ -203,9 +236,8 @@ fn negative_shifts() {
     }
 }
 
-/// Two tracks take turns, and each stretch of one is a chunk of its own.
-#[test]
-fn tracks_take_turns() {
+/// Four frames of one track, and three of another, the last of which has another setup.
+fn two_tracks() -> Source {
     let other = Trak {
         tkhd: Trak::tkhd(9),
         stsd: Trak::stsd(bytes![picture(code("avc1"), ""), picture(code("hvc1"), "")]),
@@ -220,6 +252,13 @@ fn tracks_take_turns() {
     let traks = bytes![Trak::default().with_tables(four()).bytes(), other.bytes()];
     let mut source = Source::new(with_data(&file(traks)));
     source.packets[1..5].rotate_right(1);
+    source
+}
+
+/// Two tracks take turns, and each stretch of one is a chunk of its own.
+#[test]
+fn tracks_take_turns() {
+    let source = two_tracks();
     let copy = source.copy();
     let plan = source.plan().unwrap();
     // One of track 0, one of track 1, three of track 0, two of track 1 with a setup each.
@@ -252,6 +291,44 @@ fn tracks_take_turns() {
     }
 }
 
+/// All samples of a track in a fragment have one setup, so another one takes another fragment. In each of them the
+/// frames of a track are together.
+#[test]
+fn another_setup_starts_a_fragment() {
+    let source = two_tracks();
+    let plan = source.plan_in_fragments(&[]).unwrap();
+    let pieces = plan.pieces.iter();
+    let ranges = pieces.map(|piece| (piece.track, piece.range.clone(), piece.new > 0));
+    let expected = [
+        (0, 1000..1003, true),
+        (0, 2000..2007, false),
+        (1, 3000..3010, false),
+        (1, 3010..3015, true),
+    ];
+    assert_eq!(ranges.collect::<Vec<_>>(), expected);
+    let copy = source.assemble(&plan);
+    let events = read(&copy);
+    let samples = events.samples();
+    let packets = samples.iter().flat_map(|samples| samples.packets());
+    let told = |packet: &Packet, file: &[u8]| {
+        let bytes = bytes_of(file, packet).to_vec();
+        (
+            packet.track,
+            packet.setup,
+            packet.pts,
+            packet.duration,
+            bytes,
+        )
+    };
+    let mut new: Vec<_> = packets.map(|packet| told(&packet, &copy)).collect();
+    let old = source.packets.iter();
+    let mut old: Vec<_> = old.map(|(_, packet)| told(packet, &source.file)).collect();
+    // The order of the tracks is another one.
+    new.sort_by_key(|packet| packet.0);
+    old.sort_by_key(|packet| packet.0);
+    assert_eq!(new, old);
+}
+
 fn bytes_of<'a>(file: &'a [u8], packet: &Packet) -> &'a [u8] {
     let range = packet.payload.ranges().next().unwrap();
     &file[place(range.start)..place(range.end)]
@@ -267,7 +344,7 @@ fn chunks_have_a_limit() {
         sizes(&[half, half, half, 3 * half, 1]),
         table(Code::STCO, &[[1000]]),
     ])));
-    let head = source.plan().unwrap().head;
+    let head = source.plan().unwrap().bytes;
     let rows = words(&[0, 2, 1, 2, 1, 2, 1, 1]);
     assert_eq!(contents(&head, Code::STSC), rows);
     assert_eq!(contents(&head, Code::STCO)[..8], words(&[0, 4]));
@@ -285,7 +362,7 @@ fn large_files() {
             sizes(list),
             table(Code::STCO, &places),
         ])));
-        source.plan().unwrap().head
+        source.plan().unwrap().bytes
     };
     let short = big(&[2]).len() as u64;
     let most = u32::MAX - u32::try_from(short).unwrap();
@@ -324,7 +401,7 @@ fn long_tracks() {
         sizes(&[1, 1]),
         table(Code::STCO, &[[1000]]),
     ])));
-    let head = source.plan().unwrap().head;
+    let head = source.plan().unwrap().bytes;
     let events = read(&bytes![head, [0; 2]]);
     let track = events.track();
     assert_eq!(track.duration, Some(1 << 32));
@@ -377,7 +454,7 @@ fn headers_with_long_times() {
         let mut source = Source::new(with_data(&bytes![ftyp(), moov]));
         // A length that needs another clock.
         source.tracks[0].timing.edits = vec![play(0, span(1, 3000))];
-        let head = source.plan().unwrap().head;
+        let head = source.plan().unwrap().bytes;
         for code in [Code::MVHD, Code::TKHD, Code::MDHD] {
             let new = contents(&head, code);
             assert_eq!(new[..4], [version, 0, 0, 3], "{code}");
@@ -412,7 +489,7 @@ fn other_atoms_are_kept() {
     ])));
     let plan = source.plan().unwrap();
     assert_eq!(codes(&plan.left_out), []);
-    let moov = contents(&plan.head, Code::MOOV);
+    let moov = contents(&plan.bytes, Code::MOOV);
     for kept in [
         udta("in trak"),
         udta("in mdia"),
@@ -440,16 +517,21 @@ fn atoms_about_samples() {
     ];
     let source = || Source::tables(bytes![four(), extra]);
     let whole = source().plan().unwrap();
-    assert!(has(&whole.head, code("sdtp")));
+    assert!(has(&whole.bytes, code("sdtp")));
     assert_eq!(codes(&whole.left_out), [Code::SAIZ, Code::SAIO]);
-    assert!(!has(&whole.head, Code::SAIZ));
+    assert!(!has(&whole.bytes, Code::SAIZ));
 
-    // One fewer at the end, one fewer at the start, one that differs, one more.
-    let changes: [Change; 5] = [
+    // One fewer at the end, one fewer at the start, two that differ, one more.
+    let changes: [Change; 6] = [
         |packets| packets.truncate(3),
         |packets| *packets = packets.split_off(1),
         |packets| packets[1].1.key = false,
         |packets| packets[2].1.payload = Payload::contiguous(1003, 3).unwrap(),
+        // It starts where the third does, and has as many bytes.
+        |packets| {
+            let payload = Payload::of_pieces([2000..2001, 2500..2502]);
+            packets[2].1.payload = payload.unwrap();
+        },
         |packets| {
             let mut next = packets[3].1.clone();
             next.dts = Some(60);
@@ -464,7 +546,7 @@ fn atoms_about_samples() {
         let expected = [code("sdtp"), Code::SAIZ, Code::SAIO];
         assert_eq!(codes(&plan.left_out), expected, "change {number}");
         assert_eq!(plan.left_out[0].at, find(&source.file, code("sdtp")));
-        assert!(!has(&plan.head, code("sdtp")));
+        assert!(!has(&plan.bytes, code("sdtp")));
     }
 }
 
@@ -496,7 +578,7 @@ fn references_to_tracks() {
     let plan = source.plan().unwrap();
     assert_eq!(codes(&plan.left_out), [code("chap"), code("tmcd")]);
     let left = [list("tmcd", &[9]), list("cdsc", &[9])].concat();
-    assert_eq!(contents(&plan.head, Code::TREF), left);
+    assert_eq!(contents(&plan.bytes, Code::TREF), left);
 
     source.tracks = source.events.tracks()[1..2]
         .iter()
@@ -509,7 +591,7 @@ fn references_to_tracks() {
         .map(|&track| track.clone())
         .collect();
     let plan = source.plan().unwrap();
-    assert!(!has(&plan.head, Code::TREF));
+    assert!(!has(&plan.bytes, Code::TREF));
     assert_eq!(plan.left_out.len(), 3);
 }
 
@@ -640,7 +722,11 @@ const fn span(ticks: u64, rate: u32) -> Span {
 fn edits_move_with_the_packets() {
     // The track has 600 ticks a second and the movie 1000, so 3 ticks are 5.
     let long = |ticks| span(ticks, 1000);
-    let cases: [(i64, &[Edit], u32, &[Edit]); 13] = [
+    let held = |at| Edit::Hold {
+        at,
+        length: long(8),
+    };
+    let cases: [(i64, &[Edit], u32, &[Edit]); 15] = [
         (0, &[], 1000, &[]),
         // Two halves of the track that swap places.
         (
@@ -662,6 +748,9 @@ fn edits_move_with_the_packets() {
         ),
         (30, &[play(0, long(50))], 1000, &[Edit::Empty(long(50))]),
         (30, &[play(0, long(5))], 1000, &[Edit::Empty(long(5))]),
+        // One that holds what is on before the first packet shows nothing.
+        (30, &[held(29)], 1000, &[Edit::Empty(long(8))]),
+        (30, &[held(30)], 1000, &[held(0)]),
         // Without a length it goes on to the last thing shown, which 1000 ticks can't tell exactly.
         (0, &[play(10, None)], 1000, &[play(10, long(50))]),
         (0, &[play(9, None)], 3000, &[play(9, span(155, 3000))]),
@@ -673,10 +762,7 @@ fn edits_move_with_the_packets() {
             5,
             &[
                 Edit::Empty(long(7)),
-                Edit::Hold {
-                    at: 15,
-                    length: long(8),
-                },
+                held(15),
                 Edit::Scaled {
                     start: 5,
                     length: Some(long(9)),
@@ -686,10 +772,7 @@ fn edits_move_with_the_packets() {
             1000,
             &[
                 Edit::Empty(long(7)),
-                Edit::Hold {
-                    at: 10,
-                    length: long(8),
-                },
+                held(10),
                 Edit::Scaled {
                     start: 0,
                     length: Some(long(9)),
@@ -711,13 +794,11 @@ fn edits_move_with_the_packets() {
 #[test]
 fn edits_that_can_not_be_stated() {
     let length = span(5, 1000);
-    let held = Edit::Hold { at: 0, length };
     let scaled = |length| Edit::Scaled {
         start: 0,
         length,
         rate: 0x2_0000,
     };
-    assert_eq!(edited(30, &[held]), Err(WriteError::Edit));
     assert_eq!(edited(30, &[scaled(Some(length))]), Err(WriteError::Edit));
     assert_eq!(edited(0, &[scaled(None)]), Err(WriteError::Edit));
     // Two large primes have no small common multiple, and ffmpeg takes clocks for signed numbers.
@@ -778,6 +859,8 @@ fn gaps() {
     let events = Read::with(&text.file, Driver::Mapped).events;
     let text = Source::read(text.file, events);
     assert_eq!(text.plan(), Err(WriteError::Gap));
+    // Not even where a fragment ends.
+    assert_eq!(text.plan_in_fragments(&[2]), Err(WriteError::Gap));
 }
 
 /// `count` stereo frames of 16 bits, each lasting a tick, after `entry`.
@@ -899,6 +982,80 @@ fn tables_have_a_limit() {
     assert_eq!(index.finish(), Err(full));
 }
 
+/// `QuickTime` files have none.
+#[test]
+fn no_fragments_in_quicktime() {
+    let mut file = single(&Trak::default().with_tables(four()));
+    file[8..12].copy_from_slice(&Code::QT.0);
+    let source = Source::new(with_data(&file));
+    assert!(source.plan().is_ok());
+    let refused = WriteError::Unstorable(Code::MVEX);
+    assert_eq!(source.plan_in_fragments(&[]), Err(refused));
+}
+
+/// A [`Reader`](media_isobmff::Reader) lists only so many atoms. A parsed
+/// `mehd` no longer needs a slot among the atoms it skips.
+#[test]
+fn room_for_what_is_listed_in_fragments() {
+    let source = |count: usize| {
+        let unknown: Bytes = atom(code("abcd"), []).repeat(count);
+        let trak = Trak::default().with_tables(four()).bytes();
+        Source::new(bytes![
+            file(bytes![trak, unknown]),
+            atom(Code::MDAT, vec![7; 3000])
+        ])
+    };
+    let mut fits = source(65_533);
+    let plan = fits.plan_in_fragments(&[]).unwrap();
+    read(&fits.assemble(&plan));
+    read(&fits.copy());
+
+    // One additional edit crosses the limit for either layout.
+    fits.tracks[0].timing.edits = vec![play(0, span(1, 3000))];
+    let full = Err(WriteError::TooMany(Code::ELST));
+    assert_eq!(fits.plan_in_fragments(&[]), full);
+    assert_eq!(fits.plan(), full);
+}
+
+/// What `stbl` says of samples by their number is kept if it is the same for all of them.
+#[test]
+fn groups_of_samples_in_fragments() {
+    let sgpd = numbers(
+        code("sgpd"),
+        &[1 << 24, u32::from_be_bytes(*b"roll"), 2, 1, 0xFFFE_0000],
+    );
+    let sbgp = |rows: &[u32]| {
+        let count = u32::try_from(rows.len() / 2).unwrap();
+        let head = [0, u32::from_be_bytes(*b"roll"), count];
+        numbers(code("sbgp"), &[&head, rows].concat())
+    };
+    let left_out = |tables: Bytes| {
+        let source = Source::tables(bytes![four(), tables]);
+        let plan = source.plan_in_fragments(&[1]).unwrap();
+        let copy = source.assemble(&plan);
+        read(&copy);
+        let places = (0..copy.len()).filter(|&at| copy[at..].starts_with(b"sbgp"));
+        let groups = places.map(|at| copy[at + 8..at + 24].to_vec());
+        (
+            codes(&plan.left_out),
+            has(&copy, code("sgpd")),
+            groups.collect::<Vec<_>>(),
+        )
+    };
+    let row = |count| [&b"roll"[..], &words(&[1, count, 1])].concat();
+    let all = left_out(bytes![sgpd, sbgp(&[4, 1])]);
+    assert_eq!(all, (vec![], true, vec![row(1), row(3)]));
+    let [sgpd_code, sbgp_code] = ["sgpd", "sbgp"].map(code);
+    for rows in [&[3, 1][..], &[4, 0], &[2, 1, 2, 1], &[4, 0x1_0001]] {
+        let some = left_out(bytes![sgpd, sbgp(rows)]);
+        assert_eq!(
+            some,
+            (vec![sgpd_code, sbgp_code], false, vec![]),
+            "{rows:?}"
+        );
+    }
+}
+
 /// Sound that a size of 1 has another meaning for.
 #[test]
 fn sound_in_groups() {
@@ -1007,6 +1164,12 @@ fn tracks_that_can_not_be_copied() {
     };
     let mut source = Source::new(with_data(&single(&elsewhere)));
     assert!(source.plan().is_ok());
+
+    // Even an unused external setup has no place in an HLS initialization section.
+    let (_, tracks) = source.prefaces().unwrap();
+    let mut stream = Index::fragmented(Preface::new(Code::ISOM, &[Code::ISOM]), tracks).unwrap();
+    stream.add(0, &source.packets[0].1).unwrap();
+    assert_eq!(stream.finish_streaming(), Err(WriteError::External));
     source.packets[0].1.setup = 1;
     assert_eq!(source.plan(), Err(WriteError::External));
 
@@ -1114,6 +1277,7 @@ proptest! {
     #[test]
     fn copies_of_damaged_files(
         changes in vec((any::<prop::sample::Index>(), any::<u8>()), 0..4),
+        breaks in option::of(vec(0..40_usize, 0..5)),
     ) {
         let mut file = varied();
         for (at, byte) in changes {
@@ -1128,12 +1292,17 @@ proptest! {
             return Ok(());
         }
         let source = Source::read(file, events);
-        let Ok(plan) = source.plan() else {
+        let plan = breaks.map_or_else(|| source.plan(), |breaks| source.plan_in_fragments(&breaks));
+        let Ok(plan) = plan else {
             return Ok(());
         };
-        // The frames may be anywhere, so they are not put in.
-        let new = Read::with(&plan.head, Driver::Mapped).events;
-        prop_assert!(plan.head.len() < 100_000);
+        let size: u64 = plan.pieces.iter().map(|piece| piece.range.end - piece.range.start).sum();
+        if size > 1 << 24 {
+            return Ok(());
+        }
+        // The frames may be anywhere, so these are others.
+        let new = Read::with(&assembled(&plan), Driver::Mapped).events;
+        prop_assert!(plan.bytes.len() < 100_000);
         let mut old = source.events.fault_kinds();
         for fault in new.fault_kinds() {
             let place = old.iter().position(|own| *own == fault);

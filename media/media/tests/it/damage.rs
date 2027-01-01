@@ -8,11 +8,13 @@ use media::{Coverage, ErrorKind, Fault, Note};
 use crate::clip::{Clip, atom, entry, matroska, words};
 
 /// The atoms or elements that hold the tracks end here.
-const TRACKS_END: [(&str, usize); 4] = [
+const TRACKS_END: [(&str, usize); 5] = [
     ("talk.mp4", 13_782),
     ("talk.frag.mp4", 1278),
     ("talk.mkv", 509),
     ("tone.mp3.mp4", 5066),
+    // Its first page.
+    ("talk.opus", 47),
 ];
 
 #[test]
@@ -184,7 +186,10 @@ fn files_that_are_not_media() {
         &[0; 100],
         b"short",
         b"\x1A\x45",
-        b"\x89PNG\r\n\x1A\n\0\0\0\rIHDR",
+        b"\x89PNG\r\n\n\0\0\0\rIHDR",
+        b"\xFF\xD8",
+        b"GIF89a\x01\0\x01\0\0\0\0;",
+        b"RIFF\x20\0\0\0WEBPVP8L\x14\0\0\0\x2F\0\0\0",
     ] {
         let kind = error(bytes);
         assert!(

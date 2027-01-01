@@ -31,23 +31,67 @@ no cross-repo version pinning to keep in sync.
   `crypto::RandomSource`; the one place the workspace asks an operating system for randomness.
 - **`asn1`**, **`x509`**, **`pki`** (`pki/*`) — strict DER transport, borrowed
   certificate syntax with exact signed-byte preservation, and fail-closed path validation.
-- **`compression`** (`codecs/compression/`) — explicit stateful compression/decompression contracts.
+- **`compression`** (`codecs/compression/`) — stateful compression and decompression, with DEFLATE and zlib.
 - **`error-correction`** (`codecs/error-correction/`) — error-correction encoding/decoding contracts
   with correction reports rather than a misleading lossless-transform abstraction.
 - **`rfus`** (`types/rfus`) — RF frequency / sample-rate / scan-target parsing.
 - **`uri`** (`types/uri`) — URI encodings; so far, percent-encoding of form and query data.
-- **`media`** (`media/media`) — opens MP4, MOV, Matroska and WebM files and describes them in the same
-  terms, saying what is damaged and what was not read. Remuxes them and takes out tracks without
-  coding anything anew, and cuts them to a range of time. The crates after the next are what it is built on.
-- **`media-cli`** (`media/cli`) — the program `rmedia`: `rmedia inspect` prints what `media` says of a
-  file, as a table or as JSON, and `cut`, `extract` and `remux` make new ones.
-- **`media-types`** (`media/types`) — audio and video packets and track timing as containers store
-  them.
+- **[`media`](media/media/src/lib.rs)** — Rust builders for inspecting files, copying tracks, cutting clips,
+  converting audio and video, making thumbnails, packaging HLS and DASH, and sending timed MPEG-TS and RTP.
+  Inspect the stored packets and clocks directly or ask for a plan that describes the output
+  and any changes to timing or metadata.
+- **[`media-cli`](media/cli/README.md)** — the `rmedia` program. Start with `rmedia inspect movie.mp4`,
+  add `--json` for a script, or try `rmedia hls movie.mp4 stream --plan` to preview a package.
+  See the [FFmpeg command equivalents](media/cli/README.md#instead-of-ffmpeg-and-ffprobe) and
+  [current limits](media/cli/README.md#what-it-cant-do-yet).
+- **`media-types`** (`media/types`) — stored audio and video packets, track timing, and segment
+  byte ranges with exact end times.
 - **`media-matroska`** (`media/containers/matroska`) — reads Matroska and WebM tracks and packets
   with their byte offsets, and makes new files from them or from packets of other files, doing no I/O
   itself.
 - **`media-isobmff`** (`media/containers/isobmff`) — reads MP4 and MOV tracks and packets with their
   byte offsets, from whole and fragmented files, and copies them into new files, doing no I/O itself.
+- **[`media-mpegts`](media/containers/mpegts/README.md)** — reads transport packets, program tables and
+  PES data, tracks changes in program assignments and writes single-program H.264 streams.
+- **[`dash`](protocols/application/dash/README.md)** — writes static manifests for numbered AVC segments.
+  [Package a video](media/cli/README.md#serve-a-video-on-demand-with-dash) or
+  [check playback and seeking](media/cli/README.md#check-dash-playback-locally).
+- **[`hls`](protocols/application/hls/README.md)** — writes on-demand playlists addressing byte ranges
+  in a fragmented MP4 or an MPEG transport stream.
+- **[`rtp`](protocols/application/rtp/README.md)** — reads and writes individual RTP media packets,
+  borrowing their payloads and preserving header extensions and padding.
+- **[`rtsp`](protocols/application/rtsp/README.md)** — handles streaming control for
+  [interleaved playback](media/cli/README.md#serve-a-track-over-rtsp).
+- **[`srt`](protocols/application/srt/README.md)** — negotiates and sends cleartext live messages
+  with bounded retransmission. [Send a video](media/cli/README.md#send-video-over-srt).
+- **`media-wav`** (`media/containers/wav`) — reads WAV files, also those that are wrong about their size, and writes
+  them at any length with samples of 1 to 32 bits, doing no I/O itself.
+- **`media-ogg`** (`media/containers/ogg`) — reads Ogg pages and packets with byte offsets, reports
+  damaged streams and writes a logical stream of complete packets.
+- **`media-flac`** (`media/codecs/flac`) — decodes and encodes FLAC, one frame at a time, doing no I/O
+  itself.
+- **[`media-opus`](media/codecs/opus/README.md)** — decodes SILK, CELT and hybrid packets, including
+  multistream audio. Encodes mono or stereo 48 kHz audio as 20 ms full-band CELT packets.
+- **`media-picture`** (`media/picture`) — decoded pictures as decoders hand them over and encoders take them: planes of
+  samples, how they are laid out and what their colors mean. It also makes small, upright pictures in red, green and
+  blue of them, transparent ones too, and recognizes the color profiles (ICC) of well-known colors.
+- **`media-h264`** (`media/codecs/h264`) — takes H.264 streams and packets apart, reads the parameter sets and what
+  each slice says before its samples, and decodes pictures, including interlaced streams. Its
+  [encoder](media/codecs/h264/README.md) turns progressive 8-bit 4:2:0 pictures into Constrained Baseline samples.
+- **`media-h265`** (`media/codecs/h265`) — reads H.265 (HEVC) units from byte streams, MP4 and Matroska packets
+  and track configurations, including layer limits and clocks in video parameter sets. Decodes intra
+  and inter pictures, with their display timing and crop information.
+- **[`media-av1`](media/codecs/av1/README.md)** — reads sequence and frame headers, decodes pictures
+  in display order with inter prediction and film grain, and encodes 8-bit 4:2:0 video.
+  With caller-supplied anchor pictures, `Decoder::camera` also decodes individual entries from a tile list.
+- **`media-vp9`** (`media/codecs/vp9`) — splits indexed packets into frames, reads headers and
+  decodes pictures, including frames that reuse a previous picture.
+- **`media-png`** (`media/codecs/png`) — encodes gray and RGB pictures, also transparent ones, as PNG images with 8 or
+  16 bits, and says what their colors mean. It decodes all kinds of PNG images, also damaged ones, or only says what a
+  file has, doing no I/O itself.
+- **`media-jpeg`** (`media/codecs/jpeg`) — encodes gray and RGB pictures as JPEG images, for a quality from 1 to 100 and
+  with colors at full or half the resolution. It decodes baseline and progressive JPEG images, also damaged ones, or
+  only says what a file has, doing no I/O itself.
 - **`devices/*`** — pure-Rust device drivers with their simulators, parity oracles and shared
   chip crates (unpublished; see `devices/AGENTS.md`).
 - **`protocols/*`** — from-scratch, dual-use protocol implementations on `bnb`: the OSI-layer

@@ -1,7 +1,7 @@
 //! Sample entries.
 
 use media_isobmff::{Code, Entry, ErrorKind};
-use media_types::Packing;
+use media_types::{Packing, Pcm, Values};
 
 use crate::build::*;
 use crate::read::{Pick, Read};
@@ -223,6 +223,114 @@ fn bits_of_uncompressed_sound() {
     assert_eq!(bits("enca", 16, &inside), Some(24));
 }
 
+/// Byte orders and signs are those of files that ffmpeg makes, which it reads the same way.
+#[test]
+fn how_values_of_uncompressed_sound_are_stored() {
+    let pcm =
+        |codec: Code, stated: u16, atoms: &[u8]| audio(sound(codec, 2, stated, atoms)).0.pcm();
+    let signed = |bits, big_endian| Pcm::new(Values::Signed, bits, big_endian);
+    let float = |bits, big_endian| Pcm::new(Values::Float, bits, big_endian);
+    let unsigned = Pcm::new(Values::Unsigned, 8, false);
+    let plain = |codec: &str, stated| pcm(code(codec), stated, b"");
+    assert_eq!(plain("raw ", 8), unsigned);
+    assert_eq!(plain("raw ", 16), None);
+    assert_eq!(plain("twos", 8), signed(8, false));
+    assert_eq!(plain("twos", 16), signed(16, true));
+    assert_eq!(plain("sowt", 8), signed(8, false));
+    assert_eq!(plain("sowt", 16), signed(16, false));
+    assert_eq!(plain("twos", 12), None);
+    for unnamed in [code("NONE"), Code([0; 4])] {
+        assert_eq!(pcm(unnamed, 8, b""), unsigned);
+        assert_eq!(pcm(unnamed, 16, b""), signed(16, true));
+    }
+    for other in ["mp4a", "ulaw", "alaw", "ima4"] {
+        assert_eq!(plain(other, 16), None, "{other}");
+    }
+
+    // The highest byte is first unless `enda` says otherwise.
+    let enda = |order: [u8; 2]| atom(code("enda"), order);
+    for (codec, expected) in [
+        ("in24", signed as fn(_, _) -> _),
+        ("in32", signed),
+        ("fl32", float),
+        ("fl64", float),
+    ] {
+        let bits = if codec == "in24" {
+            24
+        } else if codec == "fl64" {
+            64
+        } else {
+            32
+        };
+        assert_eq!(plain(codec, 16), expected(bits, true), "{codec}");
+        for (order, big_endian) in [([0, 0], true), ([0, 1], false)] {
+            let pcm = pcm(code(codec), 16, &enda(order));
+            assert_eq!(pcm, expected(bits, big_endian), "{codec}");
+        }
+        assert_eq!(pcm(code(codec), 16, &enda([1, 0])), None);
+        assert_eq!(pcm(code(codec), 16, &atom(code("enda"), [1])), None);
+    }
+
+    // In MP4 `pcmC` says it, and has to be there.
+    let config = |flags, bits| atom(code("pcmC"), [0, 0, 0, 0, flags, bits]);
+    assert_eq!(pcm(code("ipcm"), 16, &config(1, 24)), signed(24, false));
+    assert_eq!(pcm(code("ipcm"), 16, &config(0, 24)), signed(24, true));
+    assert_eq!(pcm(code("fpcm"), 16, &config(1, 32)), float(32, false));
+    assert_eq!(pcm(code("fpcm"), 16, &config(0, 64)), float(64, true));
+    assert_eq!(pcm(code("fpcm"), 16, &config(0, 16)), None);
+    assert_eq!(pcm(code("ipcm"), 16, &config(1, 8)), None);
+    assert_eq!(pcm(code("ipcm"), 16, &config(1, 64)), None);
+    let newer = atom(code("pcmC"), [1, 0, 0, 0, 1, 24]);
+    assert_eq!(pcm(code("ipcm"), 16, &newer), None);
+    assert_eq!(plain("ipcm", 16), None);
+}
+
+/// Such as 24 bits in 32, of which nothing says where in those they are.
+#[test]
+fn values_with_other_room_than_they_need_are_not_known() {
+    // Samples in a packet, and bytes of a packet, a frame and a value.
+    let stated = |bytes_per_frame| {
+        let more = words(&[1, bytes_per_frame / 2, bytes_per_frame, 2]);
+        audio(longer_sound(code("in24"), 1, [2, 16], 0, more))
+            .0
+            .pcm()
+    };
+    assert_eq!(stated(6), Pcm::new(Values::Signed, 24, true));
+    assert_eq!(stated(8), None);
+    assert_eq!(stated(4), None);
+}
+
+/// The first three flags are those of files that ffmpeg makes.
+#[test]
+fn how_values_of_lpcm_are_stored() {
+    let lpcm = |flags: u32, bits: u32, bytes: u32| {
+        let more = bytes![
+            words(&[72]),
+            96_000f64.to_be_bytes(),
+            words(&[2, 0x7F00_0000, bits, flags, bytes, 1]),
+        ];
+        let (entry, faults) = audio(longer_sound(code("lpcm"), 2, [3, 16], -2, more));
+        assert_eq!(faults, []);
+        entry.pcm()
+    };
+    let is = |values, bits, big_endian| Pcm::new(values, bits, big_endian);
+    assert_eq!(lpcm(0x0C, 24, 6), is(Values::Signed, 24, false));
+    assert_eq!(lpcm(0x09, 32, 8), is(Values::Float, 32, false));
+    assert_eq!(lpcm(0x0E, 16, 4), is(Values::Signed, 16, true));
+    assert_eq!(lpcm(0x08, 8, 2), is(Values::Unsigned, 8, false));
+    assert_eq!(lpcm(0x0B, 64, 16), is(Values::Float, 64, true));
+
+    // One channel after the other, numbers with a fraction, and values with room around them.
+    assert_eq!(lpcm(0x2C, 24, 6), None);
+    assert_eq!(lpcm(0x8C, 24, 6), None);
+    assert_eq!(lpcm(0x100C, 24, 6), None);
+    assert_eq!(lpcm(0x04, 24, 8), None);
+    assert_eq!(lpcm(0x0C, 20, 6), None);
+
+    // The older layouts have no flags.
+    assert_eq!(audio(sound(code("lpcm"), 2, 16, b"")).0.pcm(), None);
+}
+
 /// MP4 uses `stsd` version 1 for a layout that `QuickTime` has nothing to do with.
 #[test]
 fn mp4_sound_layout_1() {
@@ -344,4 +452,47 @@ fn codes_that_are_not_text() {
     assert_eq!(Code(*b"avc1").to_string(), "avc1");
     assert_eq!(Code(*b"\xA9nam").to_string(), "\\xa9nam");
     assert_eq!(format!("{:?}", Code::MOOV), "Code(moov)");
+}
+
+#[test]
+fn a_single_unambiguous_audio_setup_for_delivery() {
+    let desc = |tag: u8, body: &[u8]| {
+        let size = u8::try_from(body.len()).unwrap();
+        bytes![[tag, 0x80, 0x80, 0x80, size], body]
+    };
+    let config = desc(5, &[0x12, 0x10]);
+    let decoder = |kind, data: &[u8]| desc(4, &bytes![[0x40, kind], [0; 11], data]);
+    let audio_decoder = decoder(0x15, &config);
+    let stream = |body: &[u8]| desc(3, &bytes![[0, 1, 0], body]);
+    let es = stream(&audio_decoder);
+    let sl = desc(6, &[2]);
+    let full = |data: &[u8]| bytes![[0; 4], data];
+    let read = |body: &[u8]| {
+        let (entry, _) = audio(sound(code("mp4a"), 2, 16, atom(Code::ESDS, body)));
+        entry.audio_specific_config().map(<[u8]>::to_vec)
+    };
+    let valid = full(&stream(&bytes![&audio_decoder, &sl]));
+    assert_eq!(read(&valid), Some(vec![0x12, 0x10]));
+    assert_eq!(read(&full(&es)), Some(vec![0x12, 0x10]));
+    for cut in 0..valid.len() {
+        assert_eq!(read(&valid[..cut]), None);
+    }
+    for other in [
+        stream(&decoder(0x11, &config)),
+        stream(&decoder(0x15, &[])),
+        stream(&decoder(0x15, &[5, 0])),
+        stream(&decoder(0x15, &bytes![&config, [5, 2, 0x11, 0x88]])),
+        stream(&decoder(0x15, &[5, 0x80, 0x80, 0x80, 0x82, 1, 2])),
+        stream(&bytes![&audio_decoder, &audio_decoder]),
+        stream(&bytes![&audio_decoder, &sl, &sl]),
+        stream(&bytes![&audio_decoder, [6, 1, 0]]),
+        bytes![&es, &es],
+        desc(3, &bytes![[0, 1, 0x40, 0], &audio_decoder]),
+    ] {
+        assert_eq!(read(&full(&other)), None);
+    }
+    let atom = atom(Code::ESDS, &valid);
+    let (entry, _) = audio(sound(code("mp4a"), 2, 16, bytes![&atom, &atom]));
+    assert_eq!(entry.audio_specific_config(), None);
+    assert_eq!(entry.decoder_setup(), Some(&[0x12, 0x10][..]));
 }

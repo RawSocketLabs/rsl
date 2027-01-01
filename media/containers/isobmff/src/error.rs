@@ -118,6 +118,9 @@ pub enum WriteError {
     /// A file must have at least one of these, and none was given.
     Missing(Code),
 
+    /// A new track can't say this: the atom has no room for the value, or it would come to mean another one.
+    Unstorable(Code),
+
     /// Two tracks have this ID, by which the file tells them apart.
     DuplicateTrack(u32),
 
@@ -127,7 +130,7 @@ pub enum WriteError {
     /// The track has no entry with this index.
     UnknownSetup(u32),
 
-    /// The packet is in another file than its track.
+    /// The sample description refers to another file.
     External,
 
     /// The track is encrypted. What decrypts it is not copied yet.
@@ -144,7 +147,8 @@ pub enum WriteError {
     Discard,
 
     /// The packet decodes before the last sample that was added starts. A packet of uncompressed sound has
-    /// many samples.
+    /// many samples. Or it starts a fragment, and ends before the last one does or is uncompressed sound that
+    /// starts before that.
     Backwards,
 
     /// The packet does not start when the last one ended. Only for sound and video can that one be made to
@@ -158,11 +162,17 @@ pub enum WriteError {
     /// or is not presented when it decodes.
     UnevenSound,
 
-    /// An edit holds a picture or runs at another speed from before the first packet, or runs at another
-    /// speed and has no length.
+    /// An edit is [`Scaled`](media_types::Edit::Scaled), and starts before the first packet, has no length, or has a
+    /// rate of 0 or 65,536, which other edits are for.
+    ///
+    /// In a file with fragments: the track has more than one edit that plays, or others than those that play and
+    /// an empty one before them. Or its first fragment has ended, and a packet starts before what is to be shown.
     Edit,
 
-    /// No clock of up to 2³¹ ticks a second can count the length of every edit in whole ticks.
+    /// The first video sample of a streaming presentation is not a sync sample.
+    NonSync,
+
+    /// No movie clock can count every edit and, for streaming, every track tick exactly.
     Clock,
 
     /// This would be too large.
@@ -184,10 +194,11 @@ impl fmt::Display for WriteError {
             Self::Damaged(_) => f.write_str("the source is damaged"),
             Self::NotThis(code) => write!(f, "the bytes are not the {code} they should be"),
             Self::Missing(code) => write!(f, "a file needs at least one {code}"),
+            Self::Unstorable(code) => write!(f, "{code} can't store what it should say"),
             Self::DuplicateTrack(id) => write!(f, "two tracks have ID {id}"),
             Self::UnknownTrack(index) => write!(f, "there is no track {index}"),
             Self::UnknownSetup(index) => write!(f, "the track has no entry {index}"),
-            Self::External => f.write_str("the packet is in another file"),
+            Self::External => f.write_str("the sample description refers to another file"),
             Self::Packed => f.write_str("encrypted tracks can't be copied"),
             Self::Grouped => f.write_str("sound in groups of samples can't be copied"),
             Self::Untimed => f.write_str("the packet lacks a time or its duration"),
@@ -199,7 +210,10 @@ impl fmt::Display for WriteError {
                 f.write_str("the uncompressed sound does not divide into equal samples")
             }
             Self::Edit => f.write_str("an edit can't be stated for these packets"),
-            Self::Clock => f.write_str("no clock can count every edit in whole ticks"),
+            Self::NonSync => f.write_str("the first video sample is not a sync sample"),
+            Self::Clock => {
+                f.write_str("no movie clock can count the required times in whole ticks")
+            }
             Self::TooLarge(code) => write!(f, "{code} would be too large"),
             Self::TooMany(code) => write!(f, "there are too many of {code}"),
         }

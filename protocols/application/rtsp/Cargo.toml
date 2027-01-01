@@ -1,0 +1,15 @@
+[package]
+name = "rtsp"
+version = "0.1.0"
+description = "RTSP messages and interleaved media over a byte stream"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bnb.workspace = true
+
+[lints]
+workspace = true

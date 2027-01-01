@@ -1,0 +1,15 @@
+[package]
+name = "srt"
+version = "0.1.0"
+description = "SRT media transport packets and control messages"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bnb.workspace = true
+
+[lints]
+workspace = true

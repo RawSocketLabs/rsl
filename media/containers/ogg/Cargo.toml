@@ -1,0 +1,18 @@
+[package]
+name = "media-ogg"
+version = "0.1.0"
+description = "Reads Ogg files and writes pages of complete packets"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+media-types = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,6 +1,7 @@
 //! Reading MP4 and `QuickTime` files.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use media_isobmff::{
     Code, Entry, Error, ErrorKind as Wrong, Event, FileType, Movie, Reader, Samples, Step, Stretch,
@@ -8,11 +9,12 @@ use media_isobmff::{
 };
 use media_types::{Clock, Edit, Span};
 
+use crate::codec_string::CodecString;
 use crate::input::Input;
 use crate::note::Notes;
 use crate::{
     Codec, Coverage, ErrorKind, Fault, Format, FrameRate, Kind, Length, Moment, Note, Picture,
-    Setup, Sound, Track,
+    Refusal, Setup, Sound, Track,
 };
 
 /// An MP4 or `QuickTime` file as it is stored.
@@ -34,9 +36,101 @@ pub struct Mp4 {
 
     /// How many atoms of each name were not read, besides those in `moov`.
     pub(crate) outside: BTreeMap<String, u64>,
+
+    /// Nonempty top-level media data bodies in file order. Inspection
+    /// continues without this index if there are too many to retain.
+    media: Option<Vec<Range<u64>>>,
+
+    /// Metadata outside the movie that can independently affect playback.
+    /// Retain its presence even after the human-readable notes fill up.
+    pub(crate) other_metadata: bool,
 }
 
 impl Mp4 {
+    /// At most one MiB of byte ranges for checking packet destinations.
+    const MAX_MEDIA_RANGES: usize = 65_536;
+
+    /// Complete tracks starting at zero can round up to the next movie
+    /// tick. Only an unselected track can extend the movie beyond them.
+    pub(crate) fn covers_presentation(
+        &self,
+        track: &Mp4Track,
+        ticks: u64,
+        companion: Option<Span>,
+    ) -> bool {
+        let movie_ticks = |span: Span| {
+            let n = u128::from(span.ticks) * u128::from(self.movie.clock.ticks_per_second());
+            n.div_ceil(u128::from(span.clock.ticks_per_second()))
+        };
+        let track_end = movie_ticks(Span::new(ticks, track.timing.clock));
+        let longest = track_end.max(companion.map_or(0, movie_ticks));
+        let complete = self.tracks.len() == 1 + usize::from(companion.is_some());
+        for (duration, end, exact) in [
+            (self.movie.duration, longest, complete),
+            (self.movie.fragment_duration, longest, complete),
+            (track.presentation_duration, track_end, true),
+        ] {
+            if let Some(ticks @ 1..) = duration {
+                let declared = u128::from(ticks);
+                if declared < end || (exact && declared != end) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Count samples for clear delivery. The entry alone does not tell
+    /// us about protection information on the track or its fragments.
+    pub(crate) fn clear_sample_count(&self, track: u32) -> Result<u64, ErrorKind> {
+        let header = &self.tracks[track as usize];
+        let samples = self.samples.iter().filter(|s| s.track == track);
+        if header.sample_encryption || samples.clone().any(|s| s.sample_encryption) {
+            return Err(ErrorKind::refused(Some(track), Refusal::Encrypted));
+        }
+
+        // Auxiliary sample data can carry protection information even
+        // without a sample encryption box. We cannot interpret it here.
+        let mut extras = samples.clone().flat_map(|s| &s.other).chain(&header.other);
+        if extras.any(|atom| {
+            matches!(atom.parent, Some(Code::STBL | Code::TRAF))
+                && matches!(atom.code, Code::SAIZ | Code::SAIO)
+        }) {
+            return Err(ErrorKind::refused(Some(track), Refusal::Packed));
+        }
+        Ok(samples.fold(0_u64, |n, s| n.saturating_add(s.sample_count())))
+    }
+
+    /// Payload budget for a copied track. The top-level bodies are disjoint
+    /// and contained in this file, so their total cannot exceed its size.
+    pub(crate) fn media_bytes(&self) -> Option<u64> {
+        Some(
+            self.media
+                .as_ref()?
+                .iter()
+                .map(|body| body.end - body.start)
+                .sum(),
+        )
+    }
+
+    /// Whether the entire nonempty sample is in a single media data body.
+    /// Do not trust offsets into atom headers or other metadata.
+    pub(crate) fn contains_media(&self, sample: &Range<u64>) -> bool {
+        let Some(media) = &self.media else {
+            return false;
+        };
+        let index = media.partition_point(|r| r.end <= sample.start);
+        media.get(index).is_some_and(|body| {
+            !sample.is_empty() && body.start <= sample.start && sample.end <= body.end
+        })
+    }
+
+    /// Metadata containers that can carry playback instructions separately
+    /// from the movie, including inside a track fragment.
+    fn playback_metadata(code: Code) -> bool {
+        matches!(&code.0, b"udta" | b"meta" | b"ilst" | b"----")
+    }
+
     /// Reads everything but the frames.
     pub(crate) fn read(
         input: &mut Input<'_>,
@@ -47,6 +141,8 @@ impl Mp4 {
         let (mut file_type, mut movie) = (None, None);
         let (mut tracks, mut samples) = (Vec::new(), Vec::new());
         let mut outside = BTreeMap::new();
+        let mut media = Some(Vec::new());
+        let mut other_metadata = false;
         let coverage = loop {
             let event = match reader.read(input.at, &input.bytes) {
                 Ok(Step::Need(range)) => {
@@ -69,10 +165,30 @@ impl Mp4 {
                 Event::FileType(found) => file_type = Some(found),
                 Event::Movie(found) => movie = Some(found),
                 Event::Track(track) => tracks.push(*track),
-                Event::Samples(found) => samples.push(*found),
+                Event::Samples(found) => {
+                    other_metadata |= found
+                        .other
+                        .iter()
+                        .any(|atom| Self::playback_metadata(atom.code));
+                    samples.push(*found);
+                }
                 Event::Atom(atom) => {
+                    if atom.parent.is_none()
+                        && atom.code == Code::MDAT
+                        && !atom.body.is_empty()
+                        && let Some(ranges) = &mut media
+                    {
+                        if ranges.len() == Self::MAX_MEDIA_RANGES {
+                            media = None;
+                        } else {
+                            ranges.push(atom.body.clone());
+                        }
+                    }
                     let mut movie = movie.iter().map(|movie: &Movie| movie.atom.range());
                     let is_inside = movie.any(|moov| moov.contains(&atom.at));
+                    if !is_inside && Self::playback_metadata(atom.code) {
+                        other_metadata = true;
+                    }
                     if let Some(name) = notes.atom(&atom).filter(|_| !is_inside) {
                         *outside.entry(name).or_insert(0) += 1;
                     }
@@ -97,7 +213,15 @@ impl Mp4 {
             tracks,
             samples,
             outside,
+            media,
+            other_metadata,
         };
+        // Reading stops where an atom is cut off, but not if the file ends between a list of samples and those.
+        let ends = stored.samples.iter().filter_map(Samples::data_end);
+        let missing = ends.max().unwrap_or(0).saturating_sub(input.len);
+        if coverage == Coverage::Whole && missing > 0 {
+            notes.push(Note::CutShort { missing });
+        }
         Ok((stored, coverage))
     }
 
@@ -345,11 +469,13 @@ impl Setup {
         Self {
             codec,
             stored_name: entry.codec.to_string(),
+            codec_string: CodecString::of_entry(entry),
             packing: entry.packing.clone(),
             external: entry.external,
             picture: entry.video.map(|video| Picture {
                 width: video.width.into(),
                 height: video.height.into(),
+                alpha_mode: None,
             }),
             sound: entry.audio.map(|audio| Sound {
                 rate: Some(audio.rate).filter(|&rate| rate > 0.0),

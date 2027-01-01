@@ -27,11 +27,23 @@ members = [
     "codecs/xml",
     "codecs/xml/macros",
     # audio and video: packets and track timing, containers, and the library over them
+    "media/picture",
     "media/types",
     "media/media",
     "media/cli",
+    "media/codecs/av1",
+    "media/codecs/flac",
+    "media/codecs/h264",
+    "media/codecs/h265",
+    "media/codecs/jpeg",
+    "media/codecs/opus",
+    "media/codecs/png",
+    "media/codecs/vp9",
     "media/containers/isobmff",
     "media/containers/matroska",
+    "media/containers/mpegts",
+    "media/containers/ogg",
+    "media/containers/wav",
     # RF parsing
     "types/rfus",
     # URI value types and encodings
@@ -94,6 +106,11 @@ members = [
     "protocols/session/tls",
     "protocols/application/dns",
     "protocols/application/rtltcp",
+    "protocols/application/dash",
+    "protocols/application/hls",
+    "protocols/application/rtp",
+    "protocols/application/rtsp",
+    "protocols/application/srt",
     "protocols/application/http1",
     "protocols/application/soap",
     "protocols/application/cookie",
@@ -141,9 +158,21 @@ protocol-wire-builders = { path = "protocols/wire-builders", version = "0.1.0" }
 bnb-macros = { package = "bitsandbytes-macros", path = "codecs/bitsandbytes/bnb-macros", version = "=0.13.0" }
 xml = { path = "codecs/xml", version = "0.1.0", default-features = false }
 media = { path = "media/media", version = "0.1.0" }
+media-av1 = { path = "media/codecs/av1", version = "0.1.0" }
+media-flac = { path = "media/codecs/flac", version = "0.1.0" }
+media-h264 = { path = "media/codecs/h264", version = "0.1.0" }
+media-h265 = { path = "media/codecs/h265", version = "0.1.0" }
 media-isobmff = { path = "media/containers/isobmff", version = "0.1.0" }
+media-ogg = { path = "media/containers/ogg", version = "0.1.0" }
+media-opus = { path = "media/codecs/opus", version = "0.1.0" }
+media-jpeg = { path = "media/codecs/jpeg", version = "0.1.0" }
 media-matroska = { path = "media/containers/matroska", version = "0.1.0" }
+media-mpegts = { path = "media/containers/mpegts", version = "0.1.0" }
+media-picture = { path = "media/picture", version = "0.1.0" }
+media-png = { path = "media/codecs/png", version = "0.1.0" }
 media-types = { path = "media/types", version = "0.1.0" }
+media-vp9 = { path = "media/codecs/vp9", version = "0.1.0" }
+media-wav = { path = "media/containers/wav", version = "0.1.0" }
 xml-macros = { path = "codecs/xml/macros", version = "=0.1.0" }
 btf = { path = "codecs/btf", version = "0.1.0" }
 rsl-ebpf = { path = "observability/ebpf", version = "0.3.0", default-features = false }
@@ -151,6 +180,11 @@ rsl-ebpf-macros = { path = "observability/ebpf-macros", version = "=0.3.0" }
 rawsock = { path = "transports/rawsock", version = "0.1.2", default-features = false }
 deps = { path = "deps", version = "0.1.0", default-features = false }
 cookie = { path = "protocols/application/cookie", version = "0.1.0" }
+dash = { path = "protocols/application/dash", version = "0.1.0" }
+hls = { path = "protocols/application/hls", version = "0.1.0" }
+rtp = { path = "protocols/application/rtp", version = "0.1.0" }
+rtsp = { path = "protocols/application/rtsp", version = "0.1.0" }
+srt = { path = "protocols/application/srt", version = "0.1.0" }
 http1 = { path = "protocols/application/http1", version = "0.1.0" }
 sangfor-atrust-sig = { path = "protocols/application/sangfor/atrust-sig", version = "0.1.0" }
 sangfor-atrust-wire = { path = "protocols/application/sangfor/atrust-wire", version = "0.1.0" }
@@ -209,6 +243,8 @@ winnow = "1.0"
 clap = { version = "4", features = ["derive"] }
 # usdr's sample type, matching the FFI usdr-ffi crate's `receive`.
 num-complex = { version = "0.4.6", default-features = false }
+# Square roots and powers for media-opus, as core has none.
+libm = { version = "0.2.16", default-features = false }
 
 # --- bnb proc-macro deps ---
 syn = "3.0"
@@ -221,6 +257,12 @@ trybuild = "1.0"
 proptest = "1"
 tempfile = "3"
 criterion = "0.8"
+# Another DEFLATE for the tests of compression to compare with.
+flate2 = "1.1"
+# Another PNG implementation for the tests of media-png.
+png = "0.18"
+# Another JPEG decoder for the tests of media-jpeg.
+zune-jpeg = "0.5"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 bitbybit = "2.0.1"
 arbitrary-int = "2.1"
@@ -259,7 +301,8 @@ chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["
 # Independent P-256 and P-384 ECDH/ECDSA oracles used only by crypto's differential tests.
 p256 = { version = "0.14.0", default-features = false, features = ["arithmetic", "ecdh", "ecdsa"] }
 p384 = { version = "0.14.0", default-features = false, features = ["arithmetic", "ecdh", "ecdsa"] }
-# Independent historical-digest oracles used only by crypto-legacy tests.
+# Independent historical-digest oracles used only by crypto-legacy tests. FLAC files have an MD5 of
+# their samples, so media-flac's tests use that one too.
 sha1 = { version = "0.11.0", default-features = false }
 md5 = { package = "md-5", version = "0.11.0", default-features = false }
 # Independent RC4 oracle used only by crypto-legacy tests.

@@ -1,25 +1,74 @@
 //! One coded frame, or a run of uncompressed sound, and where its bytes are.
 
-use core::iter;
+use alloc::boxed::Box;
+use alloc::vec::Vec;
 use core::ops::Range;
+use core::slice;
 
 /// Where a packet's stored bytes sit in the source.
 ///
-/// Read through [`Payload::ranges`]: MP4 and Matroska keep a packet in one piece, but MPEG-TS
-/// spreads it over many.
+/// Read through [`Payload::ranges`]: MP4 and Matroska keep a packet in one piece, but Ogg and MPEG-TS can spread it
+/// over many. Two payloads are equal if they are the same bytes of the source in the same order.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Payload(Range<u64>);
+pub struct Payload(Pieces);
+
+/// The pieces of a payload. None touches the next, and only one that is alone can be empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Pieces {
+    /// Nearly every packet is like this, and it takes no memory of its own.
+    One(Range<u64>),
+
+    /// At least two.
+    Many(Box<[Range<u64>]>),
+}
 
 impl Payload {
     /// `len` bytes in one piece, starting at `offset`. `None` if they would end past `u64::MAX`.
     #[must_use]
     pub fn contiguous(offset: u64, len: u64) -> Option<Self> {
-        Some(Self(offset..offset.checked_add(len)?))
+        Some(Self(Pieces::One(offset..offset.checked_add(len)?)))
     }
 
-    /// The pieces to read, in order.
-    pub fn ranges(&self) -> impl Iterator<Item = Range<u64>> + '_ {
-        iter::once(self.0.clone())
+    /// Bytes in these places, in this order. Pieces that touch are joined, and empty ones left out unless there is
+    /// nothing else.
+    ///
+    /// `None` if there are no pieces, one ends before it starts, or all together are longer than `u64::MAX`.
+    ///
+    /// ```
+    /// use media_types::Payload;
+    ///
+    /// // Ogg puts a header between two parts of a long packet.
+    /// let payload = Payload::of_pieces([282..65_307, 65_335..70_000]).unwrap();
+    /// assert_eq!(payload.stored_len(), 69_690);
+    /// assert_eq!(Payload::of_pieces([0..10, 10..20]), Payload::contiguous(0, 20));
+    /// ```
+    #[must_use]
+    pub fn of_pieces(pieces: impl IntoIterator<Item = Range<u64>>) -> Option<Self> {
+        let mut joined: Vec<Range<u64>> = Vec::new();
+        let mut len = 0_u64;
+        for piece in pieces {
+            len = len.checked_add(piece.end.checked_sub(piece.start)?)?;
+            match joined.last_mut() {
+                Some(last) if last.end == piece.start => last.end = piece.end,
+                Some(_) if piece.is_empty() => {}
+                Some(last) if last.is_empty() => *last = piece,
+                _ => joined.push(piece),
+            }
+        }
+        Some(Self(match &joined[..] {
+            [] => return None,
+            [only] => Pieces::One(only.clone()),
+            _ => Pieces::Many(joined.into()),
+        }))
+    }
+
+    /// The pieces to read, in order. There is at least one.
+    pub fn ranges(&self) -> impl ExactSizeIterator<Item = Range<u64>> + '_ {
+        let pieces = match &self.0 {
+            Pieces::One(piece) => slice::from_ref(piece),
+            Pieces::Many(pieces) => pieces,
+        };
+        pieces.iter().cloned()
     }
 
     /// Stored size in bytes, before [`Packing::unpack`](crate::Packing::unpack).

@@ -1,6 +1,7 @@
 //! Times that are never rounded.
 
 use std::cmp::Ordering;
+use std::ops::Range;
 use std::time::Duration;
 
 use media_types::{Clock, Span};
@@ -60,7 +61,7 @@ impl Exact {
     }
 
     /// The largest number that divides both. `b` is not zero.
-    const fn common_divisor(mut a: u128, mut b: u128) -> u128 {
+    pub(crate) const fn common_divisor(mut a: u128, mut b: u128) -> u128 {
         while a > 0 {
             (a, b) = (b % a, a);
         }
@@ -102,6 +103,30 @@ impl Exact {
         let scaled = self.ticks.checked_mul(clock.ticks_per_second().into())?;
         let rounded = scaled.checked_add(self.per_second / 2)?;
         i64::try_from(rounded.div_euclid(self.per_second)).ok()
+    }
+
+    /// In ticks of `clock`, rounded down.
+    pub(crate) fn whole_ticks_of(self, clock: Clock) -> Option<i64> {
+        let scaled = self.ticks.checked_mul(clock.ticks_per_second().into())?;
+        i64::try_from(scaled.div_euclid(self.per_second)).ok()
+    }
+
+    /// Which samples at this rate are in the time that is asked for, from when until when, if the first of them plays at
+    /// this one. It goes to the nearest sample. What has no end ends at [`u64::MAX`].
+    pub(crate) fn samples_in(
+        self,
+        asked: Option<(Duration, Option<Duration>)>,
+        rate: u32,
+    ) -> Range<u64> {
+        // What can't be counted is after everything else.
+        let sample = |time: Duration| {
+            let after = Self::of_duration(time)?.minus(self)?;
+            let sample = after.ticks_of(Clock::per_second(rate))?;
+            Some(u64::try_from(sample).unwrap_or(0))
+        };
+        let (from, to) = asked.unwrap_or_default();
+        let from = sample(from).unwrap_or(u64::MAX);
+        from..to.and_then(sample).unwrap_or(u64::MAX).max(from)
     }
 
     /// The slowest clock that counts both this and all that `clock` does, in ticks per second.

@@ -13,17 +13,17 @@ use crate::cut::Made;
 use crate::movie::{Movie, Sample, Strip};
 
 /// Two channels, 48,000 samples a second, 312 of which come before the first that is heard.
-const OPUS: &[u8] = b"\0\x02\x01\x38\0\0\xBB\x80\0\0\0";
+pub(crate) const OPUS: &[u8] = b"\0\x02\x01\x38\0\0\xBB\x80\0\0\0";
 
 /// 10 bits, 4:2:0, and the colors of UHD television with a PQ curve, for all values.
-const VP9: &[u8] = b"\x01\0\0\0\x02\x33\xA3\x09\x10\x09\0\0";
+pub(crate) const VP9: &[u8] = b"\x01\0\0\0\x02\x33\xA3\x09\x10\x09\0\0";
 
-fn video(codec: [u8; 4], atoms: &[u8]) -> Strip {
+pub(crate) fn video(codec: [u8; 4], atoms: &[u8]) -> Strip {
     Strip::video(1000, [40; 3]).with_codec(codec, atoms)
 }
 
 /// Frames of 1024 samples that start with `head`.
-fn sound(codec: [u8; 4], atoms: &[u8], head: [u8; 4]) -> Strip {
+pub(crate) fn sound(codec: [u8; 4], atoms: &[u8], head: [u8; 4]) -> Strip {
     let samples = (0..3).map(|id| {
         let mut sample = Sample::new(id, 1024, 20);
         sample.body[..4].copy_from_slice(&head);
@@ -33,7 +33,7 @@ fn sound(codec: [u8; 4], atoms: &[u8], head: [u8; 4]) -> Strip {
 }
 
 /// `esds` for a codec with this number, with what its decoder needs.
-fn esds(object: u8, setup: &[u8]) -> Vec<u8> {
+pub(crate) fn esds(object: u8, setup: &[u8]) -> Vec<u8> {
     let part = |tag: u8, body: Vec<u8>| {
         let size = u8::try_from(body.len()).expect("small");
         [vec![tag, size], body].concat()
@@ -43,7 +43,8 @@ fn esds(object: u8, setup: &[u8]) -> Vec<u8> {
     } else {
         part(5, setup.to_vec())
     };
-    let decoder = part(4, [&[object], &[0; 12][..], &setup].concat());
+    let stream = if object == 0x40 { 0x15 } else { 0 };
+    let decoder = part(4, [&[object, stream][..], &[0; 11], &setup].concat());
     atom(
         *b"esds",
         &[&[0; 4][..], &part(3, [vec![0, 1, 0], decoder].concat())].concat(),
@@ -71,7 +72,7 @@ fn refusal(made: Result<Made, ErrorKind>) -> Refusal {
 }
 
 /// The blocks before the first frame of FLAC.
-fn flac() -> Vec<u8> {
+pub(crate) fn flac() -> Vec<u8> {
     // Blocks of 4096 samples, 44.1 kHz, 2 channels, 24 bits, and an unknown length.
     let rate = 44_100_u32 << 12 | 1 << 9 | 23 << 4;
     let info = [
@@ -240,6 +241,14 @@ fn setups_that_are_missing_or_damaged() {
         video(*b"avc3", &atom(*b"avcC", &[1, 66, 0, 30, 0xFF, 0xE0, 0])),
         video(*b"hev1", &atom(*b"hvcC", &[0; 23])),
         video(*b"av01", &atom(*b"av1C", &[0x81])),
+        video(*b"av01", &atom(*b"av1C", &[0x82, 0, 0x0C, 0])),
+        // Missing extension, forbidden bit and truncated unit after a complete one.
+        video(*b"av01", &atom(*b"av1C", &[0x81, 0, 0x0C, 0, 0x0C])),
+        video(*b"av01", &atom(*b"av1C", &[0x81, 0, 0x0C, 0, 0xAA, 0])),
+        video(
+            *b"av01",
+            &atom(*b"av1C", &[0x81, 0, 0x0C, 0, 0x12, 0, 0x2A, 1]),
+        ),
         sound(*b"mp4a", &esds(0x40, &[]), raw),
         sound(*b"mp4a", &esds(0x40, &[0x12]), raw),
         // The frames do not start like those of any layer.

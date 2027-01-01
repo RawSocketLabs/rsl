@@ -36,7 +36,7 @@ impl Folder {
         media::open(self.path(name)).expect("it opens")
     }
 
-    fn names(&self) -> Vec<String> {
+    pub(crate) fn names(&self) -> Vec<String> {
         let files = fs::read_dir(self.0.path()).expect("a folder");
         let names = files.map(|file| file.expect("a file").file_name());
         let mut names: Vec<_> = names
@@ -90,10 +90,12 @@ fn the_name_says_what_kind_of_file_to_make() {
 
     let folder = Folder::with_clip("talk.mkv");
     let source = folder.open("talk.mkv");
-    for name in ["new.mkv", "new.MKA", "new.mks", "new.mk3d"] {
+    for name in [
+        "new.mkv", "new.MKA", "new.mks", "new.mk3d", "new.mp4", "new.m4v",
+    ] {
         assert!(source.plan(folder.path(name)).is_ok(), "{name}");
     }
-    for name in ["new.webm", "new.mp4"] {
+    for name in ["new.webm", "new.mov"] {
         let error = source.plan(folder.path(name)).expect_err(name);
         assert!(matches!(
             error.kind,
@@ -106,7 +108,8 @@ fn the_name_says_what_kind_of_file_to_make() {
     for name in ["new.webm", "new.weba", "new.mkv"] {
         assert!(source.plan(folder.path(name)).is_ok(), "{name}");
     }
-    let error = source.plan(folder.path("new.mp4")).expect_err("MP4");
+    let error = source.plan(folder.path("new.mov"));
+    let error = error.expect_err("QuickTime");
     assert!(matches!(error.kind, ErrorKind::OtherFormat(Format::WebM)));
 }
 

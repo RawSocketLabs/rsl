@@ -1,0 +1,19 @@
+[package]
+name = "media-av1"
+version = "0.1.0"
+description = "Reads AV1 headers, decodes pictures and encodes lossless or quantized video"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+media-picture = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

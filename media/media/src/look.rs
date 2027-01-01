@@ -1,11 +1,13 @@
 //! How an MP4 file shows pictures, put in the terms of Matroska.
 
-use std::ops::BitAnd;
+use std::ops::{BitAnd, Shr};
 
 use media_isobmff::{Atom, Code, Entry, Movie, Track};
-use media_matroska::{Color, ColorRange, Crop, Display, Gamut, Luminance, Projection, Unit, Video};
+use media_matroska::{
+    Color, ColorRange, Crop, Display, Gamut, Luminance, Projection, Siting, Unit, Video,
+};
 
-use crate::Refusal;
+use crate::{Codec, Refusal};
 
 /// How the pictures of a track are stored and shown.
 #[derive(Debug, PartialEq)]
@@ -17,6 +19,9 @@ pub(crate) struct Look {
 
     /// Whether they are also shown larger or smaller, which Matroska leaves to the player.
     pub(crate) is_scaled: bool,
+
+    /// How wide and how high a pixel is, if `entry` says so. In [`Video::display`] this is rounded to whole pixels.
+    pub(crate) aspect: Option<[u32; 2]>,
 }
 
 /// The first two rows and columns of a matrix, in 65,536ths. A point is a row to the left of it, and the axes
@@ -35,8 +40,8 @@ impl Look {
             video: Video::new(stored.width.into(), stored.height.into()),
             used: Vec::new(),
             is_scaled: false,
+            aspect: None,
         };
-        let mut aspect = None;
         let mut known = Vec::new();
         for atom in &entry.atoms {
             // The first of each kind counts.
@@ -46,8 +51,8 @@ impl Look {
             let is_used = match (&atom.code.0, Self::body(entry, atom)) {
                 (b"pasp", Some(body)) => {
                     let numbers = Self::numbers(body);
-                    aspect = numbers.filter(|numbers: &[u32; 2]| !numbers.contains(&0));
-                    aspect.is_some()
+                    look.aspect = numbers.filter(|numbers: &[u32; 2]| !numbers.contains(&0));
+                    look.aspect.is_some()
                 }
                 (b"clap", Some(body)) => look.crop(body),
                 (b"colr", Some(body)) => look.color(body),
@@ -60,8 +65,10 @@ impl Look {
                 look.used.push(atom.at);
             }
         }
-        look.color_of_vp9(entry);
-        look.display(aspect, track);
+        if matches!(Codec::of_entry(entry), Codec::Vp8 | Codec::Vp9) {
+            look.color_of_vp9(entry);
+        }
+        look.display(track);
         look.turn(track, movie)?;
         Ok(look)
     }
@@ -155,16 +162,26 @@ impl Look {
 
     /// `colr` has numbers, or a profile for which Matroska has no place.
     fn color(&mut self, body: &[u8]) -> bool {
-        let Some((kind, numbers)) = body.split_first_chunk() else {
-            return false;
-        };
+        Self::read_color(body).is_some_and(|(numbers, range)| self.set_color(numbers, range))
+    }
+
+    fn read_color(body: &[u8]) -> Option<([u16; 3], ColorRange)> {
+        let (kind, numbers) = body.split_first_chunk()?;
         let range = match (kind, numbers.get(6)) {
             (b"nclx", Some(flags)) if flags.bitand(0x80) != 0 => ColorRange::Full,
             (b"nclx", Some(_)) => ColorRange::Limited,
             (b"nclc", _) => ColorRange::Unspecified,
-            _ => return false,
+            _ => return None,
         };
-        Self::small_numbers(numbers).is_some_and(|numbers| self.set_color(numbers, range))
+        Some((Self::small_numbers(numbers)?, range))
+    }
+
+    /// The numbers for colors that `entry` has in `colr`.
+    pub(crate) fn color_of(entry: &Entry) -> Option<Color> {
+        let mut atoms = entry.atoms.iter().filter(|atom| atom.code.0 == *b"colr");
+        let ([primaries, transfer, matrix], range) =
+            atoms.find_map(|atom| Self::read_color(Self::body(entry, atom)?))?;
+        Some(Color::new(primaries, transfer, matrix, range))
     }
 
     /// `vpcC` has them for VP9.
@@ -173,14 +190,29 @@ impl Look {
             entry.get(Code(*b"vpcC"))
         {
             let numbers = [primaries, transfer, matrix].map(u16::from);
-            let is_full = format.bitand(1) == 1;
-            if is_full || numbers != [2, 2, 2] {
-                let range = if is_full {
+
+            // Each field fills a gap in colr. The range flag is meaningful even
+            // when none of the three color numbers is known.
+            let color = self.colors();
+            for (field, number) in [&mut color.primaries, &mut color.transfer, &mut color.matrix]
+                .into_iter()
+                .zip(numbers)
+            {
+                if *field == 2 {
+                    *field = number;
+                }
+            }
+            if color.range == ColorRange::Unspecified {
+                color.range = if format.bitand(1) == 1 {
                     ColorRange::Full
                 } else {
                     ColorRange::Limited
                 };
-                self.set_color(numbers, range);
+            }
+
+            // Those of color are halfway between two rows. Otherwise they are where players expect them.
+            if format.shr(1_u32).bitand(0b111) == 0 {
+                (color.across, color.down) = (Siting::First, Siting::Half);
             }
         }
     }
@@ -217,14 +249,14 @@ impl Look {
         true
     }
 
-    /// Sets the size to show pictures at, unless their pixels are square. `aspect` is the shape of a pixel. If
-    /// that is not known, the size of the track says it.
-    fn display(&mut self, aspect: Option<[u32; 2]>, track: &Track) {
+    /// Sets the size to show pictures at, unless their pixels are square. If the shape of a pixel is not
+    /// known, the size of the track says it.
+    fn display(&mut self, track: &Track) {
         let Some((width, height)) = self.video.cropped() else {
             return;
         };
         let stored = f64::from(width) / f64::from(height);
-        let shown = if let Some([across, down]) = aspect {
+        let shown = if let Some([across, down]) = self.aspect {
             stored * f64::from(across) / f64::from(down)
         } else if track.width > 0.0 && track.height > 0.0 {
             track.width / track.height

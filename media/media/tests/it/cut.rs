@@ -1,6 +1,7 @@
 //! Which frames a cut takes, and when they are shown.
 
 use std::fs;
+use std::path::Path;
 use std::time::Duration;
 
 use media::media_types::{Clock, Edit, Span};
@@ -10,7 +11,9 @@ use proptest::option;
 use proptest::prelude::*;
 
 use crate::clip::Clip;
-use crate::movie::{Frame, Movie, Player, Sample, Strip, float, frames, seconds, whole_frames};
+use crate::movie::{
+    Frame, Movie, Player, Sample, Strip, float, frames, is_steady, seconds, whole_frames,
+};
 
 /// A source and what was made of it.
 pub(crate) struct Made {
@@ -40,11 +43,20 @@ impl Made {
         clip: &Clip,
         select: impl Fn(&Source) -> Selection<'_>,
     ) -> Result<Self, ErrorKind> {
+        Self::try_plan(name, clip, |source, to| select(source).plan(to))
+    }
+
+    /// The same of any plan for a file at a path.
+    pub(crate) fn try_plan(
+        name: &str,
+        clip: &Clip,
+        plan: impl Fn(&Source, &Path) -> Result<Plan, media::Error>,
+    ) -> Result<Self, ErrorKind> {
         let folder = tempfile::tempdir().expect("temporary folder");
         let (from, to) = (folder.path().join("source"), folder.path().join(name));
         fs::write(&from, &clip.0).expect("written");
         let source = media::open(&from).expect("it opens");
-        let plan = select(&source).plan(&to).map_err(|error| error.kind)?;
+        let plan = plan(&source, &to).map_err(|error| error.kind)?;
         plan.run().map_err(|error| error.kind)?;
 
         let files = fs::read_dir(folder.path()).expect("a folder").count();
@@ -66,11 +78,11 @@ impl Made {
         })
     }
 
-    fn frames(&self, track: u32) -> Vec<Frame> {
+    pub(crate) fn frames(&self, track: u32) -> Vec<Frame> {
         frames(&self.new, &self.bytes, track)
     }
 
-    fn ids(&self, track: u32) -> Vec<u32> {
+    pub(crate) fn ids(&self, track: u32) -> Vec<u32> {
         self.frames(track).iter().map(|frame| frame.id).collect()
     }
 
@@ -400,6 +412,27 @@ fn a_cut_through_edits() {
         panic!("it is still");
     };
     assert_eq!((at, seconds(length)), (250, 0.1));
+}
+
+/// It says to hold what is on before the first picture, which is nothing.
+#[test]
+fn a_still_picture_before_the_first() {
+    let edits = [[137, 74, 0x1_0000], [1, 0, 0]];
+    let video = Strip::video(1000, [200; 3]).shifted([44; 3]);
+    let clip = Movie::new(1000, [video.with_edits(&edits)]).clip();
+    let made = Made::of(&clip, |source| source.range(millis(127)..));
+    let [play, nothing] = made.edits(0)[..] else {
+        panic!("{:?}", made.edits(0));
+    };
+    let (played, blank) = (Some(span(10, 1000)), span(1, 1000));
+    assert_eq!(
+        play,
+        Edit::Play {
+            start: 44,
+            length: played
+        }
+    );
+    assert_eq!(nothing, Edit::Empty(blank));
 }
 
 /// Half of a stretch at another speed has not been worked out yet.
@@ -779,7 +812,7 @@ impl Made {
                 }
             };
             let expected = on(time);
-            let is_sure = [on((time - near).max(0.0)), on(time + near)] == [expected; 2];
+            let is_sure = is_steady(on, (time - near).max(0.0), time + near);
             if is_sure && expected.is_none_or(|id| (id as usize) < there) {
                 let shown = new.as_ref().and_then(|new| new.on(time));
                 prop_assert_eq!(shown, expected, "track {} at {} s", index, time);
@@ -868,7 +901,8 @@ impl Made {
         Ok(())
     }
 
-    fn place(&self, index: u32) -> Option<u32> {
+    /// Where a track of the source is in the new file.
+    pub(crate) fn place(&self, index: u32) -> Option<u32> {
         let place = self
             .plan
             .tracks()

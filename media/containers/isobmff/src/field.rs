@@ -107,6 +107,16 @@ impl<'a> Field<'a> {
             .map_err(|_| self.bad())
     }
 
+    /// Encryption metadata can be present even if an entry claims to
+    /// contain plain samples. Keep unrelated groups such as audio roll.
+    pub(crate) fn signals_encryption(&self) -> bool {
+        match self.code() {
+            Code::SENC => true,
+            Code::SGPD | Code::SBGP => self.bytes.get(4..8) == Some(b"seig"),
+            _ => false,
+        }
+    }
+
     /// The version that most atoms' contents start with.
     pub(crate) fn version(&self) -> Result<u8, Error> {
         self.bytes.first().copied().ok_or(self.bad())
@@ -222,7 +232,7 @@ pub(crate) struct Notes {
 
 impl Notes {
     /// Most atoms and faults kept from one atom, since each may take only a few bytes of it.
-    const MAX: usize = 1 << 16;
+    pub(crate) const MAX: usize = 1 << 16;
 
     pub(crate) const fn new() -> Self {
         Self {
@@ -269,6 +279,11 @@ impl Notes {
         if self.has_room() {
             self.faults.push(fault);
         }
+    }
+
+    /// How many places are used up.
+    pub(crate) const fn used(&self) -> usize {
+        Self::MAX - self.room
     }
 
     /// Whether some may have been lost. The caller must then give up on `atom`.

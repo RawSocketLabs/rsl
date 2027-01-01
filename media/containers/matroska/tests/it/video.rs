@@ -1,8 +1,8 @@
 //! What a track entry says of its pictures.
 
 use media_matroska::{
-    Color, ColorRange, Crop, Display, ErrorKind, Gamut, Id, Luminance, Projection, Shape, Unit,
-    Video,
+    Color, ColorRange, Crop, Display, ErrorKind, Gamut, Id, Luminance, Projection, Shape, Siting,
+    Unit, Video,
 };
 
 use crate::build::*;
@@ -50,6 +50,18 @@ fn a_size_is_enough() {
     assert_eq!(read(""), (Video::new(640, 480), vec![], vec![]));
 }
 
+#[test]
+fn alpha_modes_are_kept_as_stored() {
+    assert_eq!(read(el(Id::ALPHA_MODE, "")).0.alpha_mode, 0);
+    for value in [0, 1, 2, u64::MAX] {
+        let (video, other, faults) = read(uint(Id::ALPHA_MODE, value));
+        assert_eq!((video.alpha_mode, other, faults), (value, vec![], vec![]));
+    }
+    let first = el(Id::ALPHA_MODE, "");
+    let (_, _, faults) = read(bytes![first, uint(Id::ALPHA_MODE, 1)]);
+    assert_eq!(faults, [ErrorKind::Duplicate(Id::ALPHA_MODE)]);
+}
+
 /// RFC 9559 sections 5.1.4.1.28.16 to 45: what is not given has a default.
 #[test]
 fn empty_parents_mean_the_defaults() {
@@ -75,6 +87,8 @@ fn everything_declared() {
     let color = bytes![
         uint(Id::MATRIX_COEFFICIENTS, 9),
         uint(Id::RANGE, 1),
+        uint(Id::CHROMA_SITING_HORZ, 1),
+        uint(Id::CHROMA_SITING_VERT, 2),
         uint(Id::TRANSFER_CHARACTERISTICS, 16),
         uint(Id::PRIMARIES, 10),
         uint(Id::MAX_CLL, 1100),
@@ -115,6 +129,7 @@ fn everything_declared() {
     };
     assert_eq!(video.display, Some(display));
     let mut color = Color::new(10, 16, 9, ColorRange::Limited);
+    (color.across, color.down) = (Siting::First, Siting::Half);
     color.max_light = Some(1100);
     color.max_average_light = Some(400);
     color.gamut = Some(Gamut {
@@ -183,10 +198,10 @@ fn incomplete_sets_are_listed() {
 #[test]
 fn elements_have_the_numbers_of_the_standard() {
     let mut entry = track(5);
-    entry.extend(b"\xE0\xC1\xB0\x82\x02\x80\xBA\x82\x01\xE0");
+    entry.extend(b"\xE0\xC9\xB0\x82\x02\x80\xBA\x82\x01\xE0");
     entry.extend(b"\x54\xBB\x81\x01\x54\xAA\x81\x02\x54\xCC\x81\x03\x54\xDD\x81\x04");
     entry.extend(b"\x54\xB0\x81\x10\x54\xBA\x81\x09\x54\xB2\x81\x03");
-    entry.extend(b"\x55\xB0\x90\x55\xB1\x81\x09\x55\xB9\x81\x01\x55\xBA\x81\x10\x55\xBB\x81\x0A");
+    entry.extend(b"\x55\xB0\x98\x55\xB7\x81\x02\x55\xB8\x81\x01\x55\xB1\x81\x09\x55\xB9\x81\x01\x55\xBA\x81\x10\x55\xBB\x81\x0A");
     entry.extend(b"\x76\x70\x87\x76\x75\x84\x42\xB4\0\0");
     let events = Read::all(&file(bytes![info(), tracks(entry)]));
     assert_eq!(events.faults().len(), 0);
@@ -202,7 +217,9 @@ fn elements_have_the_numbers_of_the_standard() {
         height: 9,
         unit: Unit::AspectRatio,
     });
-    expected.color = Some(Color::new(10, 16, 9, ColorRange::Limited));
+    let mut color = Color::new(10, 16, 9, ColorRange::Limited);
+    (color.across, color.down) = (Siting::Half, Siting::First);
+    expected.color = Some(color);
     let mut projection = Projection::default();
     projection.roll = 90.0;
     expected.projection = Some(projection);

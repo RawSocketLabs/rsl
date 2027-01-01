@@ -110,20 +110,30 @@ pub struct Setup {
     /// that, such as `encv`.
     pub stored_name: String,
 
+    /// What browsers and playlists call it, such as `avc1.64001F` or `mp4a.40.2`: the codec together with
+    /// what a player has to know to tell whether it can play it. A web page can ask with
+    /// `MediaSource.isTypeSupported('video/mp4; codecs="avc1.64001F"')`.
+    ///
+    /// `None` if the file does not say enough for it, or this crate does not know how the codec does it.
+    ///
+    /// In `WebM` files VP9 is often just `vp9`. That is all if the file does not say more, so the frames can
+    /// still have more than 8 bits.
+    pub codec_string: Option<String>,
+
     /// What was done to the codec's frames to store them.
     pub packing: Packing,
 
     /// Whether the frames are in another file.
     pub external: bool,
 
-    /// Picture size, on a video track.
+    /// Picture size and declared transparency, on a video track.
     pub picture: Option<Picture>,
 
     /// Sample rate and channels, on an audio track.
     pub sound: Option<Sound>,
 }
 
-/// Picture size.
+/// Picture size and the container's declaration of transparency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Picture {
@@ -132,6 +142,11 @@ pub struct Picture {
 
     /// Height in the same terms.
     pub height: u32,
+
+    /// Effective `AlphaMode` in Matroska or `WebM`. A value of 1 declares a mask in
+    /// `BlockAddID` 1. The default is 0, and other values are preserved as stored.
+    /// This describes the track without reading any frames. `None` for other containers.
+    pub alpha_mode: Option<u64>,
 }
 
 /// Sample rate and channels, as the container gives them. The codec's own setup can differ and is then
@@ -145,9 +160,32 @@ pub struct Sound {
     /// Number of channels.
     pub channels: u32,
 
-    /// Bits per value, for [`Codec::Pcm`] only. For other codecs, containers mostly say 16 whatever
-    /// is true.
+    /// Bits per value, for [`Codec::Pcm`] and in FLAC files. WAV files may store more than count, and this is how
+    /// many count. For other codecs, containers mostly say 16 whatever is true.
     pub bits: Option<u32>,
+}
+
+impl Setup {
+    /// What to call the codec in a message.
+    pub(crate) fn coding(&self) -> String {
+        match self.codec {
+            Codec::Other => self.stored_name.clone(),
+            codec => format!("{codec} ({})", self.stored_name),
+        }
+    }
+}
+
+impl Sound {
+    /// A rate that is stored as a fraction, if it is none.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "it is a whole number that fits"
+    )]
+    pub(crate) fn whole(rate: f64) -> Option<u32> {
+        let is_whole = rate.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&rate);
+        is_whole.then_some(rate as u32)
+    }
 }
 
 /// A point on the timeline of a file.

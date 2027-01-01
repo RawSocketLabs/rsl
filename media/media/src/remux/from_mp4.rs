@@ -9,22 +9,25 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 use std::time::Duration;
 
-use media_isobmff::{Code, Entry as Mp4Entry, Language as Mp4Language};
+use media_isobmff::{Code, Entry as Mp4Entry};
 use media_matroska::{
-    DocType, Entry, Id, Index, Kind as MatroskaKind, Language, NewTrack, Preface, WriteError,
+    DocType, Entry, Id, Index, Kind as MatroskaKind, NewTrack, Preface, WriteError,
 };
+use media_opus::Packet as OpusPacket;
 use media_types::{Clock, Discard, Packet, Packing};
 
 use super::losses::Losses;
-use super::survey::{Lane as Shape, MOST, Shown, Span, Survey, Take};
 use super::{PROGRAM, Remuxed};
 use crate::coding::Coding;
 use crate::exact::Exact;
+use crate::hevc::Headers;
 use crate::input::Input;
+use crate::language;
 use crate::look::Look;
 use crate::note::Note;
 use crate::splice::Splice;
 use crate::splice::lane::{Lane, Plain};
+use crate::survey::{Lane as Shape, MOST, Shown, Span, Survey, Take};
 use crate::{Caveat, ErrorKind, Kind, Mp4, Refusal, Source};
 
 /// Nanoseconds in a tick of a new file.
@@ -108,7 +111,11 @@ impl FromMp4<'_> {
         range: Option<(Duration, Option<Duration>)>,
         file: &mut Input<'_>,
     ) -> Result<Remuxed, ErrorKind> {
-        let splice = Splice::new(self.stored, self.source.tracks(), self.source.size());
+        let mut sampled = Vec::new();
+        let mut splice = Splice::of_mp4(self.stored, self.source.tracks(), self.source.size());
+        // Even a whole track can end in decode-only pictures. The last
+        // visible one has to hold until the end of that interval.
+        splice.inspect_hevc(self.stored, indices, file, &mut sampled)?;
         let mut count = 0_usize;
         let mut left_out = Vec::new();
         let mut strips = Vec::new();
@@ -117,7 +124,7 @@ impl FromMp4<'_> {
             if !matches!(lane.described.kind, Kind::Video | Kind::Audio) {
                 left_out.push(Caveat::Unsupported {
                     track: index,
-                    codec: Self::name(&lane),
+                    codec: self.name(&lane),
                 });
                 continue;
             }
@@ -141,20 +148,14 @@ impl FromMp4<'_> {
         let exact = |time| Exact::of_duration(time).ok_or(ErrorKind::TimeRange);
         let asked = range.map(|(from, to)| splice.cut(exact(from)?, to.map(exact).transpose()?));
         let asked = asked.transpose()?;
-        let zero = Self::tick(splice.start().ok_or(ErrorKind::TimeRange)?)?;
+        let zero = Self::tick(splice.start.ok_or(ErrorKind::TimeRange)?)?;
         let span = Span {
             zero,
             from: asked.map_or(Ok(zero), |cut| Self::tick(cut.from))?,
             to: asked.and_then(|cut| cut.to).map(Self::tick).transpose()?,
         };
-        let mut shapes: Vec<_> = self.stored.tracks.iter().map(|_| Shape::empty()).collect();
         let kept: Vec<_> = strips.iter().map(|&(index, _)| index).collect();
-        for (index, strip) in &strips {
-            if let Some(strip) = strip {
-                shapes[*index as usize] = strip.shape()?;
-            }
-        }
-        let survey = Survey::of(shapes, TICK);
+        let survey = self.survey(&strips)?;
         let cut = survey.take(span, &kept)?;
 
         let mut caveats = Vec::new();
@@ -184,9 +185,7 @@ impl FromMp4<'_> {
             // What starts late in the source does so in the new file too.
             cut.from.min(0)
         };
-        let disabled = taken
-            .iter()
-            .filter(|(_, strip, _)| !strip.lane.track.enabled);
+        let disabled = taken.iter().filter(|(_, strip, _)| !strip.lane.enabled);
         caveats.extend(disabled.map(|&(track, ..)| Caveat::Disabled { track }));
         let mut losses = Losses::new(self.stored, self.moov);
         let mut sounds = taken.iter().filter(|(_, strip, _)| strip.is_sound());
@@ -196,12 +195,13 @@ impl FromMp4<'_> {
         losses.movie(self.stored, is_gapless);
         let entries = taken
             .iter()
-            .map(|(index, strip, _)| {
+            .map(|(index, strip, take)| {
+                strip.check_start(file, &survey, take)?;
                 let entry = strip.describe(self.stored, &mut losses)?;
                 Entry::new(&entry).map_err(|reason| ErrorKind::refused(Some(*index), reason))
             })
             .collect::<Result<Vec<_>, ErrorKind>>()?;
-        caveats.extend(losses.notes.finish().into_iter().filter_map(Self::lost));
+        caveats.extend(losses.notes.finish().into_iter().filter_map(Note::lost));
 
         let refused = |reason| ErrorKind::refused(None, reason);
         let index = Index::new(Preface::new(self.to, PROGRAM), entries).map_err(refused)?;
@@ -211,8 +211,20 @@ impl FromMp4<'_> {
             tracks: taken.iter().map(|&(track, ..)| track).collect(),
             range: range.map(|_| cut.range.clone()),
             to_end: cut.to.is_none(),
+            hidden: Vec::new(),
             caveats,
         })
+    }
+
+    /// Place each source track on the same timeline as a Matroska cut.
+    fn survey(&self, strips: &[(u32, Option<Strip<'_>>)]) -> Result<Survey, ErrorKind> {
+        let mut shapes: Vec<_> = self.stored.tracks.iter().map(|_| Shape::empty()).collect();
+        for (index, strip) in strips {
+            if let Some(strip) = strip {
+                shapes[*index as usize] = strip.shape()?;
+            }
+        }
+        Ok(Survey::of(shapes, TICK))
     }
 
     /// Puts the frames into the new file, which starts at `origin`.
@@ -263,17 +275,10 @@ impl FromMp4<'_> {
     }
 
     /// What to call the codec of a track that can't be moved.
-    fn name(lane: &Lane<'_>) -> String {
-        let entry = lane.track.entries.first();
-        entry.map_or_else(|| lane.track.handler.to_string(), Coding::name)
-    }
-
-    fn lost(note: Note) -> Option<Caveat> {
-        match note {
-            Note::NotRead { name, count, .. } => Some(Caveat::NotCopied { name, count }),
-            Note::More { count } => Some(Caveat::More { count }),
-            _ => None,
-        }
+    fn name(&self, lane: &Lane<'_>) -> String {
+        let track = &self.stored.tracks[lane.described.index as usize];
+        let entry = track.entries.first();
+        entry.map_or_else(|| track.handler.to_string(), Coding::name)
     }
 
     /// Rounds to a whole tick, in nanoseconds.
@@ -288,12 +293,13 @@ impl<'a> Strip<'a> {
     /// `None` if nothing of the track plays.
     fn new(
         lane: Lane<'a>,
-        source: &FromMp4<'_>,
+        source: &FromMp4<'a>,
         file: &mut Input<'_>,
     ) -> Result<Option<Self>, ErrorKind> {
         let refused = |reason: Refusal| ErrorKind::refused(None, reason);
         // Nothing is known to be in a file that is not this one.
-        if lane.track.entries.iter().any(|entry| entry.external) {
+        let track = &source.stored.tracks[lane.described.index as usize];
+        if track.entries.iter().any(|entry| entry.external) {
             return Err(refused(Refusal::External));
         }
         let Some(first) = lane.packets().next() else {
@@ -302,7 +308,7 @@ impl<'a> Strip<'a> {
         if lane.packets().any(|packet| packet.setup != first.setup) {
             return Err(refused(WriteError::Setups.into()));
         }
-        let entry = lane.track.entries.get(first.setup as usize);
+        let entry = track.entries.get(first.setup as usize);
         let entry = entry.ok_or_else(|| refused(Refusal::Setup("it".into())))?;
         if entry.packing != Packing::Whole {
             return Err(refused(Refusal::Encrypted));
@@ -331,6 +337,35 @@ impl<'a> Strip<'a> {
             strip.set_extra(file)?;
         }
         Ok(Some(strip))
+    }
+
+    /// A sample description without arrays needs evidence in the sample
+    /// that will actually start the new track.
+    fn check_start(
+        &self,
+        file: &mut Input<'_>,
+        survey: &Survey,
+        take: &Take,
+    ) -> Result<(), ErrorKind> {
+        let track = self.lane.described.index;
+        if self.coding.atom == Some(Code::HVCC)
+            && let Some(setup) = self.coding.setup.as_deref()
+            && setup.get(22) == Some(&0)
+        {
+            let mut packets = self.packets().enumerate();
+            let first = packets.find_map(|(at, packet)| {
+                take.times(at, survey.shown(track, at)?)?;
+                Some(packet)
+            });
+            let first = first.ok_or(ErrorKind::NoFrames)?;
+            if !Headers::starts_in_band(file, setup, &first)? {
+                return Err(ErrorKind::refused(
+                    Some(track),
+                    Refusal::Setup(Coding::name(self.entry)),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The first few bytes of a frame.
@@ -401,7 +436,7 @@ impl<'a> Strip<'a> {
         let said = Exact::new(last.duration.unwrap_or(0), clock).ok_or_else(too_large)?;
         let whole = if self.coding.id == Coding::OPUS {
             let bytes = Self::start_of(&last, file)?;
-            let samples = Coding::opus_length(&bytes);
+            let samples = OpusPacket::samples_of(&bytes).ok();
             samples.and_then(|samples| Exact::new(samples, Clock::per_second(Coding::OPUS_RATE)))
         } else {
             self.whole_frame()
@@ -450,7 +485,12 @@ impl<'a> Strip<'a> {
         let clock = self.lane.clock();
         let ends = self.plays.to.minus(self.plays.shift);
         let ends = ends.filter(|_| self.is_sound());
-        let packets = self.lane.packets().skip(self.skipped);
+        let packets = self
+            .lane
+            .all
+            .as_stored()
+            .take(self.lane.available)
+            .skip(self.skipped);
         packets.take_while(move |packet| {
             let start = packet.pts.and_then(|pts| Exact::new(pts, clock));
             // One without a time is found to be damaged later.
@@ -495,13 +535,20 @@ impl<'a> Strip<'a> {
     fn shape(&self) -> Result<Shape, ErrorKind> {
         let tick = FromMp4::tick;
         let mut blocks = Vec::new();
-        for packet in self.packets() {
+        for (at, packet) in self.packets().enumerate() {
             let start = packet.pts.ok_or_else(Self::untimed)?;
             let end = start.checked_add_unsigned(packet.duration.unwrap_or(0));
             let end = self.stored(end.ok_or(ErrorKind::TimeRange)?)?;
             blocks.push(Shown::new(
                 tick(self.stored(start)?)?..tick(end)?,
-                packet.key,
+                packet.key
+                    && self
+                        .lane
+                        .all
+                        .hevc()
+                        .get(at + self.skipped)
+                        .is_none_or(|facts| !facts.needs_earlier),
+                self.lane.all.is_visible(at + self.skipped),
             ));
         }
         let from = tick(self.plays.from)?;
@@ -514,7 +561,11 @@ impl<'a> Strip<'a> {
             from..end
         } else {
             Shown::last_until_next(&mut blocks);
-            if let Some(last) = blocks.iter_mut().max_by_key(|shown| shown.from) {
+            if let Some(last) = blocks
+                .iter_mut()
+                .filter(|shown| !shown.suppressed)
+                .max_by_key(|shown| shown.from)
+            {
                 last.to = last.to.max(end);
             }
             let is_all = blocks.iter().all(|shown| shown.to <= end);
@@ -526,7 +577,7 @@ impl<'a> Strip<'a> {
 
     /// Says what the new file has of the track besides its frames, and notes what it does not.
     fn describe(&self, stored: &Mp4, losses: &mut Losses<'_>) -> Result<NewTrack, ErrorKind> {
-        let track = self.lane.track;
+        let track = &stored.tracks[self.lane.described.index as usize];
         let refused = |reason| ErrorKind::refused(Some(track.index), reason);
         let kind = if self.is_sound() {
             MatroskaKind::Audio
@@ -536,7 +587,7 @@ impl<'a> Strip<'a> {
         let mut new = NewTrack::new(u64::from(track.index) + 1, kind, self.coding.id);
         new.setup.clone_from(&self.coding.setup);
         new.default = track.enabled;
-        new.name = Self::name_of(&track.handler_name).map(Into::into);
+        new.name = super::track_name(&track.handler_name).map(Into::into);
         new.frame = self.frame;
         new.audio = self.coding.audio;
         let mut used = Vec::new();
@@ -555,7 +606,7 @@ impl<'a> Strip<'a> {
         if self.coding.id == Coding::OPUS {
             new.preroll = Coding::OPUS_PREROLL;
         }
-        if let Some(language) = Self::language(&track.language) {
+        if let Some(language) = language::to_matroska(&track.language) {
             new.language = language;
         } else {
             losses.notes.not_read("language".into(), track.atom.at);
@@ -572,69 +623,22 @@ impl<'a> Strip<'a> {
                 losses.atom(atom, kind);
             }
         }
-        let fragments = self.lane.samples.iter().flat_map(|samples| &samples.other);
+        let fragments = self.lane.all.other();
         for atom in track.other.iter().chain(fragments) {
             losses.atom(atom, kind);
         }
         Ok(new)
     }
-
-    /// What a person called the track. Programs put their own names there if nobody did.
-    fn name_of(handler: &str) -> Option<&str> {
-        let is_generic = handler.to_ascii_lowercase().contains("handler")
-            || handler.starts_with("Core Media")
-            || handler.starts_with("ISO Media file produced by");
-        (!handler.is_empty() && !is_generic).then_some(handler)
-    }
-
-    /// Matroska's older form has the codes that are made from English names, where there are two. `None` if it
-    /// is a number that is not known here, or has characters that no language has.
-    fn language(stored: &Mp4Language) -> Option<Language> {
-        const ENGLISH: [(&str, &str); 20] = [
-            ("bod", "tib"),
-            ("ces", "cze"),
-            ("cym", "wel"),
-            ("deu", "ger"),
-            ("ell", "gre"),
-            ("eus", "baq"),
-            ("fas", "per"),
-            ("fra", "fre"),
-            ("hye", "arm"),
-            ("isl", "ice"),
-            ("kat", "geo"),
-            ("mkd", "mac"),
-            ("mri", "mao"),
-            ("msa", "may"),
-            ("mya", "bur"),
-            ("nld", "dut"),
-            ("ron", "rum"),
-            ("slk", "slo"),
-            ("sqi", "alb"),
-            ("zho", "chi"),
-        ];
-        let code = match stored {
-            Mp4Language::Bcp47(tag) => {
-                let is_plain = !tag.is_empty() && tag.bytes().all(|byte| byte.is_ascii_graphic());
-                return is_plain.then(|| Language::Bcp47(tag.clone()));
-            }
-            Mp4Language::Iso639(code) => {
-                let known = ENGLISH.iter().find(|(own, _)| own == code);
-                known.map_or(&code[..], |&(_, english)| english)
-            }
-            Mp4Language::Macintosh(0) => "eng",
-            Mp4Language::Macintosh(_) => return None,
-            Mp4Language::Unspecified => "und",
-        };
-        let is_plain = code.bytes().all(|byte| byte.is_ascii_graphic());
-        is_plain.then(|| Language::Matroska(code.into()))
-    }
 }
 
 impl<'a> Frames<'a> {
     fn new(strip: &'a Strip<'a>, survey: &'a Survey, take: &'a Take) -> Result<Self, ErrorKind> {
-        let track = strip.lane.track.index;
+        let track = strip.lane.described.index;
         let on = |(at, _): &(usize, Packet)| take.times(*at, survey.shown(track, *at)?);
-        let ends = strip.packets().enumerate();
+        let ends = strip
+            .packets()
+            .enumerate()
+            .filter(|(at, _)| !take.hidden(*at));
         let ends = ends.filter_map(|packet| Some(on(&packet)?.end));
         let end = ends.max().unwrap_or(0);
         let first = strip.packets().next();
@@ -660,7 +664,7 @@ impl<'a> Frames<'a> {
 
     /// Finds the next that is taken.
     fn advance(&mut self) -> Result<(), ErrorKind> {
-        let track = self.strip.lane.track.index;
+        let track = self.strip.lane.described.index;
         let taken = self.packets.by_ref().find_map(|(at, packet)| {
             let times = self.take.times(at, self.survey.shown(track, at)?)?;
             Some((at, packet, times))
@@ -697,7 +701,13 @@ impl<'a> Frames<'a> {
         let dts = packet.dts.ok_or_else(Strip::untimed)?;
         let order = Exact::new(dts, strip.lane.clock());
         let order = order.and_then(|dts| dts.plus(self.lead)?.ticks_of(Clock::NANOSECONDS));
-        let ends = if is_known { times.end } else { times.start };
+        let ends = if self.take.hidden(at) {
+            i64::MIN
+        } else if is_known {
+            times.end
+        } else {
+            times.start
+        };
         let delay = FromMp4::tick(strip.delay)?;
         Ok(Next {
             order: order.ok_or(ErrorKind::TimeRange)?,

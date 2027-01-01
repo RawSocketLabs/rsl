@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use media_isobmff::Atom;
 use media_matroska::{Element, Id};
 
+use crate::{Caveat, MpegTsFault, OggFault};
+
 /// How much of a file was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -12,7 +14,7 @@ pub enum Coverage {
     /// All of it but the frames themselves.
     Whole,
 
-    /// Everything up to the first frame, which is enough to know the tracks.
+    /// A prefix of the file, for instance through the first set of transport stream maps.
     UpTo {
         /// Offset of the first byte that was not read.
         at: u64,
@@ -29,7 +31,8 @@ pub enum Note {
     /// Something is damaged. Only what it names was left out.
     Damaged(Fault),
 
-    /// The file ends before it says it does.
+    /// The file ends before it says it does, or before the last of the frames that it lists. If it ends inside of
+    /// something, [`Coverage::Stopped`] may say so instead.
     CutShort {
         /// How many bytes are missing.
         missing: u64,
@@ -51,6 +54,30 @@ pub enum Note {
         count: u64,
     },
 
+    /// An MPEG transport stream was only inspected in part. Some programs in
+    /// the directory have no map in that prefix.
+    MissingProgramMaps {
+        /// Number of bytes inspected, through the last complete packet.
+        searched: u64,
+
+        /// Number of listed programs still without maps.
+        count: u64,
+    },
+
+    /// More files follow the first in this one, as Ogg allows. Nothing of them is read, and how long the first lasts is
+    /// not known.
+    MoreFiles,
+
+    /// A track of an Ogg file does not say that it ends where it does. So it is if a recording or download was cut off,
+    /// or if the last page is damaged. Some programs never say it.
+    NoEnd {
+        /// The track.
+        track: u32,
+    },
+
+    /// It is an image that some programs show with an animation, which is not read. The image is what all others show.
+    Animation,
+
     /// More bytes follow the end of the file proper.
     Trailing {
         /// Offset of the first.
@@ -64,6 +91,29 @@ pub enum Note {
     },
 }
 
+impl Note {
+    /// What it means for a new file that has none of this, unless that is said in another way.
+    pub(crate) fn lost(self) -> Option<Caveat> {
+        match self {
+            Self::NotRead { name, count, .. } => Some(Caveat::NotCopied { name, count }),
+            Self::More { count } => Some(Caveat::More { count }),
+            _ => None,
+        }
+    }
+
+    /// Whether any of `notes`, which are all of a file, may mean that something is missing between two places in it. The
+    /// first is before the second.
+    pub(crate) fn any_loss_between(notes: &[Self], from: u64, to: u64) -> bool {
+        let faults = notes.iter().filter_map(|note| match note {
+            Self::Damaged(fault) => fault.at(),
+            _ => None,
+        });
+        // They are kept in the order of the file, and no more after a while.
+        let last = faults.clone().nth(KEPT - 1);
+        faults.into_iter().any(|at| (from..to).contains(&at)) || last.is_some_and(|last| last < to)
+    }
+}
+
 /// What is wrong with a file, and where.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -75,6 +125,61 @@ pub enum Fault {
     /// In a Matroska or `WebM` file.
     #[error(transparent)]
     Matroska(#[from] media_matroska::Error),
+
+    /// In a FLAC file.
+    #[error("byte {at}: {kind}")]
+    Flac {
+        /// Offset of the block or frame that is damaged.
+        at: u64,
+
+        /// What is wrong with it.
+        kind: media_flac::ErrorKind,
+    },
+
+    /// In a WAV file.
+    #[error(transparent)]
+    Wav(#[from] media_wav::Error),
+
+    /// In an MPEG transport stream.
+    #[error("byte {at}: {kind}")]
+    MpegTs {
+        /// Packet offset or the end of the part that was read.
+        at: u64,
+
+        /// What went wrong.
+        kind: MpegTsFault,
+    },
+
+    /// In an Ogg file.
+    #[error("byte {at}: {kind}")]
+    Ogg {
+        /// Offset of the page or packet, or whatever else is damaged.
+        at: u64,
+
+        /// What is wrong with it.
+        kind: OggFault,
+    },
+
+    /// In a JPEG file.
+    #[error(transparent)]
+    Jpeg(media_jpeg::Error),
+
+    /// In a PNG file.
+    #[error(transparent)]
+    Png(media_png::Error),
+}
+
+impl Fault {
+    /// Offset of what is wrong, if that is known.
+    pub(crate) const fn at(&self) -> Option<u64> {
+        match self {
+            Self::Mp4(error) => Some(error.at),
+            Self::Matroska(error) => Some(error.at),
+            Self::Wav(error) => Some(error.at),
+            Self::Flac { at, .. } | Self::MpegTs { at, .. } | Self::Ogg { at, .. } => Some(*at),
+            Self::Jpeg(_) | Self::Png(_) => None,
+        }
+    }
 }
 
 /// Damaged things to keep, and names of things that were not read. A file can be made to have millions.
@@ -106,6 +211,10 @@ impl Notes {
         } else {
             self.more += 1;
         }
+    }
+
+    pub(crate) fn ogg(&mut self, at: u64, kind: OggFault) {
+        self.damaged(Fault::Ogg { at, kind });
     }
 
     pub(crate) fn first_damage(&self) -> Option<&Fault> {

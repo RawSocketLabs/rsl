@@ -62,24 +62,48 @@ pub struct DecodeTimes {
     /// One time per packet, in decode order.
     pub times: Vec<i64>,
 
-    /// How far decoding runs ahead of presentation: the least that makes no packet late.
+    /// How long before the first packet is presented decoding starts.
     pub delay: u64,
 }
 
 impl DecodeTimes {
     /// From presentation times in decode order. `None` if a result does not fit.
     ///
-    /// The nth packet to decode takes the nth earliest presentation time, less the delay.
+    /// Packets that are presented out of order have to be decoded some places ahead. Each takes the time that is
+    /// so many places earlier in the order of presentation, with the fewest places that make none late. The
+    /// first have no such time, and are as far apart as most are.
+    ///
+    /// So a pause between two packets does not move those before it.
     #[must_use]
     pub fn from_presentation(pts: &[i64]) -> Option<Self> {
         let mut sorted = pts.to_vec();
         sorted.sort_unstable();
-        let late = |(&slot, &pts): (&i64, &i64)| (slot > pts).then(|| slot.abs_diff(pts));
-        let delay = sorted.iter().zip(pts).filter_map(late).max().unwrap_or(0);
-        let times = sorted
-            .iter()
-            .map(|slot| slot.checked_sub_unsigned(delay))
-            .collect::<Option<_>>()?;
+        let place = |time: i64| sorted.partition_point(|&other| other <= time);
+        let late = pts.iter().zip(1..);
+        let late = late.map(|(&time, nth): (_, usize)| nth.saturating_sub(place(time)));
+        let depth = late.max().unwrap_or(0);
+
+        let step = i64::try_from(Self::usual_step(&sorted)).ok()?;
+        let first = sorted.first().copied().unwrap_or(0);
+        let before = (1..=depth).rev().map(|places| {
+            let places = i64::try_from(places).ok()?;
+            first.checked_sub(places.checked_mul(step)?)
+        });
+        let after = sorted.iter().take(sorted.len() - depth).copied().map(Some);
+        let times: Vec<_> = before.chain(after).collect::<Option<_>>()?;
+        let delay = times.first().map_or(0, |time| first.abs_diff(*time));
         Some(Self { times, delay })
+    }
+
+    /// The median of how far apart times in order are, and at least 1.
+    fn usual_step(sorted: &[i64]) -> u64 {
+        let steps = sorted.windows(2).map(|two| two[1].abs_diff(two[0]));
+        let mut steps: Vec<_> = steps.collect();
+        if steps.is_empty() {
+            return 1;
+        }
+        let middle = steps.len() / 2;
+        let (_, &mut median, _) = steps.select_nth_unstable(middle);
+        median.max(1)
     }
 }

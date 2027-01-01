@@ -65,6 +65,19 @@ pub struct TrackPreface {
 
     /// The samples that `moov` described, which `in_stbl` is about.
     pub(crate) source: Option<Samples>,
+
+    /// Whether there were more samples in fragments.
+    pub(crate) goes_on: bool,
+
+    /// How much of it counts towards the limit of [`Notes`], without its edits.
+    pub(crate) listed: usize,
+
+    /// Whether it was not in an MP4 file before.
+    pub(crate) is_new: bool,
+
+    /// How many samples before any other one have to be decoded for that one to come out right. It is 0 if the
+    /// track does not say, or if it is copied: then that is in `in_stbl`.
+    pub(crate) preroll: u16,
 }
 
 /// An atom that is passed on as it is.
@@ -159,6 +172,42 @@ impl Preface {
     /// has zeros there.
     const TIMES: usize = 52;
 
+    /// For an MP4 file of tracks that come from some other kind of file. `major` is the specification that fits
+    /// it best, and `compatible` are all that a reader can go by, which should have `major` among them.
+    #[must_use]
+    pub fn new(major: Code, compatible: &[Code]) -> Self {
+        // Normal speed and full volume, bytes for later use, the matrix, more of these, and the next track ID.
+        let mut rest = [&[0, 1, 0, 0, 1, 0][..], &[0; 10]].concat();
+        rest.extend(
+            Track::UPRIGHT
+                .iter()
+                .flat_map(|number| number.to_be_bytes()),
+        );
+        rest.extend([0; 28]);
+        Self {
+            file_type: Some(FileType {
+                major,
+                minor: 0,
+                compatible: compatible.to_vec(),
+                atom: Atom {
+                    code: Code::FTYP,
+                    parent: None,
+                    at: 0,
+                    body: 0..0,
+                },
+            }),
+            clock: Clock::per_second(1000),
+            header: Header {
+                flags: [0; 3],
+                created: 0,
+                modified: 0,
+                middle: Vec::new(),
+                rest,
+            },
+            kept: Vec::new(),
+        }
+    }
+
     /// The same as another file's. `moov` is the bytes of [`Movie::atom`], all of its
     /// [`range`](Atom::range), and `file_type` is `None` if the file had none.
     ///
@@ -228,6 +277,19 @@ impl Preface {
         }
     }
 
+    /// Names the brands that a reader has to know to follow the fragments this crate writes.
+    pub(crate) fn add_fragments(&mut self) -> Result<(), WriteError> {
+        let quicktime = self.is_quicktime();
+        let file_type = self.file_type.as_mut().filter(|_| !quicktime);
+        let file_type = file_type.ok_or(WriteError::Unstorable(Code::MVEX))?;
+        for brand in [Code::ISO5, Code::ISO6] {
+            if !file_type.compatible.contains(&brand) {
+                file_type.compatible.push(brand);
+            }
+        }
+        Ok(())
+    }
+
     /// Writes `ftyp`, if there is to be one.
     pub(crate) fn write_file_type(&self, out: &mut Atoms) {
         let Some(file_type) = &self.file_type else {
@@ -278,7 +340,21 @@ impl TrackPreface {
     pub fn copied(track: &Track, movie: &Movie, moov: &[u8]) -> Result<Self, WriteError> {
         let moov = Field::given(&movie.atom, moov)?;
         let field = moov.part(&track.atom)?;
-        let (read, source) = Track::read(&field, track.index, movie, 0, &mut Notes::new())?;
+        let mut notes = Notes::new();
+        let (read, source) = Track::read(&field, track.index, movie, 0, &mut notes)?;
+        let mut preface = Self::of(&field, &read, source, &track.timing.edits)?;
+        preface.goes_on = movie.fragmented;
+        preface.listed = notes.used().saturating_sub(read.timing.edits.len());
+        Ok(preface)
+    }
+
+    /// From a `trak` and what was `read` of it. `source` has the samples that it describes.
+    pub(crate) fn of(
+        field: &Field<'_>,
+        read: &Track,
+        source: Option<Samples>,
+        edits: &[Edit],
+    ) -> Result<Self, WriteError> {
         if read.entries.is_empty() {
             return Err(WriteError::Missing(Code::STSD));
         }
@@ -314,7 +390,7 @@ impl TrackPreface {
             id: read.id,
             handler: read.handler,
             clock: read.timing.clock,
-            edits: track.timing.edits.clone(),
+            edits: edits.to_vec(),
             setups: setups.collect(),
             uncompressed: entries.clone().any(|entry| entry.shape.uncompressed),
             header: Header::read(&tkhd, 8)?,
@@ -326,6 +402,10 @@ impl TrackPreface {
             in_stbl,
             // If some samples could not be read, their numbers can't be relied on either.
             source: source.filter(|samples| samples.end().is_some()),
+            goes_on: false,
+            listed: 0,
+            is_new: false,
+            preroll: 0,
         })
     }
 }

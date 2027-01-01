@@ -1,6 +1,6 @@
 //! Input made to break the reader.
 
-use media_isobmff::{Code, ErrorKind, Event, Reader, Step};
+use media_isobmff::{Code, ErrorKind, Event, Reader, Samples, Step};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -45,6 +45,7 @@ fn huge_counts() {
     let samples = events.samples()[0];
     assert_eq!(samples.sample_count(), count);
     assert_eq!(samples.packets().take(3).count(), 3);
+    assert_eq!(samples.data_end(), Some(count * u64::from(most)));
 
     let run = traf(bytes![
         numbers(Code::TFHD, &[0x2_0000, 7]),
@@ -272,6 +273,20 @@ fn read_some(events: &Vec<Event>) {
     }
 }
 
+/// The last byte is that of some packet, and none is after it.
+fn check_end(samples: &Samples) {
+    let ends = samples
+        .packets()
+        .take(1000)
+        .filter_map(|packet| packet.payload.ranges().last());
+    let last = ends.map(|range| range.end).max();
+    if samples.sample_count() <= 1000 {
+        assert_eq!(samples.data_end(), last);
+    } else {
+        assert!(samples.data_end() >= last);
+    }
+}
+
 /// Stretches say of the first samples what their packets do, and don't take longer than the file has rows.
 fn check_stretches(events: &Vec<Event>, file: &[u8]) {
     for samples in events.samples() {
@@ -280,6 +295,7 @@ fn check_stretches(events: &Vec<Event>, file: &[u8]) {
         assert!(stretches.iter().all(|stretch| stretch.samples > 0));
         let total: u64 = stretches.iter().map(|stretch| stretch.samples).sum();
         assert_eq!(total, samples.sample_count());
+        check_end(samples);
         // A packet of sound can hold many samples.
         let entries = &events.tracks()[samples.track as usize].entries;
         if entries.iter().any(|entry| entry.audio.is_some()) {

@@ -12,7 +12,7 @@ use proptest::{collection, option};
 
 use crate::clip::{Clip, atom, words};
 use crate::cut::{Made, millis, pictures, select};
-use crate::movie::{Frame, Movie, Player, Sample, Strip, float, frames as mp4_frames};
+use crate::movie::{Frame, Movie, Player, Sample, Strip, float, frames as mp4_frames, is_steady};
 use crate::remux::{events, frames as matroska_frames, webm};
 
 /// `dOps` for two channels. A decoder drops the first 312 samples.
@@ -53,7 +53,7 @@ impl fmt::Debug for Block {
 
 /// Makes it a codec that is known, with keyframes only where nothing that was stored before is shown later. No
 /// encoder makes others.
-fn vp8(strip: Strip) -> Strip {
+pub(crate) fn vp8(strip: Strip) -> Strip {
     let mut latest = i64::MIN;
     let mut dts = 0;
     let mut keys = vec![0];
@@ -68,7 +68,7 @@ fn vp8(strip: Strip) -> Strip {
     strip.with_codec(*b"vp08", &[]).with_keys(&keys)
 }
 
-fn opus(count: u32) -> Strip {
+pub(crate) fn opus(count: u32) -> Strip {
     let samples = (0..count).map(|id| Sample::new(id, OPUS_FRAME, 20));
     let strip = Strip::sound(*b"Opus", 48_000, samples.collect());
     strip.with_codec(*b"Opus", &atom(*b"dOps", OPUS))
@@ -210,15 +210,15 @@ impl Made {
             if around[2] > asked.end {
                 break;
             }
-            let expected = around.map(|time| source.on(time));
-            let is_clear = expected[0] == expected[1] && expected[1] == expected[2];
+            let expected = source.on(time);
+            let is_steady = |from, to| is_steady(|time| source.on(time), from, to);
+            let is_clear = is_steady(around[0], around[2]);
             // The last block of a sound can say that not all of it is heard.
-            let within = [time - 0.012, time + 0.012].map(|time| source.on(time));
-            let is_silent = !may_show_more && time > heard && within == [None; 2];
-            if is_clear && (expected[1].is_some() || is_silent) {
+            let is_silent = !may_show_more && time > heard && is_steady(time - 0.012, time + 0.012);
+            if is_clear && (expected.is_some() || is_silent) {
                 prop_assert_eq!(
                     on(time),
-                    expected[1],
+                    expected,
                     "track {} at {} s of {:?}, from {}, delay {}",
                     index,
                     time,
@@ -244,7 +244,7 @@ fn aac(count: u32) -> Strip {
     strip.with_codec(*b"mp4a", &atom(*b"esds", setup))
 }
 
-fn all(source: &Source) -> Selection<'_> {
+pub(crate) fn all(source: &Source) -> Selection<'_> {
     source.keep(0..u32::try_from(source.tracks().len()).expect("few"))
 }
 
@@ -514,7 +514,7 @@ fn webm_becomes_matroska() {
 }
 
 /// Nothing, or one part after a wait: how long that is, where the part starts and how long it lasts.
-fn edit() -> impl Strategy<Value = Option<(u32, u32, u32)>> {
+pub(crate) fn edit() -> impl Strategy<Value = Option<(u32, u32, u32)>> {
     option::of((
         prop_oneof![Just(0), 1..500_u32],
         prop_oneof![Just(0), 1..900_u32],
@@ -522,7 +522,7 @@ fn edit() -> impl Strategy<Value = Option<(u32, u32, u32)>> {
     ))
 }
 
-fn with_edit(strip: Strip, edit: Option<(u32, u32, u32)>) -> Strip {
+pub(crate) fn with_edit(strip: Strip, edit: Option<(u32, u32, u32)>) -> Strip {
     let Some((wait, start, length)) = edit else {
         return strip;
     };
@@ -679,6 +679,47 @@ proptest! {
         }
         if clip.open().is_ok() {
             let _ = try_convert(&clip, range);
+        }
+    }
+}
+
+#[test]
+fn two_edits_start_together_but_only_one_video_needs_preroll() {
+    // Try a held last picture and a normal picture in progress.
+    for (first, second, start) in [([0, 0], [83, 0], 9), ([10, 20], [39, 20], 19)] {
+        let later = second[0];
+        let shown = later - start;
+        let clip = Movie::new(
+            1000,
+            [
+                with_edit(vp8(Strip::video(1000, first)), Some((0, start, 4))),
+                with_edit(
+                    vp8(Strip::video(1000, second)),
+                    Some((0, start, shown + 20)),
+                ),
+            ],
+        )
+        .clip();
+        let whole = try_convert(&clip, None).unwrap();
+
+        // The first video needs a key before the edit to decode frame 1.
+        // The second can show its key at the edit boundary instead.
+        assert_eq!(
+            whole.frames_of(0),
+            [(0, 0, true), (1, i64::from(first[0]), false)]
+        );
+        assert_eq!(
+            whole.frames_of(1),
+            [(0, i64::from(start), true), (1, i64::from(later), false)]
+        );
+        let direct = try_convert(&clip, Some((u64::from(shown), None))).unwrap();
+        let after = try_convert(&Clip(whole.bytes), Some((u64::from(later), None))).unwrap();
+        for cut in [direct, after] {
+            assert_eq!(cut.frames_of(0), []);
+            assert_eq!(
+                cut.frames_of(1),
+                [(0, 0, true), (1, i64::from(shown), false)]
+            );
         }
     }
 }

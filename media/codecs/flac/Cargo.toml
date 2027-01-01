@@ -1,0 +1,16 @@
+[package]
+name = "media-flac"
+version = "0.1.0"
+description = "Decodes and encodes FLAC, the lossless audio codec"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[dev-dependencies]
+md5 = { workspace = true }
+proptest = { workspace = true }
+
+[lints]
+workspace = true

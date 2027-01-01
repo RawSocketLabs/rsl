@@ -159,6 +159,16 @@ impl Sizes {
         Ok((Self::Small { bits, bytes }, count, present))
     }
 
+    /// Bytes that `count` samples from `first` on take, which must have sizes.
+    fn total(&self, first: u64, count: u64) -> u64 {
+        match self {
+            Self::Fixed(size) => count * u64::from(*size),
+            _ => (first..first + count)
+                .map(|index| u64::from(self.get(index)))
+                .sum(),
+        }
+    }
+
     /// Size of sample `index`, which must be one that has a size.
     fn get(&self, index: u64) -> u32 {
         let index = usize::try_from(index).expect("each has a place in memory");
@@ -399,6 +409,25 @@ impl Tables {
             runs,
             sync,
         })
+    }
+
+    /// Where the last byte of the samples ends. `None` if there are none.
+    pub(crate) fn data_end(&self) -> Option<u64> {
+        let mut walk = Walk::default();
+        let mut last = None;
+        while walk.sample < self.count {
+            walk.open(self);
+            let samples = cmp::min(walk.left, self.count - walk.sample);
+            if samples > 0 {
+                let size = match self.runs[walk.run].pack {
+                    None => self.sizes.total(walk.sample, samples),
+                    Some(pack) => pack.size(samples),
+                };
+                last = last.max(Some(walk.at + size));
+            }
+            walk.sample += samples;
+        }
+        last
     }
 
     /// When the samples decode and are presented.

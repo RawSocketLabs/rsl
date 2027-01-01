@@ -76,8 +76,9 @@ pub(crate) struct TrackHeader {
 
     pub(crate) id: u32,
 
-    #[br(temp, pad_before = 4u32.bytes(), ctx { version })]
-    _duration: Word,
+    /// Presentation duration in the movie clock.
+    #[br(pad_before = 4u32.bytes(), ctx { version })]
+    pub(crate) duration: Word,
 
     /// After layer, group and volume.
     #[br(pad_before = 16u32.bytes())]
@@ -196,8 +197,10 @@ pub(crate) struct SoundV2 {
     #[br(pad_after = 4u32.bytes())]
     pub(crate) channels: u32,
 
-    #[br(pad_after = 4u32.bytes())]
     pub(crate) bits: u32,
+
+    /// What values of `lpcm` are like.
+    pub(crate) format_flags: u32,
 
     pub(crate) bytes_per_packet: u32,
 
@@ -249,15 +252,15 @@ pub(crate) struct FragmentHeader {
     pub(crate) sample_flags: Option<u32>,
 }
 
-/// `tfdt`.
+/// A full box with a single time value, as in `tfdt` and `mehd`.
 #[bin(big, read_only)]
 #[derive(Debug)]
-pub(crate) struct DecodeTime {
+pub(crate) struct TimedWord {
     #[br(temp)]
     version: u8,
 
     #[br(pad_before = 3u32.bytes(), ctx { version })]
-    pub(crate) start: Word,
+    pub(crate) time: Word,
 }
 
 /// `trun`, up to its rows.

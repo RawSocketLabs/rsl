@@ -1,13 +1,15 @@
 //! What is taken of a track, and how its packets are changed to fit a cut.
 
+use std::iter;
 use std::ops::Range;
 use std::time::Duration;
 
 use media_types::{Edit, Packet, Packing, Payload, Span};
 
+use super::Header;
 use super::lane::Lane;
 use crate::exact::Exact;
-use crate::{Codec, Hidden, Kind};
+use crate::{Caveat, Codec, ErrorKind, Hidden, Kind};
 
 /// What is changed about packets so that a cut does not go through any. Many players get those wrong.
 #[derive(Clone, Copy)]
@@ -109,6 +111,9 @@ pub(super) struct Take<'a> {
 
     /// Whether decoding can't start at the first.
     pub(super) keyless: bool,
+
+    /// When the first is on, if those after it that are on before it are left out.
+    earliest: Option<i64>,
 }
 
 impl<'a> Take<'a> {
@@ -130,7 +135,7 @@ impl<'a> Take<'a> {
         let (_, on) = lane.on_at(shown.start)?;
         let times = lane
             .times()
-            .filter(|&(_, pts, _)| pts >= on && pts < shown.end);
+            .filter(|&(at, pts, _)| pts >= on && pts < shown.end && lane.all.is_visible(at));
         let (last, ..) = times.last()?;
         let wait = Lane::wait(&edits)?;
         let ahead = ahead.plus(wait)?.max(Exact::ZERO).ticks_of(lane.clock())?;
@@ -176,7 +181,180 @@ impl<'a> Take<'a> {
             range,
             fitting,
             keyless,
+            earliest: None,
         }
+    }
+
+    /// Only what it takes to show `edits`, for sound and text in a file with fragments.
+    pub(super) fn shown(lane: Lane<'a>, edits: Vec<Edit>) -> Option<Self> {
+        let ahead = Exact::ZERO.minus(Lane::wait(&edits)?)?;
+        Self::part(lane, edits, ahead)
+    }
+
+    /// The pictures at these places, of which `edits` show all. Those that are on before the first are left out.
+    /// They need others from before that, or else they would be the first.
+    pub(super) fn pictures(lane: Lane<'a>, edits: Vec<Edit>, range: Range<usize>) -> Option<Self> {
+        let start = lane.shown(&edits)?.start;
+        let first = lane.packets().nth(range.start)?;
+        let by = start.checked_sub(first.pts?)?;
+        let by = u64::try_from(by)
+            .ok()
+            .filter(|&by| by > 0 && lane.all.is_visible(range.start));
+        let fitting = by.map_or(Fitting::None, |by| Fitting::Later {
+            place: range.start,
+            by,
+            decodes_later: first.duration > Some(by),
+        });
+        // Whether it has a keyframe was found out when they were chosen.
+        let mut take = Self::new(lane, edits, range, fitting, false);
+        take.earliest = Some(start);
+        Some(take)
+    }
+
+    pub(super) fn is_video(&self) -> bool {
+        self.lane.described.kind == Kind::Video
+    }
+
+    /// Some fragmented MP4 files delay sound by stretching the first AAC
+    /// packet. If that packet becomes preroll, players that skip a count
+    /// of decoded samples would swallow the gap again as actual sound.
+    /// Keep all its bytes and move only the hidden packet up to the next.
+    pub(super) fn fit_aac(&mut self, header: &Header<'_>) -> Result<(), ErrorKind> {
+        if self.range.start != 0 || self.lane.described.kind != Kind::Audio {
+            return Ok(());
+        }
+        let Some(packet) = self.lane.packets().next() else {
+            return Ok(());
+        };
+        let Some(setup) = self.lane.described.setups.get(packet.setup as usize) else {
+            return Ok(());
+        };
+        if setup.codec != Codec::Aac || packet.pts != packet.dts {
+            return Ok(());
+        }
+        let Some(frame) = header.aac_ticks(self.lane.described.index, packet.setup) else {
+            return Ok(());
+        };
+        let (Some(at), Some(duration)) = (packet.pts, packet.duration.filter(|&d| d > frame))
+        else {
+            return Ok(());
+        };
+        let Some(Edit::Play { start, length }) = self.edits.last().copied() else {
+            return Ok(());
+        };
+        if !matches!(&self.edits[..], [_] | [Edit::Empty(_), _])
+            || start < at.checked_add_unsigned(frame).ok_or(ErrorKind::TimeRange)?
+        {
+            return Ok(());
+        }
+        let next = at
+            .checked_add_unsigned(duration)
+            .ok_or(ErrorKind::TimeRange)?;
+        if start < next {
+            // The cut is inside the silent gap. State the remaining wait
+            // separately, so that only one AAC frame is skipped.
+            let wait = Span::new(next.abs_diff(start), self.lane.clock());
+            let before = match self.edits[0] {
+                Edit::Empty(first) => first.plus(wait).ok_or(ErrorKind::TimeRange)?,
+                _ => wait,
+            };
+            let length = match length {
+                Some(len) => Some(
+                    len.minus(wait)
+                        .filter(|span| span.ticks > 0)
+                        .ok_or(ErrorKind::NoSound)?,
+                ),
+                None => None,
+            };
+            self.edits = vec![
+                Edit::Empty(before),
+                Edit::Play {
+                    start: next,
+                    length,
+                },
+            ];
+        }
+        self.fitting = Fitting::Later {
+            place: 0,
+            by: duration - frame,
+            decodes_later: true,
+        };
+        Ok(())
+    }
+
+    /// Some MP4 readers clamp the end of an edit to the unedited duration,
+    /// even when that edit follows an empty one. Keep only enough hidden
+    /// packets to cover the difference. Never copy a long private tail.
+    pub(super) fn cover_delay(&mut self, caveats: &mut Vec<Caveat>) {
+        let [Edit::Empty(wait), Edit::Play { start, length }] = self.edits[..] else {
+            return;
+        };
+        // With uncompressed audio a reader may regroup samples into its
+        // own packets and play part of any extra data. This also applies
+        // to tracks with several descriptions that Frame::of cannot trim.
+        if self.lane.described.kind != Kind::Audio
+            || self
+                .lane
+                .described
+                .setups
+                .iter()
+                .any(|s| matches!(s.codec, Codec::Pcm | Codec::MuLaw | Codec::ALaw))
+        {
+            return;
+        }
+        if let Some(end) = self.covering_end(wait, start, length) {
+            self.range.end = end;
+        } else {
+            caveats.push(Caveat::AudioEnd {
+                track: self.lane.described.index,
+            });
+        }
+    }
+
+    /// Extend only when the whole difference fits within a quarter second
+    /// after the cut. Keep neither a partial extension nor a gap.
+    fn covering_end(&self, wait: Span, start: i64, length: Option<Span>) -> Option<usize> {
+        let clock = self.lane.clock();
+        let first = self.packets().next()?.pts?;
+        let last = self.packets().last()?;
+        let mut end = last.pts?.checked_add_unsigned(last.duration?)?;
+        let length = match length {
+            Some(span) => Exact::of_span(span)?,
+            None => Exact::new(end.checked_sub(start)?, clock)?,
+        };
+        let needed = first.checked_add(Exact::of_span(wait)?.plus(length)?.ticks_of(clock)?)?;
+        if end >= needed {
+            return Some(self.range.end);
+        }
+        let until = start.checked_add(length.ticks_of(clock)?)?;
+
+        // On a packet boundary FFmpeg only shortens the last packet
+        // if the unedited end falls strictly inside it. A later packet
+        // that already plays in full needs no extra hidden sound. The
+        // source's last packet may itself be shortened, e.g. AAC padding.
+        if end == until
+            && self.range.end < self.lane.available
+            && needed.abs_diff(end) >= last.duration?
+        {
+            return Some(self.range.end);
+        }
+        let limit = until.saturating_add(i64::from(clock.ticks_per_second() / 4));
+        if needed > limit {
+            return None;
+        }
+        for (place, packet) in self.lane.packets().enumerate().skip(self.range.end) {
+            if packet.pts != Some(end) || packet.duration? == 0 {
+                return None;
+            }
+            end = end.checked_add_unsigned(packet.duration?)?;
+            if end > limit {
+                return None;
+            }
+            if end >= needed {
+                return Some(place + 1);
+            }
+        }
+        None
     }
 
     /// An edit without a length lasts as long as the packets. Gives it one if they don't end when those of the
@@ -202,7 +380,7 @@ impl<'a> Take<'a> {
         let packets = self.lane.packets().enumerate().skip(self.range.start);
         let fitting = self.fitting;
         let packets = packets.take(self.range.len());
-        packets.map(move |(at, packet)| match fitting {
+        let packets = packets.map(move |(at, packet)| match fitting {
             Fitting::None => packet,
             Fitting::Later {
                 place,
@@ -210,6 +388,31 @@ impl<'a> Take<'a> {
                 decodes_later,
             } => Self::later(packet, place.checked_sub(at), by, decodes_later),
             Fitting::Trimmed { from, to, frame } => frame.trim(packet, from, to),
+        });
+        let all = self.earliest.map(|_| self.lane.all.clone());
+        let first = self.range.start;
+        Self::without_earlier(packets, self.earliest, move |n| {
+            all.as_ref().is_none_or(|all| all.is_visible(first + n))
+        })
+    }
+
+    /// Leaves out what is on before `earliest`, except for the first. The one before each lasts longer instead.
+    fn without_earlier(
+        packets: impl Iterator<Item = Packet>,
+        earliest: Option<i64>,
+        visible: impl Fn(usize) -> bool,
+    ) -> impl Iterator<Item = Packet> {
+        let mut packets = packets.enumerate().peekable();
+        iter::from_fn(move || {
+            let (_, mut packet) = packets.next()?;
+            let is_earlier = |(at, next): &(usize, Packet)| {
+                next.pts.zip(earliest).is_some_and(|(a, b)| a < b) && visible(*at)
+            };
+            while let Some((_, left_out)) = packets.next_if(is_earlier) {
+                let both = packet.duration.zip(left_out.duration);
+                packet.duration = both.and_then(|(one, other)| one.checked_add(other));
+            }
+            Some(packet)
         })
     }
 
@@ -249,7 +452,7 @@ impl<'a> Take<'a> {
         };
         let gaps = seen.windows(2).map(|two| length(two[0].end, two[1].start));
         let hidden = Hidden {
-            track: self.lane.track.index,
+            track: self.lane.described.index,
             before: length(frames.first()?.0.start, first),
             between: gaps.sum(),
             after: length(last, Lane::end_of(self.packets())),

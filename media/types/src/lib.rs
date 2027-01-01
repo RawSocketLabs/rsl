@@ -22,6 +22,9 @@
 //! let pal = Grid::new(Clock::per_second(25), 1);
 //! assert_eq!(pal.snap(&track, 0, &stored), None);
 //! ```
+//!
+//! [`Segments`] keeps byte ranges and cumulative end times in their original clock.
+//! [`Pcm`] says how the values of uncompressed sound are stored, whatever a container calls it.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -31,10 +34,14 @@ extern crate alloc;
 
 mod clock;
 mod packet;
+mod pcm;
+mod segment;
 mod timing;
 mod track;
 
 pub use clock::{Clock, Span};
 pub use packet::{Discard, Packet, Payload};
+pub use pcm::{Pcm, Values};
+pub use segment::{Segment, Segments};
 pub use timing::{DecodeTimes, Grid};
 pub use track::{Edit, Packing, Track};

@@ -58,6 +58,12 @@ codecs! {
     /// Motion JPEG: every picture is a JPEG.
     Mjpeg = "Motion JPEG";
 
+    /// JPEG, of an image on its own.
+    Jpeg = "JPEG";
+
+    /// PNG.
+    Png = "PNG";
+
     /// Apple `ProRes`.
     ProRes = "ProRes";
 
@@ -82,7 +88,8 @@ codecs! {
     /// MPEG audio layer I.
     Mp1 = "MP1";
 
-    /// MPEG audio of which the file does not say the layer. It is nearly always MP3.
+    /// MPEG audio of which the file does not say the layer. In an MP4 file it is nearly always MP3, and in a WAV file
+    /// MP2, as that has a number of its own for MP3.
     MpegAudio = "MPEG audio";
 
     /// Opus.
@@ -90,6 +97,9 @@ codecs! {
 
     /// Vorbis.
     Vorbis = "Vorbis";
+
+    /// Speex, a speech codec that Opus replaced.
+    Speex = "Speex";
 
     /// FLAC.
     Flac = "FLAC";
@@ -221,6 +231,25 @@ impl Codec {
             0xAD => Self::Opus,
             // Not registered, but ffmpeg writes and reads it.
             0xDD => Self::Vorbis,
+            _ => Self::Other,
+        }
+    }
+
+    /// The codec that WAV files have this number for.
+    pub(crate) const fn of_wav(number: u16) -> Self {
+        match number {
+            0x0001 | 0x0003 => Self::Pcm,
+            0x0006 => Self::ALaw,
+            0x0007 => Self::MuLaw,
+            // It stands for layer I as well.
+            0x0050 => Self::MpegAudio,
+            0x0055 => Self::Mp3,
+            0x00FF | 0x1600 | 0x1610 => Self::Aac,
+            0x2000 => Self::Ac3,
+            0x2001 => Self::Dts,
+            0x566F => Self::Vorbis,
+            0x704F => Self::Opus,
+            0xF1AC => Self::Flac,
             _ => Self::Other,
         }
     }

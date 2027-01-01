@@ -24,6 +24,7 @@ codes! {
     MOOV = "moov", "everything about the movie but its data";
     MVHD = "mvhd", "facts about the whole movie";
     MVEX = "mvex", "says that the movie goes on in fragments";
+    MEHD = "mehd", "how long the movie is, with its fragments";
     TREX = "trex", "values a track's fragments may leave out";
     TRAK = "trak", "a track";
     TKHD = "tkhd", "a track's ID, size and place";
@@ -47,6 +48,7 @@ codes! {
     CO64 = "co64", "where chunks start, in 64 bits";
     STSS = "stss", "which samples decoding can start at";
     MOOF = "moof", "a fragment: more samples";
+    MFHD = "mfhd", "which fragment that is, counted from 1";
     TRAF = "traf", "one track's part of a fragment";
     TFHD = "tfhd", "which track that is, and values its runs may leave out";
     TFDT = "tfdt", "when its first sample decodes";
@@ -63,10 +65,15 @@ codes! {
     UUID = "uuid", "an atom named by the 16 bytes its contents start with";
 
     TREF = "tref", "other tracks that a track goes with";
+    SENC = "senc", "sample encryption information";
     SAIZ = "saiz", "how large the extra data of samples is, such as what decryption needs";
     SAIO = "saio", "where that data is";
+    SGPD = "sgpd", "descriptions that groups of samples share";
+    SBGP = "sbgp", "which samples are in which group";
 
     ISOM = "isom", "the brand of files that follow the first edition of the MP4 base format";
+    ISO5 = "iso5", "the brand of files whose fragments say where their data is from their own start on";
+    ISO6 = "iso6", "the brand of files whose fragments may also say when they decode";
     QT = "qt  ", "the brand of `QuickTime` files";
 
     VIDE = "vide", "a video track";
@@ -141,6 +148,17 @@ impl Code {
             b"fl64" => Some(64),
             _ => None,
         }
+    }
+
+    /// What an entry of this codec says of sound with this `rate`, for which it has 16 bits. 0 leaves it to the
+    /// codec's setup.
+    pub(crate) fn stored_rate(self, mut rate: u32) -> u16 {
+        let is_flac = self.0 == *b"fLaC";
+        // Its mapping has a regular division of a rate that does not fit.
+        while is_flac && rate > u16::MAX.into() && rate.is_multiple_of(2) {
+            rate /= 2;
+        }
+        u16::try_from(rate).unwrap_or(if is_flac { u16::MAX } else { 0 })
     }
 
     /// Whether it names one of `QuickTime`'s first compressed sound formats, whose samples the

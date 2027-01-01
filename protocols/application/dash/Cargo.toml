@@ -1,0 +1,15 @@
+[package]
+name = "dash"
+version = "0.1.0"
+description = "Static MPEG-DASH presentations with numbered ISO BMFF segments"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+xml.workspace = true

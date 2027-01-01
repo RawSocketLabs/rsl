@@ -1,30 +1,32 @@
 //! Which blocks of a Matroska file go into a new one, and what else does.
 
 use std::collections::BTreeSet;
-use std::fs::File;
 use std::ops::Range;
 use std::time::Duration;
 
-use media_matroska::{
-    Block, DocType, Element, Entry, Event, Gone, Id, Index, Preface, Reader, Step, WriteError,
-};
+use media_matroska::{Block, DocType, Element, Entry, Event, Gone, Id, Index, Preface, WriteError};
+use media_types::Packing;
+use media_vp9::Image;
 
+use crate::hevc::Headers;
 use crate::input::Input;
 use crate::note::{Note, Notes};
+use crate::origin::Reading;
 use crate::output::Output;
-use crate::{Caveat, ErrorKind, Matroska, Source};
+use crate::scan::Scan;
+use crate::{Caveat, ErrorKind, Hidden, Matroska, Source};
 
+mod aac;
 mod from_mp4;
 mod losses;
-mod survey;
+mod transport;
 
+pub use aac::AacStream;
+pub(crate) use aac::AacTrack;
 pub(crate) use from_mp4::FromMp4;
+pub use transport::AvcStream;
 
-use survey::{Cut, Shown, Survey};
-
-/// Bytes to read at once. Only the start of each block matters, so most of a video file is never read. With
-/// less, small blocks take more reads. With much more, the operating system reads all of the file.
-const CHUNK: u64 = 4 << 10;
+use crate::survey::{Cut, Shown, Survey};
 
 /// Largest Tags to go through for what they say of each track.
 const LARGEST_TAGS: u64 = 4 << 20;
@@ -35,29 +37,31 @@ const STATISTICS: &str = "statistics tags";
 /// This crate, as the new file names what made it.
 const PROGRAM: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));
 
-/// A new file made of a Matroska file.
+/// What a person called the track. Programs put their own names there if nobody did.
+fn track_name(handler: &str) -> Option<&str> {
+    let is_generic = handler.to_ascii_lowercase().contains("handler")
+        || handler.starts_with("Core Media")
+        || handler.starts_with("ISO Media file produced by");
+    (!handler.is_empty() && !is_generic).then_some(handler)
+}
+
+/// A new file, worked out.
 pub(crate) struct Remuxed {
     pub(crate) output: Output,
 
     /// The tracks that are in it, by their index in the source.
     pub(crate) tracks: Vec<u32>,
 
-    /// What it has of the source, counted from the first block, if that is not all.
+    /// What it has of the source, counted from where that starts, if that is not all.
     pub(crate) range: Option<Range<Duration>>,
 
     /// Whether that goes on to the end.
     pub(crate) to_end: bool,
 
+    /// What it holds without showing it. Only MP4 can say that.
+    pub(crate) hidden: Vec<Hidden>,
+
     pub(crate) caveats: Vec<Caveat>,
-}
-
-/// Goes through all that a Matroska file holds.
-struct Scan<'a> {
-    source: Input<'a>,
-    reader: Reader,
-
-    /// Whether the rest can't be read.
-    is_over: bool,
 }
 
 /// A Matroska file as the source of a new one.
@@ -104,37 +108,49 @@ pub(crate) struct Remux<'a> {
     notes: Notes,
 }
 
-impl<'a> Scan<'a> {
-    fn new(source: Input<'a>) -> Self {
-        let mut reader = Reader::new();
-        reader.set_len(source.len);
-        Self {
-            source,
-            reader,
-            is_over: false,
-        }
-    }
-
-    /// The next thing in it. What the reader can't get past is the last, as damage.
-    fn next(&mut self) -> Result<Option<Event>, ErrorKind> {
-        if self.is_over {
-            return Ok(None);
-        }
-        loop {
-            match self.reader.read(self.source.at, &self.source.bytes) {
-                Ok(Step::Need(range)) => self.source.fetch(range)?,
-                Ok(Step::Event(event)) => return Ok(Some(event)),
-                Ok(Step::Done) => return Ok(None),
-                Err(fault) => {
-                    self.is_over = true;
-                    return Ok(Some(Event::Damaged(fault)));
-                }
-            }
-        }
-    }
-}
-
 impl<'a> Remux<'a> {
+    /// Does this VP9 block start both the color and the alpha streams? Some
+    /// writers set the container keyframe flag from just one of the two.
+    fn starts_both(block: &Block, input: &mut Input<'_>) -> Result<bool, ErrorKind> {
+        let mut packets = block.packets();
+        let mut extra = block
+            .other
+            .iter()
+            .filter(|part| part.id == Id::BLOCK_ADDITIONS);
+        let (Some(packet), Some(addition)) = (packets.next(), extra.next()) else {
+            return Ok(false);
+        };
+        if packets.next().is_some() || extra.next().is_some() {
+            return Ok(false);
+        }
+
+        let key = |prefix: &[u8]| matches!(Image::keyframe(prefix), Ok(Some(_)));
+        let Some(color) = packet.payload.ranges().next() else {
+            return Ok(false);
+        };
+        let stop = color
+            .end
+            .min(color.start.saturating_add(Image::KEYFRAME_PREFIX as u64));
+        if !key(input.get(color.start..stop)?) {
+            return Ok(false);
+        }
+
+        // Usually the addition ends with the mask. If its ID comes after
+        // the mask instead, inspect the whole element within the frame limit.
+        let body = &addition.body;
+        let stop = body.end.min(body.start.saturating_add(Scan::CHUNK));
+        let head = input.get(body.start..stop)?;
+        let prefix = addition.codec_addition_prefix(head);
+        if stop == body.end || prefix.is_some_and(|packet| packet.len() >= Image::KEYFRAME_PREFIX) {
+            return Ok(prefix.is_some_and(key));
+        }
+        if body.end - body.start > Input::LARGEST_FRAME {
+            return Ok(false);
+        }
+        let bytes = input.get(body.clone())?;
+        Ok(addition.codec_addition_prefix(bytes).is_some_and(key))
+    }
+
     /// Works out a file with the tracks that have these indices, given a way to open the source. If a `range`
     /// is given, only what is in that. The new file is of the same kind unless another is given.
     pub(crate) fn run(
@@ -143,16 +159,34 @@ impl<'a> Remux<'a> {
         mut tracks: Vec<u32>,
         range: Option<(Duration, Option<Duration>)>,
         kind: Option<DocType>,
-        file: File,
+        file: Reading,
     ) -> Result<Remuxed, ErrorKind> {
-        let input = |file| Input::new(file, source.size(), CHUNK);
+        let input = |file| Input::new(file, source.size(), Scan::CHUNK);
         let cut = match range {
             Some(range) => {
                 let mut survey = Survey::new(stored, source.tracks());
-                let mut scan = Scan::new(input(file.try_clone()?));
+                let mut scan = Scan::new(input(file.again()?));
+                let mut hevc: Vec<_> = stored.tracks.iter().map(Headers::of).collect();
+                let mut alpha = vec![false; stored.tracks.len()];
+                for &index in &tracks {
+                    let i = index as usize;
+                    let track = &stored.tracks[i];
+                    alpha[i] = track.codec == "V_VP9"
+                        && track.video.is_some_and(|video| video.alpha_mode == 1);
+                }
                 while let Some(event) = scan.next()? {
-                    if let Event::Block(block) = event {
-                        survey.add(&block)?;
+                    if let Event::Block(mut block) = event {
+                        let i = block.track as usize;
+                        if block.key && *alpha.get(i).ok_or(ErrorKind::Changed)? {
+                            block.key = stored.tracks[i].timing.packing == Packing::Whole
+                                && Self::starts_both(&block, &mut scan.source)?;
+                        }
+                        if let Some(headers) = hevc.get_mut(i).ok_or(ErrorKind::Changed)? {
+                            let packing = &stored.tracks[i].timing.packing;
+                            survey.add_hevc(&mut block, headers, &mut scan.source, packing)?;
+                        } else {
+                            survey.add(&block, block.pts)?;
+                        }
                     }
                 }
                 Some(survey.cut(range, &tracks)?)
@@ -198,11 +232,7 @@ impl<'a> Remux<'a> {
         caveats.extend(disabled.map(|track| Caveat::Disabled { track: track.index }));
         caveats.extend(remux.incomplete);
         caveats.extend(has_moved_tags.then_some(Caveat::TagsMoved));
-        caveats.extend(notes.into_iter().filter_map(|note| match note {
-            Note::NotRead { name, count, .. } => Some(Caveat::NotCopied { name, count }),
-            Note::More { count } => Some(Caveat::More { count }),
-            _ => None,
-        }));
+        caveats.extend(notes.into_iter().filter_map(Note::lost));
         let statistics = (remux.statistics > 0).then(|| Caveat::NotCopied {
             name: STATISTICS.into(),
             count: remux.statistics,
@@ -213,6 +243,7 @@ impl<'a> Remux<'a> {
             tracks,
             range,
             to_end,
+            hidden: Vec::new(),
             caveats,
         })
     }
@@ -306,12 +337,15 @@ impl<'a> Remux<'a> {
         self.blocks += 1;
         if let Some(cut) = &self.cut {
             let at = self.seen[track];
+            let take = cut.takes[track].as_ref();
+            if let Some(step) = take.and_then(|take| take.lace(at)) {
+                return self.lace(&block, place, step);
+            }
             self.seen[track] += 1;
             let shown = Shown::of(&block);
-            let take = cut.takes[track].as_ref();
             let times = take
                 .zip(shown)
-                .and_then(|(take, shown)| take.times(at, &shown));
+                .and_then(|(take, shown)| take.block_times(at, shown));
             let Some(times) = times else {
                 return Ok(());
             };
@@ -319,17 +353,111 @@ impl<'a> Remux<'a> {
             // wants that to be right only if possible, and players go by the order instead.
             let since = times.start.checked_sub(cut.from);
             pts = since.ok_or(ErrorKind::TimeRange)?;
-            // One that is not stored can't be shortened, and goes on until the next.
-            if block.duration.is_some() {
+            if take.is_some_and(|take| take.hidden(at)) {
+                return self.index.add(place, pts, &block).map_err(refused);
+            }
+
+            // If a cut removes the next visible picture, a default duration
+            // may no longer cover the hold. Store it on the last picture.
+            let last = take.and_then(|take| take.last);
+            let lasts = times.end.abs_diff(times.start);
+            if last == Some((at, times.end)) && block.length() != Some(lasts) {
+                if block.element.id == Id::SIMPLE_BLOCK && !block.invisible {
+                    return self.last_picture(&block, place, pts, lasts);
+                }
+                if block.element.id == Id::BLOCK_GROUP {
+                    block.duration = Some(lasts);
+                }
+            } else if block.duration.is_some() {
                 let is_known = times.end < i64::MAX;
                 block.duration = is_known.then(|| times.end.abs_diff(times.start));
             }
-            let end = pts
-                .unsigned_abs()
-                .saturating_add(block.length().unwrap_or(0));
-            self.ends = self.ends.max(end);
+            let end = pts.saturating_add_unsigned(block.length().unwrap_or(0));
+            self.ends = self.ends.max(end.max(0).unsigned_abs());
         }
         self.index.add(place, pts, &block).map_err(refused)
+    }
+
+    /// Clip each frame against its original time. A cut can begin and
+    /// end inside the same lace, or start with a frame other than the first.
+    fn lace(&mut self, block: &Block, place: u32, step: u64) -> Result<(), ErrorKind> {
+        let track = block.track as usize;
+        let cut = self.cut.as_ref().ok_or(ErrorKind::Changed)?;
+        let take = cut.takes[track].as_ref().ok_or(ErrorKind::Changed)?;
+        if take.whole_lace(self.seen[track], block, step) {
+            let start = block.pts.ok_or(ErrorKind::TimeRange)?;
+            let pts = start.checked_sub(cut.from).ok_or(ErrorKind::TimeRange)?;
+            let end = pts.saturating_add_unsigned(block.length().ok_or(ErrorKind::TimeRange)?);
+            self.ends = self.ends.max(end.max(0).unsigned_abs());
+            self.seen[track] += block.packets().count();
+            return self
+                .index
+                .add(place, pts, block)
+                .map_err(|why| ErrorKind::refused(Some(block.track), why));
+        }
+        for mut packet in block.packets() {
+            let at = self.seen[track];
+            self.seen[track] += 1;
+            let start = packet.pts.ok_or(ErrorKind::TimeRange)?;
+            let end = start
+                .checked_add_unsigned(step)
+                .ok_or(ErrorKind::TimeRange)?;
+            let Some(times) = take.times(at, &Shown::new(start..end, packet.key, true)) else {
+                continue;
+            };
+            let pts = times
+                .start
+                .checked_sub(cut.from)
+                .ok_or(ErrorKind::TimeRange)?;
+            let lasts = times.end.abs_diff(times.start);
+            packet.track = place;
+            packet.pts = Some(pts);
+            let known = times.end < i64::MAX;
+            packet.duration = (known && lasts != step).then_some(lasts);
+            self.index
+                .add_packet(&packet)
+                .map_err(|why| ErrorKind::refused(Some(block.track), why))?;
+            if !take.hidden(at) {
+                let end = if known {
+                    pts.saturating_add_unsigned(lasts)
+                } else {
+                    pts
+                };
+                self.ends = self.ends.max(end.max(0).unsigned_abs());
+            }
+        }
+        Ok(())
+    }
+
+    /// A `SimpleBlock` has no place for an explicit final duration.
+    /// Store its frames separately so the last display ends at the cut.
+    fn last_picture(
+        &mut self,
+        block: &Block,
+        place: u32,
+        pts: i64,
+        lasts: u64,
+    ) -> Result<(), ErrorKind> {
+        let start = block.pts.ok_or(ErrorKind::TimeRange)?;
+        let mut packets = block.packets().peekable();
+        while let Some(mut packet) = packets.next() {
+            let at = packet.pts.ok_or(ErrorKind::TimeRange)?.abs_diff(start);
+            if at >= lasts {
+                break;
+            }
+            let next = packets.peek().and_then(|next| next.pts);
+            let end = next.map_or(lasts, |next| next.abs_diff(start).min(lasts));
+            packet.track = place;
+            packet.key &= at == 0;
+            packet.pts = Some(pts.checked_add_unsigned(at).ok_or(ErrorKind::TimeRange)?);
+            packet.duration = Some(end.checked_sub(at).ok_or(ErrorKind::TimeRange)?);
+            self.index
+                .add_packet(&packet)
+                .map_err(|why| ErrorKind::refused(Some(block.track), why))?;
+        }
+        let end = pts.saturating_add_unsigned(lasts);
+        self.ends = self.ends.max(end.max(0).unsigned_abs());
+        Ok(())
     }
 
     /// Passes on an element that is not a block, or notes that it is not copied.

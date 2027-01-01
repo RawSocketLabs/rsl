@@ -30,8 +30,20 @@ fn a_movie_and_its_track() {
     );
     assert_eq!((track.width, track.height), (640.0, 360.5));
     assert_eq!((track.matrix, track.duration), (IDENTITY, Some(3000)));
+    assert_eq!(track.presentation_duration, Some(5000));
     assert_eq!(track.timing.clock, Clock::per_second(600));
     assert_eq!((track.other.len(), events.faults().len()), (0, 0));
+}
+
+#[test]
+fn the_track_header_distinguishes_zero_presentation_time_from_unknown() {
+    for (stored, expected) in [(0_u32, Some(0)), (u32::MAX, None)] {
+        let mut trak = Trak::default();
+        trak.tkhd[28..32].copy_from_slice(&stored.to_be_bytes());
+        let events = Read::all(&single(&trak));
+        assert_eq!(events.track().presentation_duration, expected);
+        assert_eq!(events.track().duration, Some(3000));
+    }
 }
 
 /// Version 1 of these has 64-bit times. All bits set means that the duration is unknown.
@@ -42,7 +54,7 @@ fn headers_of_64_bits() {
         |rate, duration: u64| bytes![words(&[long, 0, 0, 0, 0, rate]), duration.to_be_bytes()];
     let mvhd = bytes![start(1000, 1 << 33), [0; 16], words(&MATRIX), [0; 28]];
     let tkhd = bytes![
-        words(&[long + 1, 0, 0, 0, 0, 7, 0, 0, 0]),
+        words(&[long + 1, 0, 0, 0, 0, 7, 0, 1, 25]),
         [0; 16],
         words(&MATRIX),
         words(&[2 << 16, 1 << 16])
@@ -60,6 +72,7 @@ fn headers_of_64_bits() {
     assert_eq!(events.movie().duration, Some(1 << 33));
     let read = events.track();
     assert_eq!((read.id, read.width, read.height), (7, 2.0, 1.0));
+    assert_eq!(read.presentation_duration, Some((1 << 32) + 25));
     assert_eq!(
         (read.timing.clock, read.duration),
         (Clock::per_second(90_000), None)

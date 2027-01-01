@@ -66,13 +66,14 @@ pub(crate) fn others(file: &[u8]) -> Vec<String> {
 pub(crate) fn write(plan: &Plan) -> Vec<u8> {
     plan.run().expect("written");
     let planned = plan.result();
-    let written = media::open(planned.path()).expect("it opens");
+    let path = planned.path().expect("it was named");
+    let written = media::open(path).expect("it opens");
     assert_eq!(written.size(), planned.size());
     assert_eq!(written.stored(), planned.stored());
     assert_eq!(written.notes(), planned.notes());
     assert_eq!(written.coverage(), planned.coverage());
     assert_eq!(written.to_string(), planned.to_string());
-    fs::read(planned.path()).expect("read")
+    fs::read(path).expect("read")
 }
 
 /// Plans to copy all of `clip`.

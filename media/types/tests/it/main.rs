@@ -3,9 +3,12 @@
 //! `raw/*.txt` is the output of `media/scripts/raw_dump.py` on the clips `media/scripts/corpus.sh` makes.
 //! Expected values come from the original MP4 or from the source length, never from the model.
 
+use std::ops::Range;
 use std::time::Duration;
 
-use media_types::{Clock, DecodeTimes, Discard, Edit, Grid, Packet, Packing, Payload, Span, Track};
+use media_types::{
+    Clock, DecodeTimes, Discard, Edit, Grid, Packet, Packing, Payload, Pcm, Span, Track, Values,
+};
 
 const BFRAMES_MP4: &str = include_str!("raw/bframes.mp4.txt");
 const BFRAMES_MKV: &str = include_str!("raw/from_mp4.mkv.txt");
@@ -123,6 +126,44 @@ fn b_frame_video_survives_matroska_with_its_decode_times() {
     assert!(dts.iter().zip(&recovered).all(|(d, p)| d <= p));
     // The original allows three frames of delay, one more than its frame order needs.
     assert_eq!((delay, first_played(&mp4)), (2 * 1001, 3 * 1001));
+}
+
+/// A recording of a screen may stand still for an hour, between pictures that are stored out of order.
+#[test]
+fn a_pause_does_not_move_the_decode_times_before_it() {
+    let hour = 3_600_000;
+    let pts = [0, 120, 40, 80, 160 + hour, 160, 200 + hour, 240 + hour];
+    let decoded = DecodeTimes::from_presentation(&pts).expect("fits");
+    let expected = [-40, 0, 40, 80, 120, 160, 160 + hour, 200 + hour];
+    assert_eq!((&decoded.times[..], decoded.delay), (&expected[..], 40));
+}
+
+#[test]
+fn packets_are_decoded_in_order_and_never_late() {
+    let nothing = DecodeTimes {
+        times: vec![],
+        delay: 0,
+    };
+    assert_eq!(DecodeTimes::from_presentation(&[]), Some(nothing));
+    // Every order of six times, two of which are the same.
+    let times = [-7, 0, 10, 10, 500, 510];
+    for order in 0..times.len().pow(6) {
+        let places: Vec<_> = (0..6).map(|digit| order / 6_usize.pow(digit) % 6).collect();
+        if (0..6).any(|place| !places.contains(&place)) {
+            continue;
+        }
+        let pts: Vec<_> = places.iter().map(|&place| times[place]).collect();
+        let DecodeTimes { times: dts, delay } = DecodeTimes::from_presentation(&pts).expect("fits");
+        assert!(dts.is_sorted(), "{pts:?}: {dts:?}");
+        assert!(
+            dts.iter().zip(&pts).all(|(dts, pts)| dts <= pts),
+            "{pts:?}: {dts:?}"
+        );
+        assert_eq!(dts[0], times[0] - i64::try_from(delay).expect("small"));
+        // Decoding is ahead by whole packets, which are 10 apart at most times.
+        assert!(delay <= 50 && delay % 10 == 0, "{pts:?}: {delay}");
+        assert_eq!(delay == 0, pts.is_sorted(), "{pts:?}");
+    }
 }
 
 #[test]
@@ -272,6 +313,28 @@ fn a_declared_frame_duration_rules_out_a_close_rate() {
 }
 
 #[test]
+fn a_payload_is_its_bytes_however_they_were_divided() {
+    let of = |pieces: &[Range<u64>]| Payload::of_pieces(pieces.iter().cloned());
+    let two = of(&[10..20, 50..55]).expect("two pieces");
+    assert_eq!(two.ranges().collect::<Vec<_>>(), [10..20, 50..55]);
+    assert_eq!(two.stored_len(), 15);
+    assert_eq!(
+        of(&[3..3, 10..14, 14..20, 30..30, 50..55, 55..55]).as_ref(),
+        Some(&two)
+    );
+    // The order counts, not where they are.
+    let turned = of(&[50..55, 10..20]).expect("two pieces");
+    assert_eq!(turned.ranges().collect::<Vec<_>>(), [50..55, 10..20]);
+
+    assert_eq!(of(&[10..14, 14..20]), Payload::contiguous(10, 10));
+    assert_eq!(of(&[7..7, 9..9]), Payload::contiguous(7, 0));
+    assert_eq!(of(&[]), None);
+    let backwards = Range { start: 5, end: 4 };
+    assert_eq!(of(&[0..4, backwards]), None);
+    assert_eq!(of(&[0..u64::MAX, 5..6]), None);
+}
+
+#[test]
 fn hostile_sizes_and_times_are_refused_instead_of_wrapping() {
     assert_eq!(Payload::contiguous(u64::MAX, 1), None);
     assert_eq!(DecodeTimes::from_presentation(&[i64::MAX, i64::MIN]), None);
@@ -343,4 +406,27 @@ fn an_edit_at_another_speed_says_where_it_starts_and_how_long_it_lasts() {
     let wait = Span::new(3, Clock::per_second(2));
     let edit = Edit::Empty(wait);
     assert_eq!((edit.start(), edit.length()), (None, Some(wait)));
+}
+
+#[test]
+fn values_of_uncompressed_sound_have_whole_bytes() {
+    for bits in 0..=u8::MAX {
+        let whole = Pcm::new(Values::Signed, bits, true);
+        assert_eq!(
+            whole.is_some(),
+            [8, 16, 24, 32, 64].contains(&bits),
+            "{bits}"
+        );
+        assert!(whole.is_none_or(|pcm| pcm.bytes() * 8 == bits));
+        let float = Pcm::new(Values::Float, bits, true);
+        assert_eq!(float.is_some(), [32, 64].contains(&bits), "{bits}");
+    }
+}
+
+/// So that two ways to say the same are equal.
+#[test]
+fn a_single_byte_has_no_order() {
+    let pcm = |bits, big_endian| Pcm::new(Values::Unsigned, bits, big_endian);
+    assert_eq!(pcm(8, true), pcm(8, false));
+    assert_ne!(pcm(16, true), pcm(16, false));
 }

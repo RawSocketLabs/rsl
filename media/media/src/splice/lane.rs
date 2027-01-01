@@ -1,25 +1,32 @@
 //! One track of the source, and what plays of it when.
 
 use std::collections::VecDeque;
+use std::iter;
 use std::ops::Range;
 use std::slice;
 
-use media_isobmff::{Samples, Track as Mp4Track};
-use media_types::{Clock, Edit, Packet, Span};
+use media_types::{Clock, Edit, Packet, Span, Track as Timing};
 
-use super::Cut;
+use super::packets::Packets;
+use super::{Cut, Strand};
 use crate::exact::Exact;
-use crate::mp4::Tally;
 use crate::{Codec, ErrorKind, Kind, Refusal, Track};
 
 /// A track of the source.
 pub(crate) struct Lane<'a> {
-    pub(crate) track: &'a Mp4Track,
-    pub(crate) described: &'a Track,
-    pub(crate) samples: Vec<&'a Samples>,
+    pub(crate) timing: &'a Timing,
 
-    /// When its first sample is presented and its last one ends, before edits.
+    /// Whether it is meant to be played.
+    pub(crate) enabled: bool,
+
+    pub(crate) described: &'a Track,
+    pub(crate) all: Packets<'a>,
+
+    /// When its first packet is presented and its last one ends, before edits.
     pub(super) played: Option<(i64, i64)>,
+
+    /// How long after the first of these it can play from.
+    unheard: i64,
 
     /// How many of its packets are there, from the first on.
     pub(crate) available: usize,
@@ -32,10 +39,11 @@ pub(crate) struct Lane<'a> {
 }
 
 /// An edit and when it is on, on the source's timeline.
-struct Placed {
-    edit: Edit,
-    from: Exact,
-    to: Exact,
+#[derive(Debug)]
+pub(crate) struct Placed {
+    pub(crate) edit: Edit,
+    pub(crate) from: Exact,
+    pub(crate) to: Exact,
 }
 
 /// How a track plays that has a single part, at normal speed.
@@ -49,6 +57,9 @@ pub(crate) struct Plain {
 
     /// When it no longer does.
     pub(crate) to: Exact,
+
+    /// Whether that is not said, but follows from its packets.
+    pub(crate) is_open: bool,
 }
 
 impl Placed {
@@ -93,18 +104,14 @@ impl<'a> Lane<'a> {
     const REORDERED: usize = 64;
 
     /// A track of a file of `size` bytes, of which at most `most` packets are looked at.
-    pub(super) fn new(
-        track: &'a Mp4Track,
-        described: &'a Track,
-        samples: Vec<&'a Samples>,
-        size: u64,
-        most: usize,
-    ) -> Self {
+    pub(super) fn new(strand: &Strand<'a>, described: &'a Track, size: u64, most: usize) -> Self {
         let mut lane = Self {
-            track,
+            timing: strand.timing,
+            enabled: strand.enabled,
             described,
-            played: Tally::of(&samples).played,
-            samples,
+            played: strand.packets.played(),
+            unheard: strand.unheard,
+            all: strand.packets.clone(),
             available: 0,
             end: 0,
             gaps: Vec::new(),
@@ -112,9 +119,9 @@ impl<'a> Lane<'a> {
         let external = described.setups.iter().any(|setup| setup.external);
         let is_there =
             |packet: &Packet| external || packet.payload.ranges().all(|range| range.end <= size);
-        lane.available = lane.all().take(most).take_while(is_there).count();
+        lane.available = lane.all.iter().take(most).take_while(is_there).count();
         lane.end = Self::end_of(lane.packets());
-        let missing = lane.all().skip(lane.available).take(Self::REORDERED);
+        let missing = lane.all.iter().skip(lane.available).take(Self::REORDERED);
         let missing = missing.map(|packet| packet.pts.unwrap_or(i64::MIN)..i64::MAX);
         lane.gaps = missing.collect();
         if !lane.gaps.is_empty() {
@@ -126,8 +133,18 @@ impl<'a> Lane<'a> {
         lane
     }
 
+    /// Takes the first packet whose time is damaged, and all after it, for missing.
+    pub(crate) fn end_at_damage(&mut self) {
+        let damaged = self.packets().position(|packet| packet.pts.is_none());
+        if let Some(place) = damaged {
+            self.available = place;
+            self.end = Self::end_of(self.packets());
+            self.gaps = iter::once(self.end..i64::MAX).collect();
+        }
+    }
+
     pub(crate) const fn clock(&self) -> Clock {
-        self.track.timing.clock
+        self.timing.clock
     }
 
     /// When the last of `packets` ends.
@@ -136,14 +153,14 @@ impl<'a> Lane<'a> {
         ends.max().unwrap_or(0)
     }
 
-    fn all(&self) -> impl Iterator<Item = Packet> + use<'a> {
-        let samples = self.samples.clone().into_iter();
-        samples.flat_map(Samples::packets)
-    }
-
     /// Those that are there.
     pub(crate) fn packets(&self) -> impl Iterator<Item = Packet> + use<'a> {
-        self.all().take(self.available)
+        self.all.iter().take(self.available)
+    }
+
+    /// The places of those among them that only stand for others that are missing, from the first on.
+    pub(crate) const fn missing(&self) -> &'a [usize] {
+        self.all.missing()
     }
 
     /// Their places and presentation times. One whose time is damaged has none, and can't be copied.
@@ -170,19 +187,24 @@ impl<'a> Lane<'a> {
         }
     }
 
+    /// When packets would be on that are not there, as far as that is known.
+    pub(crate) fn missing_times(&self) -> impl Iterator<Item = i64> {
+        self.gaps.iter().map(|gap| gap.start)
+    }
+
     /// Its edits one after another. A track without any has one that shows all of it.
-    fn placed(&self) -> Option<Vec<Placed>> {
+    pub(crate) fn placed(&self) -> Option<Vec<Placed>> {
         let (first, last) = self.played.unwrap_or_default();
         let clock = self.clock();
         let whole = Edit::Play {
             start: first.min(0),
             length: None,
         };
-        let (edits, mut at) = match &self.track.timing.edits[..] {
+        let (edits, mut at) = match &self.timing.edits[..] {
             [] => (slice::from_ref(&whole), Exact::new(first.min(0), clock)?),
             edits => (edits, Exact::ZERO),
         };
-        let first = Exact::new(first, clock)?;
+        let first = Exact::new(first.checked_add(self.unheard)?, clock)?;
         let mut placed = Vec::new();
         for &edit in edits {
             let from = at;
@@ -207,16 +229,23 @@ impl<'a> Lane<'a> {
             return Ok(None);
         };
         let Edit::Play { start, .. } = on.edit else {
-            return Err(ErrorKind::refused(Some(self.track.index), Refusal::Edits));
+            return Err(ErrorKind::refused(
+                Some(self.described.index),
+                Refusal::Edits,
+            ));
         };
         if playing.next().is_some() {
-            return Err(ErrorKind::refused(Some(self.track.index), Refusal::Edits));
+            return Err(ErrorKind::refused(
+                Some(self.described.index),
+                Refusal::Edits,
+            ));
         }
         let shift = Exact::new(start, self.clock()).and_then(|start| on.from.minus(start));
         Ok(Some(Plain {
             shift: shift.ok_or(ErrorKind::TimeRange)?,
             from: on.from,
             to: on.to,
+            is_open: on.edit.length().is_none(),
         }))
     }
 
@@ -261,6 +290,7 @@ impl<'a> Lane<'a> {
             earliest.ticks_of(clock)?.saturating_sub(1)..=latest.ticks_of(clock)?.saturating_add(1);
         let starts = self
             .times()
+            .filter(|&(at, ..)| self.all.is_visible(at))
             .map(|(_, pts, _)| pts)
             .filter(|pts| near.contains(pts));
         let starts = starts.filter_map(|pts| Exact::new(pts, clock)).chain([end]);
@@ -285,7 +315,7 @@ impl<'a> Lane<'a> {
             let edit = if is_whole {
                 Some(placed.edit)
             } else if matches!(placed.edit, Edit::Scaled { .. }) {
-                return Err(ErrorKind::OtherSpeed(self.track.index));
+                return Err(ErrorKind::OtherSpeed(self.described.index));
             } else {
                 self.clip_edit(&placed, from, to)
             };
@@ -315,7 +345,7 @@ impl<'a> Lane<'a> {
 
     /// Until when it can be told what is on without the packets that are missing. The last picture stays until
     /// the next one, but sound ends.
-    fn end_of_there(&self) -> i64 {
+    pub(super) fn end_of_there(&self) -> i64 {
         if self.described.kind == Kind::Audio || self.available == 0 {
             return self.end;
         }
@@ -464,7 +494,7 @@ impl<'a> Lane<'a> {
 
     /// The place of the packet at which decoding has to start to show what is on at `time`, and whether it
     /// can start there.
-    pub(super) fn decode_from(&self, time: i64) -> Option<(usize, bool)> {
+    pub(crate) fn decode_from(&self, time: i64) -> Option<(usize, bool)> {
         let (_, on) = self.on_at(time)?;
         let mut key = None;
         for (place, pts, is_key) in self.times() {
@@ -484,6 +514,9 @@ impl<'a> Lane<'a> {
     pub(crate) fn on_at(&self, time: i64) -> Option<(usize, i64)> {
         let mut on = None;
         for (place, pts, _) in self.times() {
+            if !self.all.is_visible(place) {
+                continue;
+            }
             let best = on.get_or_insert((place, pts));
             let is_better = if best.1 <= time {
                 (best.1..=time).contains(&pts)
@@ -557,7 +590,7 @@ impl<'a> Lane<'a> {
         let count = if codec == Some(Codec::Opus) {
             // RFC 7845, 4.6: 80 ms.
             let needed = u64::from(self.clock().ticks_per_second()) * 80 / 1000;
-            let needed = needed.max(self.track.timing.preroll);
+            let needed = needed.max(self.timing.preroll);
             Self::enough(before.iter().rev().map(|&(ticks, _)| ticks), needed)
         } else {
             let sound = before.iter().rev();

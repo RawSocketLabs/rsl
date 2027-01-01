@@ -1,0 +1,18 @@
+[package]
+name = "media-mpegts"
+version = "0.1.0"
+description = "Reads MPEG transport streams and writes single-program H.264 streams"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+bnb = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

@@ -18,8 +18,8 @@ values become `Custom(..)`, never a hard error — and never enforce policy. See
 
 - **Protocols** — one crate per protocol, by OSI layer (`link/`, `network/`, `transport/`,
   `session/`, `application/`), plus `system/` for kernel/userspace protocols (netlink).
-  11 crates are functional or in development; see the crate status table in
-  [`AGENTS.md`](AGENTS.md). `examples/` holds the runnable injection demos.
+  See the crate status table in [`AGENTS.md`](AGENTS.md) and the
+  [HLS playlist writer](application/hls/). `examples/` holds the runnable injection demos.
 - **Sibling crates** in the [`rsl` monorepo](https://github.com/RawSocketLabs/rsl) (workspace
   members, path deps): `bnb` (the codec, published as `bitsandbytes`) and `rawsock` (dual-use
   raw-packet I/O, used by the crates that put frames on the wire). `refcheck` (an RFC-compliance

@@ -3,7 +3,7 @@
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::ops::{BitAnd, Shr};
+use core::ops::{BitAnd, BitOr, Shl, Shr};
 
 use media_types::{Edit, Packing, Span, Track as Timing};
 
@@ -53,8 +53,18 @@ pub struct Track {
     /// counted.
     pub duration: Option<u64>,
 
+    /// Duration after edits in ticks of the [movie clock](Movie::clock),
+    /// as stored in `tkhd`. Zero is retained. All bits set gives `None`.
+    pub presentation_duration: Option<u64>,
+
     /// Clock, edits and packing. The packing is `Unknown` if entries differ in it.
     pub timing: Timing,
+
+    /// Whether the sample table contains a `senc` box or a `seig` sample
+    /// group. This is independent of sample entry packing and does not
+    /// establish which samples are encrypted. Fragments can signal their
+    /// own [sample encryption](Samples::sample_encryption).
+    pub sample_encryption: bool,
 
     /// The `trak` atom.
     pub atom: Atom,
@@ -89,6 +99,24 @@ impl Language {
         }
     }
 
+    /// What goes into the language field of `mdhd`. Of a tag, that is only the language itself. It says that
+    /// nobody knows if there is no code for that, or it is given anything else that is no code.
+    pub(crate) fn packed(&self) -> u16 {
+        /// `und`.
+        const UNKNOWN: u16 = 0x55C4;
+
+        let pack = |code: [u8; 3]| {
+            let letters = code.iter().map(|letter| u16::from(letter.bitand(0x1F)));
+            letters.fold(0, |packed: u16, letter| packed.shl(5_u32).bitor(letter))
+        };
+        match self {
+            Self::Iso639(code) => code.as_bytes().try_into().map_or(UNKNOWN, pack),
+            Self::Bcp47(tag) => Self::code_of(tag).map_or(UNKNOWN, pack),
+            Self::Macintosh(number) => *number,
+            Self::Unspecified => 0x7FFF,
+        }
+    }
+
     /// From `mdhd`, whose language field is `packed`: three letters of five bits each.
     fn read(mdhd: &Field<'_>, packed: u16) -> Result<Self, Error> {
         let packed = packed.bitand(0x7FFF);
@@ -113,6 +141,9 @@ pub(crate) struct Parts<'a> {
 
     /// Whether anything in `stbl` was lost, which may have been any table.
     pub(crate) lost_tables: bool,
+
+    /// A sample encryption box or group in `stbl`.
+    sample_encryption: bool,
 }
 
 impl<'a> Parts<'a> {
@@ -151,7 +182,12 @@ impl<'a> Parts<'a> {
             };
             let code = child.code();
             match Self::role(parent.code(), code) {
-                None => notes.other(child.atom),
+                None => {
+                    if parent.code() == Code::STBL {
+                        self.sample_encryption |= child.signals_encryption();
+                    }
+                    notes.other(child.atom);
+                }
                 Some(_) if self.found.contains_key(&code) => {
                     notes.fault(child.atom.error(ErrorKind::Duplicate(code)));
                 }
@@ -179,6 +215,9 @@ impl<'a> Parts<'a> {
 }
 
 impl Track {
+    /// The [`matrix`](Self::matrix) that leaves a picture as it is.
+    pub const UPRIGHT: [i32; 9] = [0x1_0000, 0, 0, 0, 0x1_0000, 0, 0, 0, 0x4000_0000];
+
     /// Reads a `trak`. Also gives the samples that `moov` itself describes, which may be none, or
     /// `None` if its tables are no use.
     pub(crate) fn read(
@@ -191,6 +230,7 @@ impl Track {
         let mut parts = Parts {
             found: BTreeMap::from([(Code::TRAK, trak.clone())]),
             lost_tables: false,
+            sample_encryption: false,
         };
         parts.gather(trak, notes);
         let tkhd = parts.need(Code::TRAK, Code::TKHD)?;
@@ -232,7 +272,9 @@ impl Track {
         let tag = tag.and_then(|tag| notes.checked(tag)).map(Language::Bcp47);
         let packed = notes.checked(Language::read(mdhd, media.language));
         let tables = Tables::read(stbl, &parts, &entries, origin, notes);
-        let samples = tables.map(|tables| Samples::tables(index, stbl.atom.clone(), tables));
+        let samples = tables.map(|tables| {
+            Samples::tables(index, stbl.atom.clone(), tables, parts.sample_encryption)
+        });
         let read = Self {
             index,
             id: header.id,
@@ -245,7 +287,9 @@ impl Track {
             matrix: matrix(&header.matrix),
             entries,
             duration: media.duration.known(),
+            presentation_duration: header.duration.known(),
             timing,
+            sample_encryption: parts.sample_encryption,
             atom: trak.atom.clone(),
             other: notes.take_other(),
         };

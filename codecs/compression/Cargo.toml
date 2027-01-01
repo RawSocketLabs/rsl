@@ -1,12 +1,15 @@
 [package]
 name = "compression"
 version = "0.1.0"
-description = "Accuracy-first compression and decompression contracts for the RSL stack."
+description = "Compression and decompression for the RSL stack: DEFLATE and zlib."
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 readme = "README.md"
+
+[dev-dependencies]
+flate2 = { workspace = true }
 
 [lints]
 workspace = true

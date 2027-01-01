@@ -50,6 +50,10 @@ pub struct Movie {
     /// Duration of the longest track, if the file gives it. Fragments may not be counted.
     pub duration: Option<u64>,
 
+    /// Total duration declared by `mehd` in movie ticks, including fragments.
+    /// Independent of the `mvhd` duration, which can be zero in the same file.
+    pub fragment_duration: Option<u64>,
+
     /// How to place the whole picture. Row by row, the first two columns in 65,536ths and the
     /// third in 2^30ths.
     pub matrix: [i32; 9],
@@ -67,6 +71,7 @@ impl Movie {
         Ok(Self {
             clock: mvhd.clock(header.timescale)?,
             duration: header.duration.known(),
+            fragment_duration: None,
             matrix: matrix(&header.matrix),
             fragmented,
             atom: moov,

@@ -1,6 +1,6 @@
 //! MP4 files whose samples say which one they are, and a player that says when it shows which.
 
-use std::fmt;
+use std::{fmt, iter};
 
 use media::media_isobmff::Track as Mp4Track;
 use media::media_types::{Edit, Span};
@@ -48,6 +48,9 @@ pub(crate) struct Strip {
 
     /// What `trak` ends with.
     extra: Vec<u8>,
+
+    /// Another entry, and from which run of samples on they are of that.
+    other: Option<(Vec<u8>, usize)>,
 }
 
 #[derive(Clone)]
@@ -161,7 +164,7 @@ impl Strip {
         Self::new(*b"soun", atom(codec, &entry), clock, samples)
     }
 
-    fn new(handler: [u8; 4], entry: Vec<u8>, clock: u32, samples: Vec<Sample>) -> Self {
+    pub(crate) fn new(handler: [u8; 4], entry: Vec<u8>, clock: u32, samples: Vec<Sample>) -> Self {
         Self {
             handler,
             name: "",
@@ -173,6 +176,7 @@ impl Strip {
             in_a_row: 1,
             matrix: [0x1_0000, 0, 0, 0x1_0000],
             extra: Vec::new(),
+            other: None,
         }
     }
 
@@ -203,6 +207,13 @@ impl Strip {
         self
     }
 
+    /// Says that its pictures have this size, after [`with_codec`](Self::with_codec) or before.
+    pub(crate) fn with_size(mut self, width: u16, height: u16) -> Self {
+        let size = [width.to_be_bytes(), height.to_be_bytes()].concat();
+        self.entry[32..36].copy_from_slice(&size);
+        self
+    }
+
     /// Makes something else of it, such as `tmcd`.
     pub(crate) fn with_handler(mut self, handler: [u8; 4]) -> Self {
         self.handler = handler;
@@ -212,6 +223,18 @@ impl Strip {
     /// Turns its pictures.
     pub(crate) fn with_matrix(mut self, matrix: [i32; 4]) -> Self {
         self.matrix = matrix;
+        self
+    }
+
+    /// Goes on with the samples of another track, and what that says of them.
+    pub(crate) fn followed_by(mut self, other: Self) -> Self {
+        assert_eq!(
+            self.samples.len() % self.in_a_row,
+            0,
+            "they would share a run"
+        );
+        self.other = Some((other.entry, self.samples.len() / self.in_a_row));
+        self.samples.extend(other.samples);
         self
     }
 
@@ -246,7 +269,11 @@ impl Strip {
             tables.extend(table(*b"stss", keys.len(), &keys));
         }
         let in_runs = (1..).zip(samples.chunks(self.in_a_row));
-        let in_runs = in_runs.flat_map(|(run, samples)| [run, small(samples.len()), 1]);
+        let in_runs = in_runs.flat_map(|(run, samples): (u32, &[Sample])| {
+            let others = self.other.as_ref().map_or(usize::MAX, |(_, first)| *first);
+            let is_other = run as usize > others;
+            [run, small(samples.len()), 1 + u32::from(is_other)]
+        });
         tables.extend(table(*b"stsc", places.len(), &in_runs.collect::<Vec<_>>()));
         let sizes: Vec<_> = samples.iter().map(|one| small(one.body.len())).collect();
         let is_even = sizes.iter().all(|size| *size == sizes[0]) && !sizes.is_empty();
@@ -261,7 +288,10 @@ impl Strip {
         let places: Vec<_> = places.iter().map(|&place| small(place)).collect();
         tables.extend(table(*b"stco", places.len(), &places));
 
-        let stsd = atom(*b"stsd", &[&words(&[0, 1])[..], &self.entry].concat());
+        let other = self.other.as_ref().map(|(entry, _)| &entry[..]);
+        let count = words(&[0, 1 + u32::from(other.is_some())]);
+        let stsd = [&count[..], &self.entry, other.unwrap_or_default()].concat();
+        let stsd = atom(*b"stsd", &stsd);
         let dref = [words(&[0, 1]), atom(*b"url ", &words(&[1]))].concat();
         let dinf = atom(*b"dinf", &atom(*b"dref", &dref));
         let stbl = atom(*b"stbl", &[stsd, tables].concat());
@@ -394,6 +424,15 @@ pub(crate) fn seconds(span: Span) -> f64 {
     float(span.ticks) / f64::from(span.clock.ticks_per_second())
 }
 
+/// Whether the same frame is on, or none, from one time to another. Looks every half a millisecond, as the
+/// shortest edits here take one.
+pub(crate) fn is_steady(on: impl Fn(f64) -> Option<u32>, from: f64, to: f64) -> bool {
+    let first = on(from);
+    let times = iter::successors(Some(from), |time| Some(time + 0.000_5));
+    let is_same = |time| on(time) == first;
+    times.take_while(|&time| time < to).all(is_same) && is_same(to)
+}
+
 /// Plays one track in the plainest way.
 pub(crate) struct Player {
     clock: f64,
@@ -445,7 +484,12 @@ impl Player {
                 return match *edit {
                     Edit::Empty(_) => None,
                     Edit::Hold { at, .. } => self.at(float(at)),
-                    Edit::Play { start, .. } => self.at(float(start) + left * self.clock),
+                    Edit::Play { start, length } => {
+                        let ticks = float(start) + left * self.clock;
+                        // One without a length ends with the track.
+                        let is_on = length.is_some() || ticks < self.end;
+                        is_on.then(|| self.at(ticks))?
+                    }
                     Edit::Scaled { start, rate, .. } => {
                         let speed = f64::from(rate) / 65_536.0;
                         self.at(float(start) + left * speed * self.clock)
