@@ -255,6 +255,33 @@ fn bad_text_or_framing_at_the_end_prevents_any_plan() {
 }
 
 #[test]
+fn a_cluster_swallowed_by_the_tracks_element_cannot_disappear() {
+    let cluster = |at| {
+        element(
+            &[0x1f, 0x43, 0xb6, 0x75],
+            &[element(&[0xe7], &[at]), cue(0, 1, b"text")].concat(),
+        )
+    };
+    let first = cluster(0);
+    let both = [first.as_slice(), &cluster(1)].concat();
+    let mut clip = matroska_about("matroska", &[], &[track()], &both);
+    assert_eq!(plan(&clip, SubtitleFormat::SubRip).unwrap().cues(), 2);
+
+    // Extend the Tracks size over the first Cluster. Both are still
+    // valid EBML elements, but the first is no longer a Segment child.
+    let at = clip
+        .0
+        .windows(4)
+        .position(|s| s == [0x16, 0x54, 0xae, 0x6b])
+        .unwrap();
+    let field = &mut clip.0[at + 8..at + 12];
+    let length =
+        u32::from_be_bytes(field[..].try_into().unwrap()) + u32::try_from(first.len()).unwrap();
+    field.copy_from_slice(&length.to_be_bytes());
+    assert_eq!(refused(&clip), Fault::Segment);
+}
+
+#[test]
 fn a_time_line_inside_the_payload_cannot_start_a_second_cue() {
     for body in [
         "first\n00:00:02,000 --> 00:00:03,000\nlast",

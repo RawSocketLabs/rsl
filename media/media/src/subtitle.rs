@@ -216,11 +216,12 @@ impl Selection<'_> {
     }
 }
 
-/// Misplaced blocks can hide among the children of another block, even
-/// one belonging to an unselected track. Inspect the skipped children
-/// exposed by the reader, leaving actual cue data to the track handler.
-fn nested_block(event: &Event) -> Option<u64> {
+/// A second track table or a cluster nested inside one must not hide
+/// a cue. Check the same structural IDs wherever the reader reports an
+/// unhandled element, even on an unselected track.
+fn misplaced(event: &Event) -> Option<u64> {
     let other = match event {
+        Event::Element(e) => std::slice::from_ref(e),
         Event::Header(header) => &header.other,
         Event::Info(info) => &info.other,
         Event::Track(track) => &track.other,
@@ -229,11 +230,21 @@ fn nested_block(event: &Event) -> Option<u64> {
     };
     other
         .iter()
-        .find(|e| {
-            matches!(
-                e.id,
-                Id::BLOCK | Id::BLOCK_GROUP | Id::SIMPLE_BLOCK | Id::CLUSTER
-            )
+        .find(|e| match e.id {
+            Id::EBML
+            | Id::SEGMENT
+            | Id::INFO
+            | Id::TRACKS
+            | Id::TRACK_ENTRY
+            | Id::CLUSTER
+            | Id::TIMESTAMP
+            | Id::BLOCK
+            | Id::BLOCK_GROUP
+            | Id::SIMPLE_BLOCK
+            | Id::BLOCK_DURATION
+            | Id::DISCARD_PADDING => true,
+            Id::BLOCK_ADDITIONS | Id::CODEC_STATE => !matches!(event, Event::Block(_)),
+            _ => false,
         })
         .map(|e| e.at)
 }
@@ -254,7 +265,7 @@ impl Selected {
         let mut cues = None;
         let mut text = String::new();
         while let Some(event) = scan.next().map_err(reading)? {
-            if let Some(at) = nested_block(&event) {
+            if let Some(at) = misplaced(&event) {
                 return Err(damaged(at));
             }
             match event {
@@ -281,25 +292,6 @@ impl Selected {
                 Event::Trailing(at) => return Err(damaged(at)),
                 Event::Segment(s) if s.end.is_some_and(|end| end > self.len) => {
                     return Err(damaged(self.len));
-                }
-                // The reader reports unhandled elements verbatim. A block
-                // seen this way is misplaced and would lose a cue.
-                Event::Element(e)
-                    if matches!(
-                        e.id,
-                        Id::INFO
-                            | Id::TRACKS
-                            | Id::TRACK_ENTRY
-                            | Id::BLOCK
-                            | Id::BLOCK_GROUP
-                            | Id::SIMPLE_BLOCK
-                            | Id::BLOCK_DURATION
-                            | Id::BLOCK_ADDITIONS
-                            | Id::CODEC_STATE
-                            | Id::DISCARD_PADDING
-                    ) =>
-                {
-                    return Err(damaged(e.at));
                 }
                 _ => (),
             }
