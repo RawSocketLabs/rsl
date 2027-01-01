@@ -44,8 +44,9 @@
 //!
 //! # JSON codec
 //!
-//! The optional `codec` feature lets [`Hertz`] read unsigned JSON integers or
-//! unit strings and write whole hertz as an integer, independently of Serde.
+//! The optional `codec` feature lets [`Hertz`], [`FrequencyHz`], and [`SampleRateSps`]
+//! read unsigned JSON integers or unit strings independently of Serde. They
+//! write integers in whole hertz or samples per second.
 //!
 //! ```
 //! # #[cfg(feature = "codec")] {

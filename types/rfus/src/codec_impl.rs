@@ -1,32 +1,42 @@
-//! JSON for whole-hertz quantities, with unit strings accepted on input.
+//! JSON for RF scalars, with unit strings accepted on input.
 use std::borrow::Cow;
+use std::str::FromStr;
 
 use wire::json::{Decode, DecodeError, Decoder, Encode, EncodeError, Encoder};
 
-use crate::{Hertz, ParseUnitError};
+use crate::{FrequencyHz, Hertz, ParseUnitError, SampleRateSps};
 
-impl Encode for Hertz {
-    fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {
-        self.hz().encode(out)
-    }
-}
-
-impl<'de> Decode<'de> for Hertz {
-    fn decode(input: Decoder<'de, '_>) -> Result<Self, DecodeError> {
-        if input.starts_string() {
-            input
-                .convert::<Cow<'de, str>, ParsedHertz>()
-                .map(|parsed| parsed.0)
-        } else {
-            u64::decode(input).map(Self::new)
+/// Use the constructor's integer width for numbers and the unit's own grammar for strings.
+macro_rules! scalar {
+    ($unit:ty, $raw:ty, $get:ident) => {
+        impl Encode for $unit {
+            fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {
+                self.$get().encode(out)
+            }
         }
-    }
+
+        impl<'de> Decode<'de> for $unit {
+            fn decode(input: Decoder<'de, '_>) -> Result<Self, DecodeError> {
+                if input.starts_string() {
+                    input
+                        .convert::<Cow<'de, str>, Parsed<Self>>()
+                        .map(|parsed| parsed.0)
+                } else {
+                    <$raw>::decode(input).map(Self::new)
+                }
+            }
+        }
+    };
 }
+
+scalar!(Hertz, u64, hz);
+scalar!(FrequencyHz, u64, hz);
+scalar!(SampleRateSps, u32, sps);
 
 /// Keep the JSON string conversion private while retaining the parser error and offset.
-struct ParsedHertz(Hertz);
+struct Parsed<T>(T);
 
-impl TryFrom<Cow<'_, str>> for ParsedHertz {
+impl<T: FromStr<Err = ParseUnitError>> TryFrom<Cow<'_, str>> for Parsed<T> {
     type Error = ParseUnitError;
 
     fn try_from(value: Cow<'_, str>) -> Result<Self, Self::Error> {

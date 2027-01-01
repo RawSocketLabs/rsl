@@ -436,7 +436,81 @@ mod serde_formats {
 mod codec {
     use wire::json;
 
-    use super::{Hertz, ParseUnitError};
+    use super::{FrequencyHz, Hertz, ParseUnitError, SampleRateSps};
+
+    #[test]
+    fn frequencies_use_the_full_u64_range() {
+        for (input, hz) in [
+            ("0", 0),
+            (r#""450.5 MHz""#, 450_500_000),
+            ("4294967296", 4_294_967_296),
+            ("18446744073709551615", u64::MAX),
+        ] {
+            let value = json::decode::<FrequencyHz>(input.as_bytes()).unwrap();
+            assert_eq!(value, FrequencyHz::new(hz));
+            let output = json::encode(&value).unwrap();
+            assert_eq!(output, hz.to_string().as_bytes());
+            #[cfg(feature = "serde")]
+            {
+                assert_eq!(serde_json::from_str::<FrequencyHz>(input).unwrap(), value);
+                assert_eq!(serde_json::to_vec(&value).unwrap(), output);
+            }
+        }
+        for input in ["18446744073709551616", r#""2 MS/s""#, r#""0.1hz""#, "-1"] {
+            assert!(
+                json::decode::<FrequencyHz>(input.as_bytes()).is_err(),
+                "{input}"
+            );
+            #[cfg(feature = "serde")]
+            assert!(
+                serde_json::from_str::<FrequencyHz>(input).is_err(),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn sample_rates_check_both_input_forms_against_u32() {
+        for (input, sps) in [
+            ("0", 0),
+            (r#""2 MS/s""#, 2_000_000),
+            (r#""2 MHz""#, 2_000_000),
+            ("4294967295", u32::MAX),
+            (r#""4294967295 S/s""#, u32::MAX),
+        ] {
+            let value = json::decode::<SampleRateSps>(input.as_bytes()).unwrap();
+            assert_eq!(value, SampleRateSps::new(sps));
+            let output = json::encode(&value).unwrap();
+            assert_eq!(output, sps.to_string().as_bytes());
+            #[cfg(feature = "serde")]
+            {
+                assert_eq!(serde_json::from_str::<SampleRateSps>(input).unwrap(), value);
+                assert_eq!(serde_json::to_vec(&value).unwrap(), output);
+            }
+        }
+        for input in [
+            "4294967296",
+            r#""4294967296 S/s""#,
+            r#""2 rpm""#,
+            r#""0.1 S/s""#,
+            "-1",
+        ] {
+            assert!(
+                json::decode::<SampleRateSps>(input.as_bytes()).is_err(),
+                "{input}"
+            );
+            #[cfg(feature = "serde")]
+            assert!(
+                serde_json::from_str::<SampleRateSps>(input).is_err(),
+                "{input}"
+            );
+        }
+        let error = json::decode::<SampleRateSps>(br#""4294967296 S/s""#).unwrap_err();
+        assert!(matches!(
+            error.cause::<ParseUnitError>(),
+            Some(ParseUnitError::OutOfRange { .. })
+        ));
+    }
 
     #[test]
     fn hertz_reads_numbers_and_units_and_writes_whole_hertz() {

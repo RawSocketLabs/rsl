@@ -56,8 +56,16 @@ These convenience functions return primitives when the domain type is not needed
 
 ## JSON codec
 
-Enable `codec` for `Hertz` alone. Both `12500` and `"12.5khz"` decode to 12,500 Hz.
-Encoding always writes `12500`. Unit strings use the same exact parser as `FromStr`.
+Enable `codec` to read unsigned integers or strings using each scalar’s `FromStr` parser.
+Writers always emit the integer form.
+
+| Type | String input | Integer input and output |
+| --- | --- | --- |
+| `Hertz` | `"12.5khz"` | `12500` |
+| `FrequencyHz` | `"450.5 MHz"` | `450500000` |
+| `SampleRateSps` | `"2 MS/s"` | `2000000` |
+
+Frequencies and bandwidths fit `u64`. Sample rates must fit `u32` in either form.
 The workspace names the `codec` dependency `wire`, so callers use `wire::json`.
 
 ## Serde
