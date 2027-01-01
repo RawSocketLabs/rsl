@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use bnb::u5;
 
-use super::{FU_A, Fragment, Indicator, nal_header};
+use super::{FU_A, Fragment, H264, Indicator, nal_header};
 use crate::{Error, Header, Packet, Prepared, Sender};
 
 /// Packets of one NAL unit in non-interleaved mode. The sender stays
@@ -61,7 +61,7 @@ impl Sender {
         )
         .check_v2()?;
         let limit = usize::from(datagram_bytes).saturating_sub(Header::SIZE);
-        if nal.len() > limit && limit < 3 {
+        if nal.len() > limit && datagram_bytes < H264::MIN_DATAGRAM_BYTES {
             return Err(Error::H264Budget(datagram_bytes));
         }
         Ok(H264Packets {
@@ -77,6 +77,16 @@ impl Sender {
 }
 
 impl H264Packets<'_> {
+    /// Bytes of the original NAL covered by confirmed datagrams. Count the
+    /// NAL header once, even when fragmented. RTP and FU headers contribute
+    /// nothing. Use this position before [preparing](Self::prepare) a packet
+    /// to pace transmission by byte offset. Dropping an unconfirmed packet
+    /// leaves the position unchanged.
+    #[must_use]
+    pub const fn position(&self) -> usize {
+        self.offset
+    }
+
     /// Prepare the next packet, or return `None` after the last confirmed
     /// send. Abandoning a [`Prepared`] packet leaves this cursor in place.
     /// Abandoning the packetizer itself discards any remaining fragments.

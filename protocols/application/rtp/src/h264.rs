@@ -89,6 +89,12 @@ impl<'a> H264<'a> {
     //~ models rfc6184#5.1
     pub const CLOCK_RATE: u32 = 90_000;
 
+    /// Smallest RTP datagram budget that can carry any NAL via
+    /// [`Sender::h264`](crate::Sender::h264). This leaves room for a
+    /// two-byte FU-A header and at least one byte of fragment data.
+    /// A smaller budget can still fit a short unfragmented NAL.
+    pub const MIN_DATAGRAM_BYTES: u16 = 15;
+
     /// Check the RTP packet against the session's H.264 payload type and
     /// borrow a single NAL unit, aggregate or fragment. The receiver ignores
     /// the reserved FU bit. The marker does not establish NAL completeness.

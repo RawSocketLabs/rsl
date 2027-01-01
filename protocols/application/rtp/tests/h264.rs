@@ -108,7 +108,9 @@ fn dropped_attempts_retry_the_same_fragment_even_across_sequence_wrap() {
     let allocation = out.as_ptr();
     let mut packets = sender.h264(97, 555, &nal, true, 17).unwrap();
     for ((number, sequence), bytes) in [(0, 65534), (1, 65535), (2, 0)].into_iter().zip(expected) {
+        let before = packets.position();
         let first = packets.prepare(&mut out).unwrap().unwrap().bytes().to_vec();
+        assert_eq!(packets.position(), before);
         let pending = packets.prepare(&mut out).unwrap().unwrap();
         assert_eq!(pending.bytes(), first);
         assert_eq!(pending.bytes().as_ptr(), allocation);
@@ -121,6 +123,7 @@ fn dropped_attempts_retry_the_same_fragment_even_across_sequence_wrap() {
         );
         assert_eq!(packet.payload, bytes);
         pending.sent();
+        assert_eq!(packets.position(), [4, 7, 9][number as usize]);
     }
     assert!(packets.prepare(&mut out).unwrap().is_none());
     assert_eq!(sender.next_sequence(), 1);
@@ -176,7 +179,7 @@ proptest! {
     #[test]
     fn any_budget_reconstructs_the_nal_and_only_marks_the_last_packet(
         flags in 0..8_u8, kind in 1..24_u8, body in prop::collection::vec(any::<u8>(), 0..384),
-        budget in 15..416_u16, last: bool, pts: u32, seq: u16,
+        budget in H264::MIN_DATAGRAM_BYTES..416_u16, last: bool, pts: u32, seq: u16,
     ) {
         let mut nal = vec![flags << 5 | kind];
         nal.extend_from_slice(&body);
@@ -211,6 +214,7 @@ proptest! {
             octets += u32::try_from(packet.payload.len()).unwrap();
             number = number.wrapping_add(1);
             pending.sent();
+            prop_assert_eq!(packets.position(), reconstructed.len());
         }
         prop_assert_eq!(reconstructed, nal);
         prop_assert_eq!(sender.octet_count(), octets);
