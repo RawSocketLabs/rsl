@@ -1,17 +1,48 @@
 # Serialization, schemas and contracts
 
-Living design record · 2026-12-31
+Living design record · 2027-01-01
 
-**Status.** The decisions below describe intended behavior. Rust and CLI examples are
-design sketches. This work has not introduced a framework or migrated any consumers.
-When revising a decision, keep the example that explains the change and record why.
+**Implementation status.** The eight phases in the [build brief](BUILD.md)
+have in-repo implementations on the serialization PR stack through
+[the final implementation PR](https://github.com/RawSocketLabs/rsl/pull/588).
+The test publisher is the only consumer. There is no production migration,
+crate release or external registry. Earlier probes and proposed syntax below
+remain design history. The implementation notes here take precedence when
+checking what currently runs.
 
-**Current scope.** The proposed crates have no downstream consumers yet.
-Existing projects supply examples for design and testing.
+### Implemented behavior
 
-**Start here for implementation.** The [build brief](BUILD.md) gives the
-proposed work order, first end-to-end test and release workflow. Its new
-recommendations remain pending review. This record owns accepted decisions.
+- **Phases 1–3.** Separate codec, schema and contract crates and their derives
+  share a host helper. The logical graph interns concrete uses before their
+  children. JSON mappings are optional. Contract markers export the graph
+  and selected representations.
+- **Phases 4–5.** The host CLI checks immutable Git history in both directions
+  for every explicitly supported release. Format 1 retains its original bytes.
+  Format 2 tracks graphs, concrete aliases and shared owners. Comparison uses
+  ordered node pairs plus the reader's padding policy. The retirement ledger
+  reserves shared IDs independently of the support list.
+- **Phase 6.** JSON handles presence, defaults, conversions, bounds, arrays,
+  byte strings, adjacent enums, borrowing and read-only capture. The Status
+  fixture retains unknown envelopes. Label demonstrates caller scratch.
+  Conversion causes implement `Error + Send + Sync + 'static`. Generated
+  constructors live in schema. The enum pilot supports concrete types,
+  single-value payloads and named payloads. Use a separate payload record
+  for field overrides.
+- **Phase 7.** Slice output stages before committing. The std writer may leave
+  partial output. Buffered reads retain scan state, use one byte of lookahead
+  and drain through `end_input()`. The Status marker exercises a 96 KiB
+  published input capacity. Other local limits remain operational settings.
+- **Phase 8.** XML exposes attribute and child locations to a following
+  `Schema` derive. An opt-in `counted` adapter observes a bnb temporary
+  count before the binary macro removes it. These are separate inspection
+  pilots. The contract checker has no XML or bnb compatibility rules.
+
+**Verification scope.** The final focused run passed 422 tests with default
+features and 441 with all features, including XML. The contract CLI checked
+11 publications. Rust 1.85 covered the CLI and its runtime dependencies.
+The fixture library compiled for `thumbv7em-none-eabi`. These checks establish
+functional behavior. Release fuzzing, comparative benchmarks and production
+resource budgets remain separate work.
 
 ## What an author declares
 
@@ -930,19 +961,14 @@ all three states for an omittable key. See the JSON field presence decision abov
 
 ## Open design work
 
-1. **Recursive schemas.** Decide how compatibility checks track recursive pairs
-   across two schema graphs.
-2. **Macro cooperation.** Compare separate wire types with stacking attributes on
-   one type. Both [bnb](../../codecs/bitsandbytes/bnb-macros/src/bitstream/bin/structs/named.rs)
-   and [XML](../../codecs/xml/macros/src/lib.rs) generate builders and support
-   `no_builder`. Decide who generates builders and how each macro exports mapping
-   metadata before stripping attributes. Handle custom codecs whose mappings
-   cannot be inferred.
-3. **Packaging and tooling.** Test the selected import paths and alias metadata boundary.
-   Settle snapshot publication, shared ID reservations and concurrent ID allocation.
-4. **Research and measurement.** Compare custom structures under shared and specialized
-   traversal. Study Schemars and Specta for tooling,
-   and [ProtoJSON's integer mapping](https://protobuf.dev/programming-guides/json/)
-   for cross-language precision. Compare existing IDLs before inventing one.
-   No framework prototype or benchmarks yet. Measure build time, binary size, allocations,
-   borrowing, streaming and malformed input before making performance claims.
+1. **Macro cooperation.** The pilots use separate wire types. Shared types still
+   need a way to resolve inherent method and builder conflicts, and an explicit
+   mapping path for custom codecs and unusual derive imports.
+2. **Evolution.** Exercise concurrent ID allocation across independent branches
+   and decide when additional wire formats warrant their own compatibility rules.
+3. **Research and measurement.** Compare custom structures under shared and
+   specialized traversal. Study Schemars, Specta and
+   [ProtoJSON integer mapping](https://protobuf.dev/programming-guides/json/)
+   before adding cross-language tooling. Measure build time, binary size,
+   allocations, borrowing, streaming and malformed input before making
+   performance claims.

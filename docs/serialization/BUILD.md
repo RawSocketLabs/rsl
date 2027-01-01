@@ -1,8 +1,9 @@
 # Serialization build brief
 
-**Proposal for review.** The [design record](README.md) owns accepted behavior.
-This brief proposes the remaining choices and work order. Nothing here publishes
-a crate, changes a wire format or authorizes migrating a consumer.
+**Milestone scope.** The [design record](README.md) tracks the eight
+implementation phases and their verification. This brief preserves the
+original sequence and acceptance criteria. Crate publication, consumer
+migrations and release qualification remain separate work.
 
 ## First result to demonstrate
 
