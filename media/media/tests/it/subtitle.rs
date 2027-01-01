@@ -221,6 +221,34 @@ fn bad_text_or_framing_at_the_end_prevents_any_plan() {
     }
     let bare = element(&[0xa1], b"\x81\x00\x14\x00lost");
     assert_eq!(refused(&with(bare)), Fault::Segment);
+    for nested in [cue(12, 2, b"lost"), element(&[0xa3], b"\x81\0\x0c\x80lost")] {
+        let extra = [time.clone(), nested].concat();
+        assert_eq!(
+            refused(&with(group(1, 11, 0, b"outer", &extra))),
+            Fault::Segment
+        );
+        let other = movie(
+            &[track(), entry(17, "S_TEXT/ASS")],
+            1_000_000,
+            0,
+            &[cue(0, 10, b"first"), group(2, 11, 0, b"other", &extra)],
+        );
+        let error = media::spool(&other.0[..])
+            .unwrap()
+            .keep([0])
+            .subtitles_as(SubtitleFormat::SubRip)
+            .unwrap_err();
+        assert!(matches!(
+            error.kind,
+            ErrorKind::Refused {
+                reason: Refusal::Subtitle {
+                    kind: Fault::Segment,
+                    ..
+                },
+                ..
+            }
+        ));
+    }
     let mut partial = with(cue(20, 15, b"oops"));
     partial.0.pop();
     assert_eq!(refused(&partial), Fault::Segment);
@@ -247,6 +275,30 @@ fn a_time_line_inside_the_payload_cannot_start_a_second_cue() {
         let vtt = plan(&clip, SubtitleFormat::WebVtt).unwrap();
         assert_eq!(vtt.cues(), 1);
         assert!(text(&vtt).contains("--&gt;"));
+    }
+}
+
+#[test]
+fn subrip_reader_line_limit_is_measured_in_bytes() {
+    let full = "雪".repeat(1365);
+    let clip = |s: &str| movie(&[track()], 1_000_000, 0, &[cue(0, 10, s.as_bytes())]);
+    let boundary = clip(&format!("{full}\n{full}"));
+    assert!(plan(&boundary, SubtitleFormat::SubRip).is_ok());
+    for suffix in ["x", "00:00:02,000 --> 00:00:03,000\nlast"] {
+        let long = clip(&format!("{full}{suffix}"));
+        let error = plan(&long, SubtitleFormat::SubRip).unwrap_err();
+        assert!(matches!(
+            error.kind,
+            ErrorKind::Refused {
+                reason: Refusal::Subtitle {
+                    kind: Fault::LongLine,
+                    ..
+                },
+                ..
+            }
+        ));
+        let vtt = plan(&long, SubtitleFormat::WebVtt).unwrap();
+        assert!(text(&vtt).contains(&full));
     }
 }
 

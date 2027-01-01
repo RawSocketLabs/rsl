@@ -101,6 +101,10 @@ pub enum SubtitleFault {
     /// A line in the payload could be parsed as the next cue.
     #[error("a line of subtitle text looks like SubRip timing, try WebVTT instead")]
     TimingLine,
+
+    /// Some `SubRip` readers insert line breaks into longer payloads.
+    #[error("a SubRip line exceeds 4095 bytes, try WebVTT instead")]
+    LongLine,
 }
 
 /// A validated extraction of one subtitle track. Plans can be written
@@ -170,8 +174,8 @@ impl Selection<'_> {
     /// A [range](Selection::range) clips cues at both ends and shifts
     /// them to the start of the range. Keep initial gaps and overlaps.
     /// Both formats use UTF-8 and LF line endings. `SubRip` keeps the text
-    /// as supplied and rejects lines that look like cue times. `WebVTT`
-    /// treats the payload as literal text, including any tags.
+    /// as supplied and rejects lines longer than 4095 bytes or resembling
+    /// cue times. `WebVTT` treats the payload as literal text, including tags.
     /// Planning scans the complete segment without retaining the cue list.
     ///
     /// # Errors
@@ -212,6 +216,28 @@ impl Selection<'_> {
     }
 }
 
+/// Misplaced blocks can hide among the children of another block, even
+/// one belonging to an unselected track. Inspect the skipped children
+/// exposed by the reader, leaving actual cue data to the track handler.
+fn nested_block(event: &Event) -> Option<u64> {
+    let other = match event {
+        Event::Header(header) => &header.other,
+        Event::Info(info) => &info.other,
+        Event::Track(track) => &track.other,
+        Event::Block(block) => &block.other,
+        _ => return None,
+    };
+    other
+        .iter()
+        .find(|e| {
+            matches!(
+                e.id,
+                Id::BLOCK | Id::BLOCK_GROUP | Id::SIMPLE_BLOCK | Id::CLUSTER
+            )
+        })
+        .map(|e| e.at)
+}
+
 impl Selected {
     fn scan(&self, mut out: impl Write, path: &Path) -> Result<Totals, Error> {
         let reading = |kind| Error::new(Action::Copy, self.from.name(), kind);
@@ -228,6 +254,9 @@ impl Selected {
         let mut cues = None;
         let mut text = String::new();
         while let Some(event) = scan.next().map_err(reading)? {
+            if let Some(at) = nested_block(&event) {
+                return Err(damaged(at));
+            }
             match event {
                 Event::Track(track) if track.index == self.track => {
                     let at = track.element.at;

@@ -161,8 +161,17 @@ impl Cues {
             return Err(Fault::Text);
         }
 
-        if self.format == SubtitleFormat::SubRip && text.lines().any(looks_like_timing) {
-            return Err(Fault::TimingLine);
+        if self.format == SubtitleFormat::SubRip {
+            for line in text.lines() {
+                // FFmpeg splits longer lines, even mid-character. A new
+                // line at that boundary may itself look like cue timing.
+                if line.len() > 4095 {
+                    return Err(Fault::LongLine);
+                }
+                if looks_like_timing(line) {
+                    return Err(Fault::TimingLine);
+                }
+            }
         }
 
         let start = (pts / MS).max(self.window.start);
