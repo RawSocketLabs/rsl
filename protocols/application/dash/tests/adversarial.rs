@@ -41,10 +41,7 @@ fn empty_and_partial_pictures() {
 #[test]
 fn the_offset_and_the_last_interval_must_fit_together() {
     assert_eq!(Vod::new(VIDEO, 0, 0, &[ONE]), Err(Error::Timeline));
-    assert_eq!(
-        Vod::new(VIDEO, 1, u64::MAX - 1, &[ONE, ONE]),
-        Err(Error::Timeline)
-    );
+    assert_eq!(Vod::new(VIDEO, 1, u64::MAX, &[ONE]), Err(Error::Timeline));
     let last = (1_u64 << 53) - 1;
     let mut vod = Vod::new(VIDEO, 1, last - 1, &[ONE]).unwrap();
     assert_eq!(vod.duration, Duration::from_secs(1));
