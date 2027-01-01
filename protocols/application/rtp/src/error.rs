@@ -1,0 +1,57 @@
+//! Packet boundary and field errors.
+
+use core::fmt;
+
+/// Why an RTP data packet cannot be read, written or accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// The fixed header needs twelve bytes.
+    Header,
+
+    /// The declared contributing sources do not fit in the datagram.
+    Sources,
+
+    /// The extension header or its declared data is cut short.
+    Extension,
+
+    /// The count is missing, zero or inconsistent, or the v2 padding check failed.
+    Padding,
+
+    /// The version is too wide or the v2 check saw a different one.
+    Version(u8),
+
+    /// The payload type is wider than seven bits.
+    PayloadType(u8),
+
+    /// The mixer supplied more than fifteen contributing sources.
+    SourceCount(usize),
+
+    /// Extension byte count is not a whole number of words fitting in 16 bits.
+    ExtensionSize(usize),
+
+    /// The packet length overflowed or its storage could not be reserved.
+    Capacity,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Header => f.write_str("incomplete RTP header"),
+            Self::Sources => f.write_str("incomplete RTP contributing source list"),
+            Self::Extension => f.write_str("incomplete RTP header extension"),
+            Self::Padding => f.write_str("invalid RTP padding"),
+            Self::Version(value) => write!(f, "unexpected RTP version {value}"),
+            Self::PayloadType(value) => write!(f, "RTP payload type {value} exceeds 127"),
+            Self::SourceCount(n) => {
+                write!(f, "{n} RTP contributing sources exceed the limit of 15")
+            }
+            Self::ExtensionSize(n) => {
+                write!(f, "{n} bytes do not fit the RTP extension word count")
+            }
+            Self::Capacity => f.write_str("RTP packet is too large for its output buffer"),
+        }
+    }
+}
+
+impl core::error::Error for Error {}

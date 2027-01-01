@@ -3720,6 +3720,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtp"
+version = "0.1.0"
+dependencies = [
+ "bitsandbytes",
+ "proptest",
+]
+
+[[package]]
 name = "rust-dsdcc"
 version = "0.1.0"
 dependencies = [

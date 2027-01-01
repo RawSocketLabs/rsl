@@ -54,6 +54,8 @@ no cross-repo version pinning to keep in sync.
   PES data, tracks changes in program assignments and writes single-program H.264 streams.
 - **[`hls`](protocols/application/hls/README.md)** — writes on-demand playlists addressing byte ranges
   in a fragmented MP4 or an MPEG transport stream.
+- **[`rtp`](protocols/application/rtp/README.md)** — reads and writes individual RTP media packets,
+  borrowing their payloads and preserving header extensions and padding.
 - **`media-wav`** (`media/containers/wav`) — reads WAV files, also those that are wrong about their size, and writes
   them at any length with samples of 1 to 32 bits, doing no I/O itself.
 - **`media-ogg`** (`media/containers/ogg`) — reads Ogg pages and packets with byte offsets, reports

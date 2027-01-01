@@ -139,6 +139,7 @@ corpus name once compliance tracking is wired.
 | `application/dns` | application | functional (codec + UDP/TCP resolver client) | `dns` (RFC 1034/1035) |
 | `application/rtltcp` | application | functional (greeting + command codec, blocking client) | — (no RFC) |
 | `application/hls` | application | dev (VOD byte ranges in fragmented MP4 or MPEG-TS) | `hls` (RFC 8216) |
+| `application/rtp` | application | dev (borrowed media packets) | `rtp` (RFC 3550) |
 | `application/http1` | application | dev (request encoding, a sans-I/O response decoder for `Content-Length`, chunked and read-to-close framing, and a blocking exchange; hand-rolled, not on bnb) | `http1` (RFC 9112) |
 | `application/soap` | application | functional (SOAP 1.2 document/literal reply receiver, mandatory headers and typed faults over the XML codec) | `soap12-part1` (W3C, second edition) |
 | `application/cookie` | application | dev (`Set-Cookie` parsing and a one-host jar with path matching and expiry; no `Domain` handling; hand-rolled, not on bnb) | `cookie` (RFC 6265) |

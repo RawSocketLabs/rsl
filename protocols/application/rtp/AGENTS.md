@@ -1,0 +1,33 @@
+# application/rtp
+
+Real-time Transport Protocol, [RFC 3550](https://www.rfc-editor.org/rfc/rfc3550).
+The refcheck protocol name is `rtp`.
+
+> Canonical agent guide. `CLAUDE.md` links here. The [workspace](../../../AGENTS.md)
+> and [protocol](../../AGENTS.md) guides also apply.
+
+## Status and scope
+
+The crate reads and writes complete RTP data packets with one marker bit.
+It is `no_std + alloc`, forbids unsafe code and has no features, socket,
+timer, random generator, packet injection or session manager. Callers separate
+media and control traffic and supply packet boundaries.
+
+## Entry points
+
+- [`Packet::decode`](src/lib.rs) borrows all variable data. Retain representable
+  values and exact padding for inspection and copying. `check_v2` is a
+  separate check, independent of any one payload's format or clock.
+- `Header::new` and `Packet::new` start with version 2 and no optional fields.
+  The header values are public. `Packet::write` reuses the caller's storage.
+- [Wire layout](src/wire.rs) uses bnb for the fixed header, flags and
+  extension prefix. The source list stays in network order until iterated.
+- Use `stds show rfc3550 5` for the packet layout, `4` for padding, and
+  Appendix A.1 for initial validity checks. The standard is pinned in
+  the workspace catalog. Keep downloaded copies outside the checkout.
+
+## Tests
+
+`cargo test -p rtp` runs the public example, [fixed packet
+vectors](tests/contract.rs), and [truncation, limits and round trips](tests/adversarial.rs).
+Keep the codec independent of I/O and host byte order.
