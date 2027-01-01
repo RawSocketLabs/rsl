@@ -27,7 +27,7 @@ pub struct H264Assembler {
 
 impl H264Assembler {
     /// Allocate nothing until a fragmented NAL arrives. The limit includes
-    /// the NAL header and also applies to each member of an aggregate.
+    /// the NAL header and applies to each non-reserved aggregate member.
     #[must_use]
     pub const fn new(payload_type: u8, max_nal_bytes: usize) -> Self {
         Self {
@@ -147,7 +147,7 @@ impl H264Assembler {
 #[derive(Debug)]
 #[must_use = "iterate the complete NAL units and check interrupted() for loss"]
 pub struct H264Units<'a> {
-    /// A fresh start displaced unfinished fragments.
+    /// This packet displaced unfinished fragments.
     interrupted: bool,
 
     /// An unfragmented NAL or the completed assembly.
@@ -158,8 +158,8 @@ pub struct H264Units<'a> {
 }
 
 impl H264Units<'_> {
-    /// Whether this packet started new data while a previous NAL was
-    /// incomplete. The new packet is still consumed normally.
+    /// Whether accepting this packet discarded an unfinished NAL unit.
+    /// The current packet is still consumed normally.
     #[must_use]
     pub const fn interrupted(&self) -> bool {
         self.interrupted
