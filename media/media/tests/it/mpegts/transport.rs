@@ -517,7 +517,41 @@ fn a_broken_unused_picture_set_cannot_be_repeated_in_band() {
 }
 
 #[test]
-fn only_slice_data_can_end_in_escaped_zero_padding() {
+fn cavlc_cannot_end_in_a_cabac_zero_word() {
+    let mut track = crate::stills::Stills::GRAY.of(Strip::video(30_000, [1001]), &[]);
+    assert!(source(track.clone()).keep([0]).prepare_h264().is_ok());
+    let sample = &mut track.samples[0].body;
+    sample.extend_from_slice(&[0, 0, 3]);
+    let size = u32::try_from(sample.len() - 4).unwrap();
+    sample[..4].copy_from_slice(&size.to_be_bytes());
+    assert_eq!(refused(track), Refusal::TransportPicture);
+}
+
+#[test]
+fn filler_contains_only_ff_bytes_and_the_stop_bit() {
+    for (bytes, valid) in [
+        (&[0x80][..], true),
+        (&[0xff, 0xff, 0x80], true),
+        (&[1], false),
+        (&[0xff], false),
+        (&[0xff, 0x81], false),
+        (&[0x7f, 0x80], false),
+        (&[0, 0, 3], false),
+    ] {
+        let mut track = video();
+        let body = &mut track.samples[0].body;
+        body.extend(u32::try_from(bytes.len() + 1).unwrap().to_be_bytes());
+        body.push(0x0c);
+        body.extend_from_slice(bytes);
+        let original = source(track);
+        let selected = original.keep([0]);
+        assert_eq!(selected.prepare_h264().is_ok(), valid, "{bytes:x?}");
+        assert_eq!(selected.plan_as(TS).is_ok(), valid, "{bytes:x?}");
+    }
+}
+
+#[test]
+fn only_cabac_slice_data_can_end_in_escaped_zero_padding() {
     let padded = with_record(|record| {
         let size = u16::from_be_bytes([record[6], record[7]]);
         let end = 8 + usize::from(size);

@@ -225,7 +225,11 @@ impl<'a> Avc<'a> {
                 Kind::Slice | Kind::IdrSlice if !filler => {
                     let slice = self.sets.slice(&unit)?;
 
+                    // Escaped trailing zero words belong only to CABAC.
+                    //~ models itu-t-h264#7.3.2.10
                     if !Self::permits_slice(&slice)
+                        || (slice.picture.entropy == Entropy::Cavlc
+                            && unit.bytes.ends_with(&[0, 0, 3]))
                         || delimiter.is_some_and(|aud| !Self::permits(aud[1] >> 5, slice.kind))
                         || slice.redundant != 0
                         || (slice.idr.is_some()
@@ -252,7 +256,15 @@ impl<'a> Avc<'a> {
                     }
                     previous = Some(slice);
                 }
-                Kind::Filler if previous.is_some() && unit.importance == 0 => filler = true,
+                // Filler has zero importance and a byte-aligned stop bit.
+                //~ models itu-t-h264#7.3.2.7
+                Kind::Filler if previous.is_some() => {
+                    if !matches!(unit.bytes, [12, data @ .., 0x80] if data.iter().all(|&b| b == 0xff))
+                    {
+                        return Err(Refusal::TransportPicture);
+                    }
+                    filler = true;
+                }
                 _ => return Err(Refusal::TransportPicture),
             }
         }
