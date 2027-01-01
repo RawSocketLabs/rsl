@@ -53,7 +53,8 @@ pub struct Aac<'a> {
     /// Longest media segment rounded up to nanoseconds.
     pub min_buffer_time: Duration,
 
-    /// Largest segment rate rounded up to bits per second.
+    /// Peak segment rate raised to meet playback deadlines after priming,
+    /// rounded up to bits per second.
     pub bandwidth: u32,
 }
 
@@ -101,6 +102,24 @@ impl<'a> Aac<'a> {
         ) {
             return Err(Error::Audio);
         }
+
+        // At a seek the longest-segment buffer covers any single file
+        // at the peak segment rate. At startup the first file plays for
+        // fewer ticks than it contains, advancing every later deadline.
+        let mut bandwidth = extent.bandwidth;
+        if priming != 0 && segments.len() > 1 {
+            let mut deadline = extent.longest + segments[0].duration - priming;
+            let mut bytes = u128::from(segments[0].bytes);
+            for file in &segments[1..] {
+                bytes += u128::from(file.bytes);
+
+                // Extent bounds every segment rate by u32::MAX and
+                // the sum of durations by 2^53, so this fits in 85 bits.
+                let rate = (bytes * 8 * u128::from(sample_rate)).div_ceil(u128::from(deadline));
+                bandwidth = bandwidth.max(u32::try_from(rate).map_err(|_| Error::Bandwidth)?);
+                deadline += file.duration;
+            }
+        }
         Ok(Self {
             sample_rate,
             channels,
@@ -109,8 +128,8 @@ impl<'a> Aac<'a> {
             samples,
             segments,
             duration,
-            min_buffer_time: extent.buffer,
-            bandwidth: extent.bandwidth,
+            min_buffer_time: seconds(extent.longest, sample_rate, true),
+            bandwidth,
         })
     }
 

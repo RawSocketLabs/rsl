@@ -34,6 +34,40 @@ const MOVIE: [Segment; 2] = [
 ];
 
 #[test]
+fn priming_brings_the_second_download_deadline_forward() {
+    let files = [Segment {
+        duration: 1024,
+        bytes: 256,
+    }; 2];
+    let audio = Aac::new(48_000, 1, 0, 1023, 1025, &files).unwrap();
+
+    // Two complete files must arrive within the initial buffer plus
+    // the one audible tick before the second file starts.
+    assert_eq!(audio.bandwidth, 191_813);
+    assert_eq!(audio.min_buffer_time, Duration::from_nanos(21_333_334));
+    assert!(audio.to_string().contains(r#"d="1024" r="1""#));
+
+    let plain = Aac::new(48_000, 1, 0, 0, 2048, &files).unwrap();
+    assert_eq!(plain.bandwidth, 96_000);
+
+    // The tightest deadline can come after the second download.
+    let mut varied = [files[0]; 3];
+    varied[2].duration = 2048;
+    varied[2].bytes = 512;
+    let later = Aac::new(48_000, 1, 0, 1023, 3073, &varied).unwrap();
+    assert_eq!(later.bandwidth, 127_959);
+
+    let large = [Segment {
+        duration: 1024,
+        bytes: 8_000_000,
+    }; 2];
+    assert_eq!(
+        Aac::new(48_000, 1, 0, 1023, 1025, &large),
+        Err(Error::Bandwidth)
+    );
+}
+
+#[test]
 fn the_first_audio_file_contains_the_priming_sample() {
     let audio = Aac::new(48_000, 1, 2184, 3208, 96_000, &AUDIO).unwrap();
     assert_eq!(audio.duration, Duration::from_secs(2));

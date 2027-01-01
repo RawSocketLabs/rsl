@@ -175,7 +175,7 @@ impl<'a> Vod<'a> {
             presentation_time_offset,
             segments,
             duration: seconds(extent.end - presentation_time_offset, timescale, false),
-            min_buffer_time: extent.buffer,
+            min_buffer_time: seconds(extent.longest, timescale, true),
             bandwidth: extent.bandwidth,
         })
     }
@@ -187,8 +187,8 @@ struct Extent {
     /// Exclusive endpoint in track ticks.
     end: u64,
 
-    /// Longest segment rounded up to nanoseconds.
-    buffer: Duration,
+    /// Longest segment in track ticks.
+    longest: u64,
 
     /// Largest segment rate, rounded up to bits per second.
     bandwidth: u32,
@@ -231,7 +231,7 @@ impl Extent {
         let bandwidth = u32::try_from(peak).map_err(|_| Error::Bandwidth)?;
         Ok(Self {
             end,
-            buffer: seconds(longest, timescale, true),
+            longest,
             bandwidth,
         })
     }

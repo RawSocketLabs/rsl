@@ -59,7 +59,10 @@ timestamp, number of audible samples per channel and files, in that order.
 Here the first audio file starts at zero and includes 1,024 priming samples.
 The player presents tick 1,024 at the start of the Period. The last audio
 frame has only 768 ticks in the file. The two files contain 97,024 ticks
-in total and play for exactly two seconds.
+in total and play for exactly two seconds. Priming moves the deadline for
+the second download forward by 1,024 ticks. The advertised bandwidth
+covers both the peak file rate and the cumulative bytes due by each file's
+first audible sample, given one longest file of initial buffering.
 
 For combined output, the shorter track sets the Period duration. The player
 shows the last picture for 2 ms less in this example. Both final frames
