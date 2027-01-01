@@ -149,7 +149,7 @@ struct DashSummary<'a, M> {
     /// Complete static XML, including the relative filenames.
     manifest: &'a str,
 
-    /// Where the first picture starts on the edited track clock.
+    /// Where the first picture starts on the unedited track clock.
     presentation_time_offset: u64,
 
     /// Bits per second declared for the video representation.

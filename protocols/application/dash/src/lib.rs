@@ -12,9 +12,9 @@
 //!     Segment { duration: 30_030, bytes: 3203 },
 //!     Segment { duration: 30_030, bytes: 3239 },
 //! ];
-//! let mpd = Vod::new(video, 30_000, 0, &parts)?;
+//! let mpd = Vod::new(video, 30_000, 2002, &parts)?;
 //! assert_eq!(mpd.duration.as_millis(), 2002);
-//! assert!(mpd.to_string().contains(r#"<S t="0" d="30030" r="1"/>"#));
+//! assert!(mpd.to_string().contains(r#"<S t="2002" d="30030" r="1"/>"#));
 //! # Ok::<(), dash::Error>(())
 //! ```
 //!
@@ -68,7 +68,7 @@ pub struct Vod<'a> {
     /// Ticks per second on the media sample timeline.
     pub timescale: u32,
 
-    /// First sample's presentation tick after applying any MP4 edits.
+    /// First sample's presentation tick on the unedited media timeline.
     /// It maps to the beginning of the Period, at zero seconds.
     pub presentation_time_offset: u64,
 
@@ -125,7 +125,9 @@ impl core::error::Error for Error {}
 impl<'a> Vod<'a> {
     /// Describe `init.mp4` and consecutively numbered `.m4s` files.
     /// Supply the first segment's start in the same ticks as the durations.
-    /// Count an MP4 edit only once, when finding that start.
+    /// Use the first sample's decode time plus its composition offset.
+    /// Omit the MP4 edit list so that receivers can seek correctly even
+    /// when they ignore edits. The MPD maps that first timestamp to zero.
     ///
     /// The peak of the segment rates and a buffer of one longest segment
     /// let a receiver fetch any whole segment before it needs its first
@@ -137,6 +139,7 @@ impl<'a> Vod<'a> {
     /// or an excessive bit rate. Endpoints including the offset must be
     /// below 2⁵³ for browser players. The media bytes are not inspected.
     //~ models dash-if-iop#3.2.8
+    //~ models dash-if-iop#3.2.11
     pub fn new(
         video: Avc,
         timescale: u32,

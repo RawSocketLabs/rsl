@@ -14,7 +14,7 @@ const VIDEO: Avc = Avc {
 };
 
 #[test]
-fn numbered_segments_use_the_post_edit_timeline() {
+fn numbered_segments_start_at_the_first_media_pts() {
     let parts = [
         Segment {
             duration: 30_030,

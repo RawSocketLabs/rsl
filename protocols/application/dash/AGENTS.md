@@ -15,7 +15,8 @@ client, encryption, live updates or media inspection.
 
 - [`Vod::new`](src/lib.rs) validates integer clock arithmetic, picture
   boundaries and segment rates. Callers verify the segment contents and
-  supply times after any edits. The public fields allow raw descriptions.
+  supply the raw first PTS. Omit media edits. The MPD alone maps that
+  timestamp to zero. The public fields allow raw descriptions.
 - `Display` groups equal durations and emits fixed XML with numeric
   substitutions. Keep the default namespace. Some format probes fail
   to recognize a prefixed root. Use the workspace XML codec if any
