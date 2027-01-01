@@ -464,6 +464,47 @@ visibility, not automatic mapping generation.
 fallback for a renamed derive. Test contract expansion separately. Diagnose
 any missing mapping promised by a contract.
 
+## Runtime traits
+
+**Recommendation.** Keep module functions as the usual entry points. For
+new codecs, start with separate format-specific capabilities such as
+`json::Encode` and `json::Decode<'de>`. A generated writer for `Event<T>`
+can require only `T: json::Encode`. A reader can use the input lifetime
+without requiring the writer or a schema. Keep field presence distinct
+from writing a standalone value. An optional field can disappear from an
+object, but a standalone JSON value cannot disappear.
+
+| Boundary | What belongs there |
+| --- | --- |
+| Nested value | Operate on the format's current reader or writer. Preserve the enclosing scope. |
+| Complete message | Module functions own exact consumption, framing checks and output rollback as applicable. |
+| Generic caller with a bounded frame | Pass a decoder function or closure. Capture context when needed. |
+
+[bnb](../../codecs/bitsandbytes/bnb/src/bitstream/codec.rs) already uses
+bit sources, sinks and layouts. [XML](../../codecs/xml/src/decode.rs) gives
+the nested decoder a bounded element and lets the caller check the boundary.
+Keep these traits independent. An exact decoder cannot replace either nested
+operation. Reuse domain conversions such as `UserId::try_from` across formats.
+
+**Scratch evidence.** Three offline Rust tests compared passing
+`Command::decode_exact` or `Row::decode_exact` to a generic function with
+implementing a shared `Exact<'de, T>` trait on format markers. Both paths
+preserved a borrowed XML attribute pointing into the input and the native
+errors for trailing binary data and a second XML root. The five-byte binary
+command and XML row each re-encoded to the original input. The adapter trait
+needed two implementations in this probe. The function approach needed none.
+
+Two further tests modeled JSON missing, null and numeric values. A generic
+field with an option alias supported an encode-only inner type and a
+decode-only inner type separately, respecting `required`. These tests did
+not exercise a JSON parser, generated traits or performance.
+
+**Alternatives.** A format parameter such as `Encode<Json>` can help a
+generic caller select a format by type. It still needs a mapping per format.
+A shared visitor can reuse one custom field walk if several formats agree
+on structure and field semantics. Revisit either when a caller or custom
+implementation needs that capability.
+
 ## Where the field walk happens
 
 **Exploration.** For a separate two-field example, take `Event { id: u64, timestamp: u64 }`.
