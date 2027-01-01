@@ -960,10 +960,12 @@ uv run media/scripts/srtcheck.py target/debug/rmedia --ipv6
 ```
 
 The checker sends regular and fragmented MP4 and a five-second clip to
-FFmpeg on loopback. It compares the received bytes with `rmedia extract`
-and uses PyAV to compare every decoded picture with the input. On a
-separate clip it withholds four original packets, including the last,
-and checks their retransmitted bytes, sequence numbers and timestamps.
+FFmpeg on loopback. It drops the first handshake packet, verifies each
+message carries whole TS packets within the requested byte limit, and
+compares the received bytes with `rmedia extract`. PyAV compares every
+decoded picture with the input. On a separate clip the checker withholds
+four original data packets, including the last, and checks their
+retransmitted bytes, sequence numbers and timestamps.
 Omit `--ipv6` for IPv4 alone. No external listener is needed.
 
 ## Read from a pipe, or write into one
