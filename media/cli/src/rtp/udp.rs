@@ -7,11 +7,10 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use media::rtp::{Mp2t, Sender, SenderReport};
-use media::{Container, Plan};
+use media::rtp::{Prepared, Sender, SenderReport};
 
 use super::schedule::{Action, Schedule};
-use super::{Pair, random};
+use super::{Pair, Stream, random};
 
 /// One outbound flow. Keep errors on the two UDP sockets separate.
 struct Flow {
@@ -57,6 +56,9 @@ struct Control<'a> {
     /// The RTP timestamp at the session's monotonic origin.
     initial: u32,
 
+    /// Sampling clock advertised for this stream.
+    rate: u32,
+
     /// Space for a complete compound datagram, reused between reports.
     bytes: Vec<u8>,
 }
@@ -69,7 +71,7 @@ impl Control<'_> {
         elapsed: Duration,
         last: bool,
     ) -> Result<&[u8], media::rtp::Error> {
-        let timestamp = SenderReport::rtp_at(self.initial, Mp2t::CLOCK_RATE, elapsed);
+        let timestamp = SenderReport::rtp_at(self.initial, self.rate, elapsed);
         let report = sender.report(SenderReport::ntp_from_unix(unix), timestamp, self.cname)?;
         let compound = if last { report.goodbye() } else { report };
         compound.write(&mut self.bytes)?;
@@ -93,7 +95,7 @@ fn jitter() -> io::Result<u32> {
     random().map(u32::from_be_bytes)
 }
 
-pub(super) fn send(plan: &Plan<Container>, pair: Pair, budget: u16) -> Result<(), Box<dyn Error>> {
+pub(super) fn send(stream: &Stream, pair: Pair, budget: u16) -> Result<(), Box<dyn Error>> {
     let mut sender = Sender::new(u32::from_be_bytes(random()?), u16::from_be_bytes(random()?));
     let initial = u32::from_be_bytes(random()?);
     let mut schedule = Schedule::new(jitter()?);
@@ -105,7 +107,9 @@ pub(super) fn send(plan: &Plan<Container>, pair: Pair, budget: u16) -> Result<()
         .map_err(|_| "could not encode the RTCP canonical name")?;
     let media = Flow::open(pair.media)?;
     let reports = Flow::open(pair.control)?;
+    let (_, payload, rate) = stream.mapping();
     let mut control = Control {
+        rate,
         cname: str::from_utf8(&name)?,
         initial,
         bytes: Vec::new(),
@@ -113,7 +117,7 @@ pub(super) fn send(plan: &Plan<Container>, pair: Pair, budget: u16) -> Result<()
 
     // Opening and looking ahead in the spool do not consume playback time.
     let mut origin = None;
-    plan.send_mp2t(&mut sender, initial, budget, |due, pending| {
+    let transmit = |due: Duration, pending: &Prepared<'_>| {
         let start = *origin.get_or_insert_with(Instant::now);
         loop {
             match schedule.action(start.elapsed(), due) {
@@ -126,12 +130,16 @@ pub(super) fn send(plan: &Plan<Container>, pair: Pair, budget: u16) -> Result<()
                 Action::Late => {
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
-                        "RTP delivery fell more than 100 ms behind the program clock",
+                        "RTP delivery fell more than 100 ms behind schedule",
                     ));
                 }
             }
         }
-    })?;
+    };
+    match stream {
+        Stream::Transport { plan, .. } => plan.send_mp2t(&mut sender, initial, budget, transmit)?,
+        Stream::H264(video) => video.send_h264(&mut sender, payload, initial, budget, transmit)?,
+    }
     if let Some(start) = origin {
         control
             .send(&reports, &sender, start, true)
@@ -142,6 +150,8 @@ pub(super) fn send(plan: &Plan<Container>, pair: Pair, budget: u16) -> Result<()
 
 #[cfg(test)]
 mod tests {
+    use media::rtp::Mp2t;
+
     use super::*;
 
     #[test]
@@ -155,6 +165,7 @@ mod tests {
         let mut control = Control {
             cname: "abcdefghijklmnop",
             initial: 42,
+            rate: Mp2t::CLOCK_RATE,
             bytes: Vec::new(),
         };
         let mut schedule = Schedule::new(1 << 31);

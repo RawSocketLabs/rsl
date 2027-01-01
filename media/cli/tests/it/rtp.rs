@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use media::rtp::{Mp2t, Packet};
+use media::rtp::{H264Assembler, Mp2t, Packet};
 
 use super::{folder, rejected_before_reading, rmedia, run};
 
@@ -160,6 +160,22 @@ fn a_bad_destination_or_datagram_limit_leaves_stdin_unread() {
             2,
         );
     }
+    for limit in ["0", "14", "65508"] {
+        rejected_before_reading(
+            &folder,
+            &[
+                "rtp",
+                "-",
+                "[::1]:5004",
+                "--video",
+                "--h264",
+                "--datagram-bytes",
+                limit,
+            ],
+            "error: use --datagram-bytes from 15 through 65507\n",
+            2,
+        );
+    }
     for limit in ["0", "199", "65508"] {
         rejected_before_reading(
             &folder,
@@ -262,4 +278,111 @@ fn sdp_requires_preview_and_a_valid_plan_with_a_representable_address() {
         "error: SDP cannot carry an IPv6 zone identifier\n",
         2,
     );
+}
+
+#[test]
+fn direct_video_marks_complete_pictures_and_reports_payload_octets() {
+    let (media, control) = ports();
+    let destination = media.local_addr().unwrap().to_string();
+    let args = [
+        "rtp",
+        "x264.mp4",
+        &destination,
+        "--track",
+        "0",
+        "--h264",
+        "--datagram-bytes",
+        "1200",
+    ];
+    let preview = with_watchdog(&[args.as_slice(), &["--plan"]].concat());
+    assert_eq!(preview.2, Some(0), "{preview:?}");
+    assert!(preview.0.contains("H264/90000  payload type 96"));
+    assert!(preview.0.contains("24 pictures in 90000/90000 s"));
+    assert!(preview.0.contains("starts decoding at 0/90000 s"));
+    assert!(receive(&media).is_none());
+    assert!(receive(&control).is_none());
+    assert_eq!(with_watchdog(&args), preview);
+
+    let mut receiver = H264Assembler::new(96, 1 << 20);
+    let mut identity = None;
+    let mut initial = None;
+    let mut pictures = 0_u32;
+    let mut packets = 0_u32;
+    let mut octets = 0_u32;
+    let mut kinds = Vec::new();
+    while let Some(data) = receive(&media) {
+        assert!(data.len() <= 1200);
+        let packet = Packet::decode(&data).unwrap();
+        let header = packet.header;
+        if let Some((ssrc, sequence)) = identity {
+            assert_eq!((header.ssrc, header.sequence), (ssrc, sequence));
+        }
+        identity = Some((header.ssrc, header.sequence.wrapping_add(1)));
+        let start = *initial.get_or_insert(header.timestamp);
+        assert_eq!(header.timestamp.wrapping_sub(start), 3750 * pictures);
+        let mut units = receiver.push(&packet).unwrap();
+        assert!(!units.interrupted());
+        if let Some(unit) = units.next() {
+            kinds.push(unit[0] & 31);
+            assert_eq!(units.next(), None);
+        } else {
+            assert!(!header.marker);
+        }
+        if header.marker {
+            assert_eq!(kinds[0], 9);
+            if pictures == 0 {
+                assert!(kinds.starts_with(&[9, 7, 8]));
+                assert!(kinds.contains(&5));
+            }
+            assert!(kinds.iter().any(|k| matches!(k, 1 | 5)));
+            kinds.clear();
+            pictures += 1;
+        }
+        packets += 1;
+        octets += u32::try_from(packet.payload.len()).unwrap();
+    }
+    assert_eq!(pictures, 24);
+    assert_eq!(kinds, [0_u8; 0]);
+    assert!(!receiver.reset());
+    let report = receive(&control).unwrap();
+    assert_eq!(report.len(), 64);
+    assert_eq!(&report[4..8], &identity.unwrap().0.to_be_bytes());
+    assert_eq!(&report[20..24], &packets.to_be_bytes());
+    assert_eq!(&report[24..28], &octets.to_be_bytes());
+    assert_eq!(&report[56..60], &[0x81, 203, 0, 1]);
+    assert!(receive(&control).is_none());
+}
+
+#[test]
+fn direct_sdp_selects_the_profile_from_the_chosen_video() {
+    for (file, profile) in [("talk.mp4", "640015"), ("x264.mp4", "64000a")] {
+        let (out, err, code) = with_watchdog(&[
+            "rtp",
+            file,
+            "[::1]:5004",
+            "--video",
+            "--plan",
+            "--h264",
+            "--sdp",
+            "--datagram-bytes",
+            "15",
+        ]);
+        assert_eq!((err, code), (String::new(), Some(0)));
+        assert!(out.starts_with("v=0\r\no=- "));
+        let (_, description) = out.split_once(" IN IP6 fd00::1\r\n").unwrap();
+        let expected = [
+            "s=rmedia H264",
+            "c=IN IP6 ::1",
+            "t=0 0",
+            "m=video 5004 RTP/AVP 96",
+            "b=RS:800",
+            "b=RR:0",
+            "a=rtpmap:96 H264/90000",
+            &format!("a=fmtp:96 packetization-mode=1;profile-level-id={profile}"),
+            "a=recvonly",
+            "",
+        ]
+        .join("\r\n");
+        assert_eq!(description, expected);
+    }
 }

@@ -25,7 +25,7 @@ pub(super) enum Action {
     /// Send the pending RTP datagram.
     Media,
 
-    /// The sender is too far behind the program clock.
+    /// The sender is too far behind the delivery schedule.
     Late,
 }
 

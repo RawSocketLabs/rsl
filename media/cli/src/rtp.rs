@@ -1,4 +1,4 @@
-//! One MPEG transport program over one-way RTP/AVP.
+//! One video track over one-way RTP/AVP.
 
 mod schedule;
 mod udp;
@@ -10,13 +10,13 @@ use std::process::ExitCode;
 
 use clap::Args;
 use crypto::RandomSource;
-use media::rtp::Mp2t;
-use media::{Container, Kind, Plain};
+use media::rtp::{H264, Mp2t};
+use media::{AvcStream, Container, Kind, Plain, Plan};
 use os_random::OsRandom;
 
 use crate::files::{Files, Place};
 
-/// Send one H.264 video track as MPEG-TS over RTP and UDP
+/// Send one H.264 video track over RTP and UDP, in MPEG-TS by default
 ///
 /// For loopback or a provisioned one-way unicast link. RTP is sent in
 /// the clear, with sender reports on the next port and no feedback or
@@ -31,13 +31,12 @@ pub(crate) struct Rtp {
     /// A numeric unicast destination with an even RTP port, such as 127.0.0.1:5004
     destination: SocketAddr,
 
-    /// Use the only video track
-    #[arg(long, conflicts_with = "track", required_unless_present = "track")]
-    video: bool,
+    #[command(flatten)]
+    tracks: Tracks,
 
-    /// Select a video track by its number from inspect
-    #[arg(long, value_name = "NUMBER")]
-    track: Option<u32>,
+    /// Send H.264 directly in packetization mode 1 with payload type 96
+    #[arg(long)]
+    h264: bool,
 
     /// Maximum RTP bytes per datagram, including the RTP header but excluding UDP and IP
     #[arg(long, default_value_t = 1328, value_name = "BYTES")]
@@ -50,6 +49,43 @@ pub(crate) struct Rtp {
     /// With --plan, write only a receiver's SDP description to standard output
     #[arg(long, requires = "plan")]
     sdp: bool,
+}
+
+/// Exactly one source track, chosen by kind or index.
+#[derive(Args)]
+struct Tracks {
+    /// Use the only video track
+    #[arg(long, conflicts_with = "track", required_unless_present = "track")]
+    video: bool,
+
+    /// Select a video track by its number from inspect
+    #[arg(long, value_name = "NUMBER")]
+    track: Option<u32>,
+}
+
+/// The same prepared stream supplies the description, preview and sender.
+enum Stream {
+    /// A single-program MPEG transport.
+    Transport {
+        /// Complete prepared program and timing.
+        plan: Box<Plan<Container>>,
+
+        /// Selected source track.
+        track: u32,
+    },
+
+    /// Direct video with parameter sets repeated in-band.
+    H264(AvcStream),
+}
+
+impl Stream {
+    /// Encoding name, payload type and sampling rate advertised in SDP.
+    const fn mapping(&self) -> (&'static str, u8, u32) {
+        match self {
+            Self::Transport { .. } => ("MP2T", Mp2t::PAYLOAD_TYPE, Mp2t::CLOCK_RATE),
+            Self::H264(_) => ("H264", 96, H264::CLOCK_RATE),
+        }
+    }
 }
 
 /// A unicast destination with separate RTP and RTCP ports.
@@ -88,7 +124,7 @@ impl Pair {
     /// data sink. The origin uses a private placeholder and a fresh session
     /// identifier, so creating the description needs no interface lookup.
     //~ models rfc8866#5.2
-    fn sdp(self, id: u64) -> String {
+    fn sdp(self, id: u64, stream: &Stream) -> String {
         let (family, origin) = if self.media.is_ipv4() {
             ("IP4", "10.0.0.1")
         } else {
@@ -96,20 +132,28 @@ impl Pair {
         };
         let ip = self.media.ip();
         let port = self.media.port();
-        let payload = Mp2t::PAYLOAD_TYPE;
-        let rate = Mp2t::CLOCK_RATE;
+        let (encoding, payload, rate) = stream.mapping();
+        let parameters = match stream {
+            Stream::Transport { .. } => String::new(),
+            Stream::H264(video) => {
+                let [profile, constraints, level] = video.profile_level_id();
+                format!(
+                    "a=fmtp:{payload} packetization-mode=1;profile-level-id={profile:02x}{constraints:02x}{level:02x}\r\n"
+                )
+            }
+        };
         let bandwidth = schedule::SENDER_BPS;
         format!(
             "v=0\r\n\
              o=- {id} 0 IN {family} {origin}\r\n\
-             s=rmedia MP2T\r\n\
+             s=rmedia {encoding}\r\n\
              c=IN {family} {ip}\r\n\
              t=0 0\r\n\
              m=video {port} RTP/AVP {payload}\r\n\
              b=RS:{bandwidth}\r\n\
              b=RR:0\r\n\
-             a=rtpmap:{payload} MP2T/{rate}\r\n\
-             a=recvonly\r\n"
+             a=rtpmap:{payload} {encoding}/{rate}\r\n\
+             {parameters}a=recvonly\r\n"
         )
     }
 }
@@ -123,37 +167,50 @@ impl Rtp {
             return Err(Files::wrong("SDP cannot carry an IPv6 zone identifier"));
         }
         let pair = Pair::new(self.destination)?;
-        let packets = Mp2t::capacity(usize::from(self.datagram_bytes));
-        if packets == 0 || self.datagram_bytes > 65_507 {
-            return Err(Files::wrong("use --datagram-bytes from 200 through 65507"));
+        let minimum = if self.h264 {
+            H264::MIN_DATAGRAM_BYTES
+        } else {
+            200
+        };
+        if !(minimum..=65_507).contains(&self.datagram_bytes) {
+            return Err(Files::wrong(&format!(
+                "use --datagram-bytes from {minimum} through 65507"
+            )));
         }
 
         let source = self.file.open_tracks(None)?;
-        let selected = if self.video {
+        let selected = if self.tracks.video {
             source.only(Kind::Video)
         } else {
-            source.keep(self.track)
+            source.keep(self.tracks.track)
         };
-        let plan = selected.plan_as(Container::MpegTs)?;
-        let [track] = plan.tracks() else {
-            return Err("RTP needs one H.264 track".into());
+        let stream = if self.h264 {
+            Stream::H264(selected.prepare_h264()?)
+        } else {
+            let plan = selected.plan_as(Container::MpegTs)?;
+            let &[track] = plan.tracks() else {
+                return Err("RTP needs one H.264 track".into());
+            };
+            Stream::Transport {
+                plan: Box::new(plan),
+                track,
+            }
         };
         if self.sdp {
             // Keep the decimal identifier in the signed 64-bit range for players.
             let id = u64::from_be_bytes(random()?) >> 1;
-            out.write_all(pair.sdp(id).as_bytes())?;
+            out.write_all(pair.sdp(id, &stream).as_bytes())?;
             return Ok(ExitCode::SUCCESS);
         }
         if !self.plan {
-            udp::send(&plan, pair, self.datagram_bytes)?;
+            udp::send(&stream, pair, self.datagram_bytes)?;
         }
 
+        let (encoding, payload, rate) = stream.mapping();
         writeln!(
             out,
-            "RTP  {}  MP2T/{}  payload type {}",
-            pair.media,
-            Mp2t::CLOCK_RATE,
-            Mp2t::PAYLOAD_TYPE
+            "RTP  {}  {encoding}/{rate}  payload type {payload}",
+            pair.media
         )?;
         writeln!(
             out,
@@ -161,22 +218,43 @@ impl Rtp {
             pair.control,
             schedule::SENDER_BPS
         )?;
-        let unit = if packets == 1 { "packet" } else { "packets" };
-        writeln!(
-            out,
-            "up to {packets} transport {unit} per datagram ({}-byte limit)",
-            self.datagram_bytes
-        )?;
         let name = source
             .path()
             .map_or_else(|| "piped input".into(), |path| path.to_string_lossy());
-        writeln!(
-            out,
-            "copies H.264 track {track} of {} into {} bytes of MPEG-TS",
-            Plain(&name),
-            plan.result().size()
-        )?;
-        for caveat in plan.caveats() {
+        let limit = self.datagram_bytes;
+        let caveats = match &stream {
+            Stream::Transport { plan, track } => {
+                let packets = Mp2t::capacity(usize::from(limit));
+                let unit = if packets == 1 { "packet" } else { "packets" };
+                writeln!(
+                    out,
+                    "up to {packets} transport {unit} per datagram ({limit}-byte limit)"
+                )?;
+                writeln!(
+                    out,
+                    "copies H.264 track {track} of {} into {} bytes of MPEG-TS",
+                    Plain(&name),
+                    plan.result().size()
+                )?;
+                plan.caveats()
+            }
+            Stream::H264(video) => {
+                writeln!(
+                    out,
+                    "single NAL units and FU-A fragments ({limit}-byte limit)"
+                )?;
+                writeln!(
+                    out,
+                    "copies H.264 track {} of {} directly, {} pictures in {}/90000 s",
+                    video.track(),
+                    Plain(&name),
+                    video.pictures(),
+                    video.duration_ticks()
+                )?;
+                video.caveats()
+            }
+        };
+        for caveat in caveats {
             writeln!(out, "{caveat}")?;
         }
         Ok(ExitCode::SUCCESS)

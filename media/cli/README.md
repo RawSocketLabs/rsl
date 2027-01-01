@@ -439,6 +439,7 @@ on every selected audio and video sink for the non-HEVC clips. Omit that option 
 Preview a one-way stream to a local player. This prepares the entire transport stream on
 temporary disk and shows the addresses, packet budget, timestamp shift and metadata losses.
 The preview opens no socket. Saved JSON jobs only cover files and directories.
+The default payload is MPEG-TS. For an `H264/90000` receiver, [send H.264 directly](#send-h264-directly).
 
 ```console
 $ rmedia rtp talk.mp4 127.0.0.1:5004 --video --plan
@@ -470,14 +471,53 @@ rmedia rtp talk.mp4 127.0.0.1:5004 --video
 - Supply a numeric unicast address and an even RTP port from 2 through 65534. IPv6 uses
   brackets, as in `[::1]:5004`. The next port carries RTCP sender reports, a random
   per-session canonical name and a final BYE. Both source ports are ephemeral.
-- Set `--datagram-bytes` to fit the path after IP and UDP headers. The range is 200 to
-  65507. The default fits a 12-byte RTP header and seven whole 188-byte transport packets.
+- Set `--datagram-bytes` to fit the path after IP and UDP headers. MPEG-TS accepts 200 to
+  65507 bytes. The default fits a 12-byte RTP header and seven whole 188-byte transport packets.
   A program clock reference starts a new datagram, so many packets are smaller.
 - Use loopback or a provisioned link with capacity for the stream. This is cleartext
   RTP/AVP without receiver feedback, congestion control, collision handling or retries.
   The scheduler stops before sending a pending RTP datagram more than 100 ms late.
   A full local socket buffer also stops the stream. A successful send means the local
   socket accepted the data. Earlier datagrams can arrive even if a later send fails.
+
+### Send H.264 directly
+
+Use `--h264` for players that expect H.264 NAL units over RTP. The receiver needs payload type
+96 at 90 kHz and packetization mode 1. Start with a preview.
+
+```console
+$ rmedia rtp talk.mp4 127.0.0.1:5004 --video --h264 --plan
+RTP  127.0.0.1:5004  H264/90000  payload type 96
+RTCP  127.0.0.1:5005  sender 800 bit/s  receiver 0 bit/s
+single NAL units and FU-A fragments (1328-byte limit)
+copies H.264 track 0 of talk.mp4 directly, 60 pictures in 180180/90000 s
+not copied: pasp (1)
+not copied: ©nam (1)
+track 0 starts decoding at 0/90000 s (was 0/30000 s) and playing at 6006/90000 s
+```
+
+Start this receiver and then run the sender in another terminal.
+
+```sh
+gst-launch-1.0 udpsrc address=127.0.0.1 port=5004 \
+  caps='application/x-rtp,media=video,clock-rate=90000,encoding-name=H264,payload=96,packetization-mode=(string)1' \
+  ! rtpjitterbuffer ! rtph264depay ! h264parse ! decodebin ! videoconvert ! autovideosink
+```
+
+```sh
+rmedia rtp talk.mp4 127.0.0.1:5004 --video --h264
+```
+
+The sender prepares one full MP4 or MOV `avc1` track on temporary disk and checks the
+picture boundaries and parameter sets. It starts on an IDR and repeats the parameter
+sets before every IDR. The decode clock starts at zero. Delivery follows decode order
+while each RTP timestamp gives the picture's presentation time, so B-frames can move
+the timestamp backwards. The marker ends the picture. There is no transport-stream
+clock lead or 700 ms limit on frame intervals. Timestamps must still fit 90 kHz exactly.
+
+For this mode `--datagram-bytes` accepts 15 to 65507 bytes. A larger NAL is split
+across datagrams. Packets are paced by position within the picture over at most
+50 ms. The same one-way network and timing limits apply to both modes.
 
 ### Give a player an SDP file
 
@@ -491,8 +531,12 @@ gst-launch-1.0 filesrc location=receive.sdp ! application/sdp ! sdpdemux rtcp-mo
   ! rtpmp2tdepay ! tsdemux ! h264parse ! decodebin ! videoconvert ! autovideosink
 ```
 
+For direct video add `--h264` to both the preview and the sender command. Use
+`rtph264depay` in place of `rtpmp2tdepay ! tsdemux`. The description advertises
+payload type 96 and the track's profile, constraints and level. Parameter sets travel in-band.
+
 Use the same address, port and track when sending from a second terminal. The file
-describes the receiving endpoint with `a=recvonly`, payload type 33, a 90 kHz clock,
+describes the receiving endpoint with `a=recvonly`, payload type 33 for MPEG-TS, a 90 kHz clock,
 800 bit/s for sender reports and zero receiver bandwidth. The port pair is implicit.
 There is no scheduled start or stop. Each export uses a fresh session ID and a private
 placeholder origin to keep the sending host and username out of the description.
@@ -1215,6 +1259,7 @@ what the file only says from what was worked out from its frames.
 |---|---|
 | `ffprobe -show_programs -of json news.ts` | `rmedia inspect news.ts --json` |
 | `ffmpeg -i talk.mp4 -map 0:v:0 -c copy -f mpegts video.ts` | `rmedia extract talk.mp4 video.ts --track 0` |
+| `ffmpeg -re -i talk.mp4 -map 0:v:0 -c copy -f rtp rtp://127.0.0.1:5004` | `rmedia rtp talk.mp4 127.0.0.1:5004 --video --h264` |
 | `ffmpeg -re -i talk.mp4 -map 0:v:0 -c copy -f rtp_mpegts rtp://127.0.0.1:5004` | `rmedia rtp talk.mp4 127.0.0.1:5004 --video` |
 | `ffmpeg -i news.ts -map 0:0 -c copy -f data video.h264` | `rmedia extract news.ts video.h264 --track 0 --elementary` |
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.mp4 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 2:00` |
