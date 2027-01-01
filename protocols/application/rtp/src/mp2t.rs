@@ -109,6 +109,7 @@ impl<'a> Mp2t<'a> {
             Self::PAYLOAD_TYPE,
             self.timestamp,
             self.discontinuity,
+            &[],
             self.payload,
             out,
         )

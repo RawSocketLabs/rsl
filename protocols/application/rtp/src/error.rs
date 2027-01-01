@@ -48,6 +48,21 @@ pub enum Error {
     /// Extension byte count is not a whole number of words fitting in 16 bits.
     ExtensionSize(usize),
 
+    /// Missing NAL header or fragment header.
+    H264Header,
+
+    /// A NAL or packet type outside the non-interleaved mapping.
+    H264Type(u8),
+
+    /// Invalid aggregation indicator or member at this RTP payload offset.
+    H264Aggregate(usize),
+
+    /// A fragmentation unit has both start and end set.
+    H264Fragment,
+
+    /// The RTP datagram budget cannot carry this NAL or a fragment.
+    H264Budget(u16),
+
     /// The sender's canonical name must take 1 through 255 UTF-8 bytes.
     CnameLength(usize),
 
@@ -80,6 +95,15 @@ impl fmt::Display for Error {
             }
             Self::ExtensionSize(n) => {
                 write!(f, "{n} bytes do not fit the RTP extension word count")
+            }
+            Self::H264Header => f.write_str("incomplete H.264 payload header"),
+            Self::H264Type(kind) => {
+                write!(f, "unexpected H.264 type {kind} in non-interleaved mode")
+            }
+            Self::H264Aggregate(at) => write!(f, "invalid H.264 STAP-A at payload offset {at}"),
+            Self::H264Fragment => f.write_str("H.264 FU-A cannot both start and end a NAL"),
+            Self::H264Budget(n) => {
+                write!(f, "{n} bytes cannot carry the H.264 packet or a fragment")
             }
             Self::CnameLength(n) => write!(f, "RTCP CNAME must have 1 to 255 bytes, got {n}"),
             Self::Capacity => f.write_str("RTP packet is too large for its output buffer"),

@@ -66,18 +66,31 @@ impl Sender {
         payload_type: u8,
         timestamp: u32,
         marker: bool,
+        prefix: &[u8],
         payload: &[u8],
         out: &'a mut Vec<u8>,
     ) -> Result<Prepared<'a>, Error> {
         let header = Header::new(payload_type, self.sequence, timestamp, self.ssrc).marked(marker);
-        let octets = u32::try_from(payload.len()).map_err(|_| Error::Capacity)?;
-        let packet = Packet::new(header, payload);
+        let length = prefix
+            .len()
+            .checked_add(payload.len())
+            .ok_or(Error::Capacity)?;
+        let octets = u32::try_from(length).map_err(|_| Error::Capacity)?;
+        let packet = Packet::new(header, prefix);
         packet.check_v2()?;
+
+        // Reserve the whole datagram before serializing the fixed header
+        // and any payload prefix. Copy the borrowed media once.
+        let n = Header::SIZE.checked_add(length).ok_or(Error::Capacity)?;
+        out.try_reserve(n.saturating_sub(out.len()))
+            .map_err(|_| Error::Capacity)?;
         packet.write(out)?;
+        out.extend_from_slice(payload);
         Ok(Prepared {
             sender: self,
             bytes: out,
             octets,
+            advance: None,
         })
     }
 }
@@ -96,9 +109,17 @@ pub struct Prepared<'a> {
 
     /// Number of bytes to add to the sender's octet count.
     octets: u32,
+
+    /// A packetizer's cursor and its next position after successful delivery.
+    advance: Option<(&'a mut usize, usize)>,
 }
 
-impl Prepared<'_> {
+impl<'a> Prepared<'a> {
+    pub(crate) fn advancing(mut self, cursor: &'a mut usize, next: usize) -> Self {
+        self.advance = Some((cursor, next));
+        self
+    }
+
     /// The data for one complete datagram.
     #[must_use]
     pub const fn bytes(&self) -> &[u8] {
@@ -114,6 +135,9 @@ impl Prepared<'_> {
 
     /// Confirm successful transmission exactly once.
     pub fn sent(self) {
+        if let Some((cursor, next)) = self.advance {
+            *cursor = next;
+        }
         self.sender.sequence = self.sender.sequence.wrapping_add(1);
         self.sender.packets = self.sender.packets.wrapping_add(1);
         self.sender.octets = self.sender.octets.wrapping_add(self.octets);
@@ -134,7 +158,7 @@ mod tests {
         assert_eq!(&out[20..24], &u32::MAX.to_be_bytes());
         assert_eq!(&out[24..28], &(u32::MAX - 2).to_be_bytes());
         sender
-            .prepare(96, 0, false, &[7; 5], &mut out)
+            .prepare(96, 0, false, &[], &[7; 5], &mut out)
             .unwrap()
             .sent();
         assert_eq!(sender.next_sequence(), 45);

@@ -68,6 +68,44 @@ clock jumps. Sequence wrap, timestamp wrap and picture boundaries need no
 marker. The mapper checks lengths and sync bytes, leaving transport header
 and program validation to the MPEG-TS reader.
 
+## Send H.264 without a transport stream
+
+Negotiate [non-interleaved mode](https://www.rfc-editor.org/rfc/rfc6184#section-6.3)
+(`packetization-mode=1`) and a payload type with the receiver. Pass each NAL
+in decoding order, starting with its header, without a start code or length.
+Use the picture's 90 kHz sampling timestamp for all its NAL units. Timestamp
+order can differ from packet order for B pictures.
+
+```rust
+use rtp::{H264, Packet, Sender};
+
+// A synthetic NAL and a tiny budget to demonstrate fragmentation.
+let nal = [0x65, 1, 2, 3, 4, 5, 6, 7, 8];
+let mut sender = Sender::new(42, 1800);
+let mut bytes = Vec::new();
+let mut packets = sender.h264(96, 7200, &nal, true, 17)?;
+while let Some(pending) = packets.prepare(&mut bytes)? {
+    let packet = Packet::decode(pending.bytes())?;
+    assert!(matches!(H264::read(&packet, 96)?, H264::FuA { .. }));
+    // Pass pending.bytes() to the transport. Only confirm a successful send.
+    pending.sent();
+}
+assert_eq!(sender.packet_count(), 3);
+assert_eq!(sender.octet_count(), 14);
+# Ok::<(), rtp::Error>(())
+```
+
+Set the fourth argument to `true` only on the last NAL in the access unit.
+A NAL that fits travels whole. Larger units use FU-A. Retrying a dropped
+packet on the same packetizer keeps the sequence number and payload.
+Dropping the entire packetizer ends the attempt for that NAL.
+
+`H264::read` also accepts STAP-A and checks the whole aggregate before
+`units()` exposes its members. A receiver must assemble fragments in sequence
+order, including empty fragments, and discard incomplete NAL units on loss.
+A marker alone cannot establish that all fragments arrived. Use
+`Packet::decode` for the exact bytes of other mappings and malformed payloads.
+
 ## Send a control report
 
 After sending media, use `Sender::report` to write a compound RTCP datagram

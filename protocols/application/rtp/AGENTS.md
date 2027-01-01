@@ -14,6 +14,9 @@ and RFC 3551 §6. [`Sender`](src/sender.rs) commits the sequence and
 report counters only when the caller confirms transmission.
 [`Sender::report`](src/report.rs) writes a compound SR, SDES CNAME and
 optional BYE for an active sender with no reception blocks (RFC 3550 §6).
+[`H264::read`](src/h264.rs) checks single NAL, STAP-A and FU-A in RFC 6184 mode 1.
+[`Sender::h264`](src/h264/send.rs) prepares singles and FU-A. Only `Prepared::sent`
+advances the fragmentation cursor. No decoding or interleaving is involved.
 It is `no_std + alloc`, forbids unsafe code and has no features, socket,
 timer, random generator, packet injection or session manager. Callers separate
 media and control traffic and supply packet boundaries.
@@ -37,4 +40,5 @@ media and control traffic and supply packet boundaries.
 vectors](tests/contract.rs), and [truncation, limits and round trips](tests/adversarial.rs).
 [MP2T tests](tests/mp2t.rs) cover datagram budgets, clock jumps, abandoned
 attempts and wraparound. [Control tests](tests/report.rs) exercise the
-clock conversions, compound lengths and in-flight counts. Keep the codec independent of I/O and host byte order.
+clock conversions, compound lengths and in-flight counts. [H.264 tests](tests/h264.rs)
+cover aggregation, failure, retry and fragmentation budgets. Keep the codec independent of I/O and host byte order.
