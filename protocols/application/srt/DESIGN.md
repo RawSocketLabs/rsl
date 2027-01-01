@@ -77,7 +77,10 @@ Keep a consecutive prefix of outstanding packets in a rotating queue.
 An acknowledgment can remove only a prefix. Reuse retired slots for new
 data. The smaller flow window bounds the queue to at most 8192 packets
 of at most 1456 payload bytes each. A light ACK advances the sequence
-without advertising fresh space. A full ACK also needs an immediate
+without advertising fresh space. Subtract the released slots from the
+advertised free space before limiting new sends by the flow window. A
+full ACK overtaken within the last window still receives a reply, but
+cannot restore old credit or timing. A full ACK needs an immediate
 ACKACK with the matching serial. At the same sequence position, compare
 wrapping peer timestamps across small and full ACKs. Break ties with the
 full ACK serial. Check expiry before applying feedback.

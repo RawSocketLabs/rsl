@@ -108,7 +108,7 @@ pub struct Sender {
     /// Outstanding packets and pending retransmission requests.
     window: Window,
 
-    /// Receiver flow window after applying current credit.
+    /// Advertised receiver space, before applying the flight cap.
     credit: u32,
 
     /// Freshest flow credit report at the current cumulative position.
@@ -177,7 +177,8 @@ impl Sender {
     /// repair is queued, handle feedback and timers before trying again.
     #[must_use]
     pub fn send_at(&self) -> Option<Duration> {
-        (self.in_flight() < self.credit as usize && !self.window.has_repairs())
+        let limit = self.connection.window.min(self.credit);
+        (self.in_flight() < limit as usize && !self.window.has_repairs())
             .then_some(self.pacing.next)
     }
 
@@ -268,6 +269,16 @@ impl Sender {
                 }
                 let before = self.in_flight();
                 if !self.window.acknowledge(ack.next_sequence()) {
+                    // A faster light ACK can overtake a full one. Answer the
+                    // recent full ACK without reviving stale measurements.
+                    if matches!(ack, Ack::Full { .. })
+                        && self
+                            .window
+                            .retired(ack.next_sequence(), self.connection.window)
+                    {
+                        self.last_output = now;
+                        return Ok(Some(self.connection.signal(now, control::ACK_ACK, info)));
+                    }
                     return Ok(None);
                 }
                 let released = before - self.in_flight();
@@ -290,7 +301,7 @@ impl Sender {
                             serial: matches!(ack, Ack::Full { .. }).then_some(info),
                         };
                         if self.last_ack.is_none_or(|last| report.newer_than(last)) {
-                            self.credit = self.connection.window.min(m.available);
+                            self.credit = m.available;
                             self.recovery.sample(m.rtt);
                             self.last_ack = Some(report);
                         }

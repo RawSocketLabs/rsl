@@ -373,3 +373,44 @@ fn measured_round_trip_and_consecutive_timeouts_control_retries() {
     assert!(ack(&mut s, 700, 3, &full(FIRST + 2, 8)).is_some());
     assert_eq!(s.in_flight(), 0);
 }
+
+#[test]
+fn light_ack_consumes_advertised_space_before_the_flight_cap() {
+    let mut s = Connection {
+        window: 2,
+        ..connection()
+    }
+    .sender();
+    assert!(ack(&mut s, 0, 1, &full(FIRST, 4)).is_some());
+    send(&mut s, 1, 1);
+    send(&mut s, 2, 2);
+    assert!(s.send_at().is_none());
+    assert_eq!(ack(&mut s, 3, 0, &(FIRST + 2).to_be_bytes()), None);
+    send(&mut s, 4, 3);
+    send(&mut s, 5, 4);
+    assert!(s.send_at().is_none());
+}
+
+#[test]
+fn answer_overtaken_full_ack_without_applying_old_credit_across_wrap() {
+    let mut s = Connection {
+        initial: MASK - 1,
+        window: 3,
+        ..connection()
+    }
+    .sender();
+    send(&mut s, 0, 1);
+    send(&mut s, 1, 2);
+    assert_eq!(ack(&mut s, 2, 0, &0u32.to_be_bytes()), None);
+    let late = full(MASK, 0);
+    assert_eq!(
+        ack(&mut s, 3, 8, &late),
+        Some(Packet::control(control::ACK_ACK, 8, 3000, PEER, &[0; 4]))
+    );
+    assert!(s.send_at().is_some());
+    assert_eq!(s.in_flight(), 0);
+    assert_eq!(ack(&mut s, 4, 7, &full(MASK - 2, 9)), None);
+    assert_eq!(ack(&mut s, 5, 9, &full(u32::MAX, 9)), None);
+    send(&mut s, 6, 3);
+    assert!(s.send_at().is_none());
+}

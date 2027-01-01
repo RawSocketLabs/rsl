@@ -60,6 +60,9 @@ pub(super) struct Window {
     /// Length of the outstanding prefix.
     active: usize,
 
+    /// Number of retired positions since the handshake, saturating.
+    retired: u32,
+
     /// Sequence for the next new packet.
     next: u32,
 
@@ -81,6 +84,7 @@ impl Window {
         Self {
             slots: VecDeque::new(),
             active: 0,
+            retired: 0,
             next: initial,
             number: 1,
             queued: 0,
@@ -154,9 +158,18 @@ impl Window {
             self.queued -= usize::from(slot.requested);
             self.slots.push_back(slot);
         }
+        self.retired = self
+            .retired
+            .saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
         self.active -= count;
         self.scan = self.scan.saturating_sub(count);
         true
+    }
+
+    /// A cumulative position already passed within the previous window.
+    pub(super) fn retired(&self, next: u32, window: u32) -> bool {
+        let behind = self.base().wrapping_sub(next) & MASK;
+        next <= MASK && behind != 0 && behind <= self.retired.min(window)
     }
 
     /// Check the whole report before mutating any slot. Clip to the send
