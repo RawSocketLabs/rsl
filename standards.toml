@@ -19,6 +19,7 @@ dash-if-timing = "2024-10-24"
 ebu-tech3306 = "2009-07"
 etsi-ts-103-285 = "1.4.1"
 etsi-ts-126-244 = "19.1.0"
+etsi-ts-126-245 = "19.0.0"
 icc-1 = "2022"
 ietf-cellar-codec = "22"
 ietf-sharabayko-srt = "01"
@@ -341,6 +342,12 @@ title = "3GPP file format; describes the MP4 boxes tfdt and sidx"
 access = "open"
 url = "https://www.etsi.org/deliver/etsi_ts/126200_126299/126244/19.01.00_60/ts_126244v190100p.pdf"
 sha256 = "f49854d57738470369db50f74fecd3ea197e96289c957e2d12f8ac692b38afc9"
+
+[document.etsi-ts-126-245]
+title = "3GPP timed text format for tx3g tracks"
+access = "open"
+url = "https://www.etsi.org/deliver/etsi_ts/126200_126299/126245/19.00.00_60/ts_126245v190000p.pdf"
+sha256 = "2265bd7f28d352385d2c16ca880d2c5d0e9a654840cd70b9824719dc3f9b9e1d"
 
 [document.ms-riff]
 title = "Multimedia Programming Interface and Data Specifications 1.0 (RIFF and WAVE)"
