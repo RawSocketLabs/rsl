@@ -164,6 +164,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn opus_reports_advance_on_the_audio_clock() {
+        let sender = Sender::new(7, 8);
+        let mut control = Control {
+            cname: "abcdefghijklmnop",
+            initial: u32::MAX - 2000,
+            rate: media::OpusStream::CLOCK_RATE,
+            bytes: Vec::new(),
+        };
+        let elapsed = Duration::from_millis(110);
+        let stamp = control.initial.wrapping_add(5280);
+        let packet = control.encode(&sender, elapsed, elapsed, true).unwrap();
+        assert_eq!(&packet[16..20], &stamp.to_be_bytes());
+    }
+
+    #[test]
     fn a_periodic_report_excludes_the_packet_waiting_at_its_deadline() {
         let mut sender = Sender::new(7, 123);
         let mut data = Vec::new();

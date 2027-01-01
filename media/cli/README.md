@@ -569,7 +569,7 @@ in one datagram along with its 12-byte RTP header. The preview shows the minimum
 
 Add `--sdp` to the preview to write a standalone receiver configuration. Only the SDP
 goes to standard output. Redirect it to a separate file and start the receiver before
-sending. The ordinary `--plan` shows any metadata losses.
+sending. Use the ordinary `--plan` to see video metadata losses or the number of hidden audio samples.
 
 ```sh
 rmedia rtp talk.mp4 127.0.0.1:5004 --video --plan --sdp > receive.sdp

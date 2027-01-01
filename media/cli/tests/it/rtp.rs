@@ -472,6 +472,12 @@ fn opus_previews_both_trims_and_requires_consent_before_sending() {
 #[test]
 fn opus_and_video_options_cannot_be_mixed() {
     let args = ["rtp", "talk.mp4", "[::1]:5004", "--plan"];
+    let error = run(&[args.as_slice(), &["--include-trimmed"]].concat());
+    assert_eq!(error.2, Some(2));
+    assert!(
+        error.1.contains("--opus") && !error.1.contains("--video"),
+        "{error:?}"
+    );
     for flags in [
         &["--opus", "--h264"][..],
         &["--opus", "--video"],

@@ -70,7 +70,7 @@ struct Payload {
 #[derive(Args)]
 struct Tracks {
     /// Use the only video track
-    #[arg(long, conflicts_with = "track", required_unless_present_any = ["track", "opus"])]
+    #[arg(long, conflicts_with = "track", required_unless_present_any = ["track", "opus", "include_trimmed"])]
     video: bool,
 
     /// Select the track by its number from inspect
