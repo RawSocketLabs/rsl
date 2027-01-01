@@ -54,13 +54,9 @@ def expand(template, first, count):
     return lengths
 
 
-def timeline(xml, pictures, packets):
-    """Expand S@r and compare each boundary with the source clock."""
-    mpd = ET.fromstring(xml)
-    assert mpd.tag == NS + "MPD" and mpd.attrib["type"] == "static"
-    period, = mpd.findall(NS + "Period")
-    assert period.attrib["start"] == "PT0S"
-    adaptation, = period.findall(NS + "AdaptationSet")
+def video_files(output, adaptation, pictures, packets, resources):
+    """Check the complete video timeline even if audio shortens the Period."""
+    assert len(pictures) == len(packets)
     representation, = adaptation.findall(NS + "Representation")
     template, = representation.findall(NS + "SegmentTemplate")
     assert template.attrib["media"] == "$Number$.m4s"
@@ -75,14 +71,27 @@ def timeline(xml, pictures, packets):
     assert int(adaptation.attrib["width"]) == width
     assert int(adaptation.attrib["height"]) == height
     total = frame * len(pictures)
-    duration = period.attrib["duration"]
-    assert duration == mpd.attrib["mediaPresentationDuration"]
-    assert duration.startswith("PT") and duration.endswith("S")
-    assert Fraction(duration[2:-1]) == Fraction(int(total * 10**9), 10**9)
-
     lengths = expand(template, offset, len(pictures))
     assert sum(lengths) == total
-    return lengths, int(representation.attrib["bandwidth"])
+    bandwidth = int(representation.attrib["bandwidth"])
+    init = (output / "init.mp4").read_bytes()
+    resources["/init.mp4"] = (init, "video/mp4")
+    pos = peak = 0
+    for i, duration in enumerate(lengths, 1):
+        name = f"{i}.m4s"
+        part = (output / name).read_bytes()
+        resources["/" + name] = (part, "video/iso.segment")
+        peak = max(peak, ceil(8 * len(part) / duration))
+
+        # Fresh MP4 demuxer and decoder, with no state from earlier files.
+        frames, _, _, split = decode(io.BytesIO(init + part))
+        end = pos + len(frames)
+        assert frames == pictures[pos:end], ("segment pictures", i)
+        assert split["video"] == packets[pos:end], ("segment packets", i)
+        assert sum(p[3] for p in split["video"]) == duration, ("segment duration", i)
+        pos = end
+    assert peak == bandwidth and pos == len(pictures)
+    return lengths
 
 
 def probe(url, packets, selector=None):
@@ -146,29 +155,19 @@ def check(source, output, use_gst, python):
     start = streams["video"][0][1]
     packets = [(pts - start, dts - start, digest, duration)
                for pts, dts, digest, duration in streams["video"]]
-    assert len(pictures) == len(packets)
     xml = (output / "index.mpd").read_bytes()
-    init = (output / "init.mp4").read_bytes()
-    lengths, bandwidth = timeline(xml, pictures, packets)
-    resources = {
-        "/index.mpd": (xml, "application/dash+xml"),
-        "/init.mp4": (init, "video/mp4"),
-    }
-    pos = peak = 0
-    for i, duration in enumerate(lengths, 1):
-        name = f"{i}.m4s"
-        part = (output / name).read_bytes()
-        resources["/" + name] = (part, "video/iso.segment")
-        peak = max(peak, ceil(8 * len(part) / duration))
-
-        # Fresh MP4 demuxer and decoder, with no state from earlier files.
-        frames, _, _, split = decode(io.BytesIO(init + part))
-        end = pos + len(frames)
-        assert frames == pictures[pos:end], ("segment pictures", i)
-        assert split["video"] == packets[pos:end], ("segment packets", i)
-        assert sum(p[3] for p in split["video"]) == duration, ("segment duration", i)
-        pos = end
-    assert peak == bandwidth and pos == len(pictures)
+    mpd = ET.fromstring(xml)
+    assert mpd.tag == NS + "MPD" and mpd.attrib["type"] == "static"
+    period, = mpd.findall(NS + "Period")
+    assert period.attrib["start"] == "PT0S"
+    adaptation, = period.findall(NS + "AdaptationSet")
+    resources = {"/index.mpd": (xml, "application/dash+xml")}
+    lengths = video_files(output, adaptation, pictures, packets, resources)
+    total = sum(lengths)
+    duration = period.attrib["duration"]
+    assert duration == mpd.attrib["mediaPresentationDuration"]
+    assert duration.startswith("PT") and duration.endswith("S")
+    assert Fraction(duration[2:-1]) == Fraction(int(total * 10**9), 10**9)
     assert set(resources) == {"/" + p.name for p in output.iterdir()}
     with serve(resources, "/index.mpd") as (url, _):
         probe(url, packets)
@@ -184,16 +183,16 @@ def pcm(source, rate):
         return np.concatenate([channels(frame, rate) for frame in reader.decode(audio=0)], axis=1)
 
 
-def gst_audio(url, heard):
+def gst_audio(url, heard, available):
     """A player may return the entire last AAC frame. Compare the audible interval."""
-    sink = "audioconvert ! capsfilter caps=audio/x-raw,format=F32LE ! fdsink fd=1 sync=false"
+    sink = "audioconvert ! capsfilter caps=audio/x-raw,format=F32LE,layout=interleaved ! fdsink fd=1 sync=false"
     data = subprocess.run([
         "gst-launch-1.0", "-q", "playbin3", f"uri={url}",
         "audio-sink=" + sink, "video-sink=fakesink sync=false",
     ], capture_output=True, timeout=30, check=True).stdout
     count, samples = heard.shape
     actual = np.frombuffer(data, dtype="<f4").reshape(-1, count).T
-    assert samples <= actual.shape[1] < samples + 1024, (samples, actual.shape)
+    assert samples <= actual.shape[1] <= available, (samples, actual.shape, available)
     np.testing.assert_allclose(heard, actual[:, :samples], rtol=0, atol=2e-6)
 
 
@@ -276,23 +275,16 @@ def check_audio(rmedia, root, source, rate, count, seconds, paired, use_gst, pyt
     decoded = pcm(io.BytesIO(combined), rate)
     np.testing.assert_array_equal(heard, decoded[:, skip:skip + audible])
     if paired:
-        template, = sets[0].iter(NS + "SegmentTemplate")
-        video_offset = int(template.attrib["presentationTimeOffset"])
-        assert Fraction(video_offset, int(template.attrib["timescale"])) == bias
         video = [(pts + bias, dts + bias, digest, length)
                  for pts, dts, digest, length in streams["video"]]
         assert video[0][0] == packets[0][0] + Fraction(skip, rate)
-        lengths = expand(template, video_offset, len(video))
-        resources["/init.mp4"] = ((output / "init.mp4").read_bytes(), "video/mp4")
-        for n in range(1, len(lengths) + 1):
-            name = f"{n}.m4s"
-            resources["/" + name] = ((output / name).read_bytes(), "video/iso.segment")
+        lengths = video_files(output, sets[0], pictures, video, resources)
     assert set(resources) == {"/" + p.name for p in output.iterdir()}
     seeks = 0
     with serve(resources, "/index.mpd") as (url, _):
         probe(url, packets, "a:0")
         if use_gst:
-            gst_audio(url, heard)
+            gst_audio(url, heard, len(packets) * 1024 - skip)
         if paired:
             probe(url, video, "v:0")
             if use_gst:
