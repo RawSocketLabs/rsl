@@ -47,6 +47,7 @@ rfc3550 = "published"
 rfc3551 = "published"
 rfc3556 = "published"
 rfc6184 = "published"
+rfc6381 = "published"
 rfc6716 = "published"
 rfc7022 = "published"
 rfc7587 = "published"
@@ -109,6 +110,12 @@ title = "RTP Payload Format for H.264 Video"
 access = "open"
 url = "https://www.rfc-editor.org/rfc/rfc6184.txt"
 sha256 = "6a78cf97bb1aadc36b47ceb14825d4a61c75196c0c7fee7e9c7af4d22152c2be"
+
+[document.rfc6381]
+title = "Codecs and profiles in media types"
+access = "open"
+url = "https://www.rfc-editor.org/rfc/rfc6381.txt"
+sha256 = "a3e173c9a7bd81e3b6f304f7a3af337e4d29f701f70bcd7b25379ebe383e72ce"
 
 [document.rfc6716]
 title = "Definition of the Opus Audio Codec"

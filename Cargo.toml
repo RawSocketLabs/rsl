@@ -106,6 +106,7 @@ members = [
     "protocols/session/tls",
     "protocols/application/dns",
     "protocols/application/rtltcp",
+    "protocols/application/dash",
     "protocols/application/hls",
     "protocols/application/rtp",
     "protocols/application/http1",

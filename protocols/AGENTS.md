@@ -138,6 +138,7 @@ corpus name once compliance tracking is wired.
 | `session/tls` | session | dev (TLS 1.2 record, alert and ECDHE handshake message codecs; peer-chain parsing and server verification on `x509`/`pki`; key schedule and AES-128-GCM record layer on `crypto`; sans-I/O client and blocking stream that interoperate with OpenSSL, one suite) | `tls` (RFC 5246) |
 | `application/dns` | application | functional (codec + UDP/TCP resolver client) | `dns` (RFC 1034/1035) |
 | `application/rtltcp` | application | functional (greeting + command codec, blocking client) | — (no RFC) |
+| `application/dash` | application | dev (static MPD with numbered fragmented MP4 segments) | `dash` (ISO/IEC 23009-1) |
 | `application/hls` | application | dev (VOD byte ranges in fragmented MP4 or MPEG-TS) | `hls` (RFC 8216) |
 | `application/rtp` | application | dev (borrowed media packets, MP2T, H.264 mode 1 and compound sender reports) | `rtp` (RFC 3550, 3551, 2250, 6184) |
 | `application/http1` | application | dev (request encoding, a sans-I/O response decoder for `Content-Length`, chunked and read-to-close framing, and a blocking exchange; hand-rolled, not on bnb) | `http1` (RFC 9112) |
