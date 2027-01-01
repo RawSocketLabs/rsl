@@ -509,19 +509,20 @@ implementation needs that capability.
 
 ### Handwritten JSON methods
 
-**Recommendation.** Pass a non-copyable handle for one value by value.
-The handle borrows the underlying cursor. Proposed signatures inside `json`
+**Decision.** Handwritten JSON methods take a non-copyable handle by value.
+Each handle borrows the cursor for one JSON value. The signatures inside `json`
 are `fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError>` and
 `fn decode(input: Decoder<'de, '_>) -> Result<Self, DecodeError>`. The
 first decoder lifetime belongs to the input bytes. The second covers the
-short borrow of the cursor. The names and internal dispatch remain open.
+short borrow of the cursor. Internal dispatch remains open.
 
 A scalar operation consumes the handle. An object operation consumes it
 and lends the closure an object scope that can process many fields. The
 parent decides omission before handing out a child handle. Keep constructors
 and raw cursors private so nested code cannot advance into a sibling.
-Check for completion when a custom method returns success. Propagate a
-returned error before checking completion. An outer entry point still owns
+Consuming the handle prevents reuse, but Rust permits dropping it unused.
+Reject success unless the method completed exactly one value. Propagate
+a returned error before checking completion. An outer entry point still owns
 trailing-input checks and the destination's rollback policy.
 
 **Scratch evidence.** Ten standalone Rust tests exercised token fixtures
