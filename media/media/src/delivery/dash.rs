@@ -201,6 +201,9 @@ impl<To> DashPlan<To> {
             .map_err(|mut error| {
                 if error.action == Action::Write {
                     error.path = directory.join(files.target());
+                    if let Some(interrupted) = files.interrupted.take() {
+                        error.kind = ErrorKind::Io(interrupted);
+                    }
                 }
                 error
             })?;

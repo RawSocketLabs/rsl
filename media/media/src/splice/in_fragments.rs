@@ -44,6 +44,34 @@ struct Pictures {
     wanted: Exact,
 }
 
+/// The fragment boundary retains the fraction discarded for interleaving.
+/// Two rounded-down timestamps can overstate an interval by almost 1 ns.
+#[derive(Clone, Copy)]
+struct Boundary {
+    /// Whole nanoseconds, rounded towards negative infinity.
+    nanos: i128,
+
+    /// Fractional nanosecond in units of 1 / rate.
+    remainder: i128,
+
+    /// Track ticks per second. Both rates in a comparison fit in u32.
+    rate: i128,
+}
+
+impl Boundary {
+    /// A positive interval of at least this many nanoseconds. Compare
+    /// the fractions only for a tie, including two times in the same ns.
+    fn reaches(self, start: Self, minimum: i128) -> bool {
+        let elapsed = self.nanos - start.nanos;
+        if elapsed != minimum {
+            return elapsed > minimum;
+        }
+        let now = self.remainder * start.rate;
+        let before = start.remainder * self.rate;
+        now > before || (now == before && minimum > 0)
+    }
+}
+
 /// The packets of a track on their way into fragments.
 pub(super) struct Queue<I: Iterator<Item = Packet>> {
     pub(super) packets: Peekable<I>,
@@ -410,15 +438,19 @@ impl<'a> Splice<'a> {
                 let is_heard = packet.pts >= Some(queue.start) || !queue.has_begun;
                 (!is_led && is_heard, without_video)
             };
-            let since = since.get_or_insert(time);
-            if can_start && time > *since && time - *since >= at_least {
-                index.start_fragment();
-                *since = time;
+            let now = || queue.boundary(&packet, time);
+            let since = since.get_or_insert_with(now);
+            if can_start && time - since.nanos >= at_least {
+                let next = now();
+                if next.reaches(*since, at_least) {
+                    index.start_fragment();
+                    *since = next;
+                }
             }
             queue.has_begun = true;
             if lead == Some(place as usize) && queue.packets.peek().is_none() {
                 // The last pictures are decoded a little before the sound that goes with them.
-                *since = time;
+                *since = queue.boundary(&packet, time);
             }
             let refused = |reason| ErrorKind::refused(Some(packet.track), reason);
             index.add(place, &packet).map_err(refused)?;
@@ -448,16 +480,56 @@ impl<I: Iterator<Item = Packet>> Queue<I> {
     /// the first is that is, so that all of those stay together.
     pub(super) fn next_time(&mut self) -> Option<i128> {
         let next = self.packets.peek()?;
-        // One without a time is refused when it is added.
-        let decoded = next.dts.unwrap_or(self.start);
-        let ticks = i128::from(decoded) - i128::from(self.start);
         let rate = i128::from(self.clock.ticks_per_second());
-        let time = self.shows + (ticks * 1_000_000_000).div_euclid(rate);
-        let is_hidden = next.pts < Some(self.start);
-        Some(if is_hidden {
-            time.max(self.shows)
+        Some(self.shows + Self::scaled(next, self.start).div_euclid(rate))
+    }
+
+    fn boundary(&self, packet: &Packet, nanos: i128) -> Boundary {
+        let rate = i128::from(self.clock.ticks_per_second());
+        let remainder = Self::scaled(packet, self.start).rem_euclid(rate);
+        Boundary {
+            nanos,
+            remainder,
+            rate,
+        }
+    }
+
+    /// Signed nanoseconds multiplied by the track rate. Hidden audio
+    /// must stay with the first audible sample even if decoded earlier.
+    fn scaled(packet: &Packet, start: i64) -> i128 {
+        // An untimed packet is refused when added to the index.
+        let ticks = i128::from(packet.dts.unwrap_or(start)) - i128::from(start);
+        let ticks = if packet.pts < Some(start) {
+            ticks.max(0)
         } else {
-            time
-        })
+            ticks
+        };
+        ticks * 1_000_000_000
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Boundary;
+
+    #[test]
+    fn compare_the_subnanosecond_parts_on_their_own_clocks() {
+        let start = Boundary {
+            nanos: -1,
+            remainder: 2,
+            rate: 3,
+        };
+        let mut next = Boundary {
+            nanos: 0,
+            remainder: 3,
+            rate: 6,
+        };
+        assert!(!next.reaches(start, 1));
+        next.remainder = 4;
+        assert!(next.reaches(start, 1));
+        next.nanos = -1;
+        assert!(!next.reaches(start, 0));
+        next.remainder = 5;
+        assert!(next.reaches(start, 0));
     }
 }

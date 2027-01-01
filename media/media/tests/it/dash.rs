@@ -235,28 +235,30 @@ fn failed_media_flush_never_opens_the_next_writer() {
     use std::io::{self, Write};
 
     /// A writer that reports storage failure only on flush.
-    struct Full;
+    struct Full(Option<io::ErrorKind>);
     impl Write for Full {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             Ok(bytes.len())
         }
         fn flush(&mut self) -> io::Result<()> {
-            Err(io::ErrorKind::StorageFull.into())
+            self.0.take().map_or(Ok(()), |kind| Err(kind.into()))
         }
     }
 
     let movie = media::open(Clip::path("talk.mp4")).unwrap();
     let plan = movie.only(Kind::Video).dash().prepare().unwrap();
-    let mut names = Vec::new();
-    let error = plan
-        .write(|name| {
-            names.push(name.to_owned());
-            Ok(Full)
-        })
-        .unwrap_err();
-    assert!(matches!(error.kind, ErrorKind::Io(e) if e.kind() == io::ErrorKind::StorageFull));
-    assert_eq!(error.path, std::path::Path::new("init.mp4"));
-    assert_eq!(names, ["init.mp4"]);
+    for why in [io::ErrorKind::StorageFull, io::ErrorKind::Interrupted] {
+        let mut names = Vec::new();
+        let error = plan
+            .write(|name| {
+                names.push(name.to_owned());
+                Ok(Full(Some(why)))
+            })
+            .unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::Io(e) if e.kind() == why));
+        assert_eq!(error.path, std::path::Path::new("init.mp4"));
+        assert_eq!(names, ["init.mp4"]);
+    }
 }
 
 #[test]
@@ -272,25 +274,54 @@ fn an_edit_hiding_the_first_idr_cannot_widen_on_copy() {
     ));
 }
 
-#[test]
-fn the_remux_cannot_fill_a_gap_to_restore_a_constant_frame_rate() {
-    use crate::clip::{atom, words};
-
-    let mut track = avc_track().with_keys(&[0, 1]);
+/// Use the four distinct IDRs with no intervening predictive frames.
+fn independent_pictures() -> crate::movie::Strip {
     let original = Clip::load("talk.mp4");
     let movie = original.open().unwrap();
     let media::Stored::Mp4(stored) = movie.stored() else {
         panic!()
     };
-    let idr = stored.samples[0]
+    let mut track = avc_track();
+    let first = track.samples[0].clone();
+    track.samples = stored.samples[0]
         .packets()
         .filter(|p| p.key)
-        .nth(1)
-        .unwrap();
-    let bytes = idr.payload.ranges().next().unwrap();
-    track.samples[1].body = original.0
-        [usize::try_from(bytes.start).unwrap()..usize::try_from(bytes.end).unwrap()]
-        .to_vec();
+        .map(|p| {
+            let bytes = p.payload.ranges().next().unwrap();
+            let mut sample = first.clone();
+            sample.body = original.0
+                [usize::try_from(bytes.start).unwrap()..usize::try_from(bytes.end).unwrap()]
+                .to_vec();
+            sample
+        })
+        .collect();
+    assert_eq!(track.samples.len(), 4);
+    track
+}
+
+#[test]
+fn a_minimum_just_longer_than_one_picture_always_needs_two() {
+    let source = media::spool(&Movie::new(30_000, [independent_pictures()]).clip().0[..]).unwrap();
+    for (nanos, ends) in [
+        (33_366_666, vec![1001, 2002, 3003, 4004]),
+        (33_366_667, vec![2002, 4004]),
+    ] {
+        let plan = source
+            .dash()
+            .segment_duration(Duration::from_nanos(nanos))
+            .prepare()
+            .unwrap();
+        let actual: Vec<_> = plan.segments().media.iter().map(|s| s.end.ticks).collect();
+        assert_eq!(actual, ends, "{nanos}");
+    }
+}
+
+#[test]
+fn the_remux_cannot_fill_a_gap_to_restore_a_constant_frame_rate() {
+    use crate::clip::{atom, words};
+
+    let mut track = independent_pictures();
+    track.samples.truncate(2);
     track.samples[0].duration = 1000;
     let source = media::spool(&Movie::new(30_000, [track]).clip().0[..]).unwrap();
     let mut bytes = Vec::new();
@@ -322,7 +353,7 @@ fn the_remux_cannot_fill_a_gap_to_restore_a_constant_frame_rate() {
 }
 
 #[test]
-fn recheck_the_source_after_closing_the_manifest() {
+fn recheck_the_source_after_closing_the_last_segment_and_the_manifest() {
     use std::io::{self, Write};
 
     struct Sink(Option<std::path::PathBuf>);
@@ -345,10 +376,35 @@ fn recheck_the_source_after_closing_the_manifest() {
         }
     }
 
-    let folder = crate::plan::Folder::with_clip("talk.mp4");
-    let movie = folder.open("talk.mp4");
+    for change_at in ["1.m4s", "index.mpd"] {
+        let folder = crate::plan::Folder::with_clip("talk.mp4");
+        let movie = folder.open("talk.mp4");
+        let plan = movie.only(Kind::Video).dash().prepare().unwrap();
+        let mut names = Vec::new();
+        let result = plan.write(|name| {
+            names.push(name.to_owned());
+            Ok(Sink((name == change_at).then(|| folder.path("talk.mp4"))))
+        });
+        assert!(matches!(result.unwrap_err().kind, ErrorKind::Changed));
+        assert_eq!(names.last().unwrap(), change_at);
+    }
+}
+
+#[test]
+fn interrupted_file_creation_is_not_a_retryable_payload_write() {
+    let movie = media::open(Clip::path("talk.mp4")).unwrap();
     let plan = movie.only(Kind::Video).dash().prepare().unwrap();
-    let result =
-        plan.write(|name| Ok(Sink((name == "index.mpd").then(|| folder.path("talk.mp4")))));
-    assert!(matches!(result.unwrap_err().kind, ErrorKind::Changed));
+    let mut names = Vec::new();
+    let result = plan.write(|name| {
+        names.push(name.to_owned());
+        if names.len() == 2 {
+            Err(std::io::ErrorKind::Interrupted.into())
+        } else {
+            Ok(std::io::sink())
+        }
+    });
+    let error = result.unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::Io(e) if e.kind() == std::io::ErrorKind::Interrupted));
+    assert_eq!(error.path, std::path::Path::new("1.m4s"));
+    assert_eq!(names, ["init.mp4", "1.m4s"]);
 }

@@ -20,6 +20,9 @@ pub(super) struct Files<'a, F, W> {
 
     /// Bytes still owed to the current file.
     left: u64,
+
+    /// A failed create or flush must not be retried as a payload write.
+    pub(super) interrupted: Option<io::Error>,
 }
 
 impl<'a, F, W: Write> Files<'a, F, W>
@@ -33,6 +36,7 @@ where
             next: 0,
             current: None,
             left: 0,
+            interrupted: None,
         }
     }
 
@@ -49,7 +53,6 @@ where
 
     fn advance(&mut self) -> io::Result<()> {
         self.flush()?;
-        self.current = None;
         let (range, file) = if self.next == 0 {
             (&self.layout.initialization, (self.create)("init.mp4")?)
         } else {
@@ -70,9 +73,9 @@ where
         Ok(())
     }
 
-    /// The enclosing copy already flushed the last file.
+    /// The enclosing copy already flushed and closed the last file.
     pub(super) fn finish(self) -> io::Result<()> {
-        if self.left != 0 || self.next != self.layout.media.len() + 1 {
+        if self.current.is_some() || self.next != self.layout.media.len() + 1 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "incomplete DASH media",
@@ -90,8 +93,16 @@ where
         if bytes.is_empty() {
             return Ok(0);
         }
-        if self.left == 0 {
-            self.advance()?;
+        if self.left == 0
+            && let Err(error) = self.advance()
+        {
+            // BufWriter retries Interrupted inside write_all and flush.
+            // Only a write on the open file can safely be retried here.
+            if error.kind() == io::ErrorKind::Interrupted {
+                self.interrupted = Some(error);
+                return Err(io::Error::other("interrupted DASH file change"));
+            }
+            return Err(error);
         }
         let count = bytes
             .len()
@@ -103,6 +114,13 @@ where
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.current.as_mut().map_or(Ok(()), Write::flush)
+        if let Some(file) = &mut self.current {
+            file.flush()?;
+            if self.left == 0 {
+                // Close before the enclosing copy checks the source.
+                self.current = None;
+            }
+        }
+        Ok(())
     }
 }
