@@ -123,9 +123,9 @@ impl Selection<'_> {
     /// 1024 samples per frame and no gaps or configuration changes. Accepts a
     /// shorter last sample duration and one normal-speed playback interval.
     /// Refuses disabled tracks, conflicting media durations, `iTunSMPB` in
-    /// the movie (even unrelated metadata), samples outside media data or
-    /// more than 65,536 nonempty top-level media data boxes. Fails if staging
-    /// a frame fails or the source changes.
+    /// the movie (even unrelated metadata), separate metadata outside it,
+    /// samples outside media data or more than 65,536 nonempty top-level
+    /// media data boxes. Fails if staging a frame fails or the source changes.
     pub fn prepare_aac(&self) -> Result<AacStream, Error> {
         AacStream::prepare(self)
             .map_err(|kind| Error::new(Action::Stream, self.source().origin().name(), kind))
@@ -172,6 +172,25 @@ impl AacStream {
             return Err(ErrorKind::AacRtpTiming);
         }
         let (before, after) = Self::timing(&lane, first.setup, audio.duration)?;
+
+        // A shorter movie or track header can stop playback independently
+        // of mdhd and elst. Compare in the two original clocks, before
+        // rounding. Zero and unknown durations cannot establish a cutoff.
+        let audible = packets * u64::from(Self::FRAME_SAMPLES) - before - after;
+        let movie_scale = u128::from(stored.movie.clock.ticks_per_second());
+        for ticks in [stored.movie.duration, audio.presentation_duration]
+            .into_iter()
+            .flatten()
+        {
+            if ticks != 0
+                && u128::from(ticks) * u128::from(setup.rate) < u128::from(audible) * movie_scale
+            {
+                return Err(ErrorKind::AacPresentation);
+            }
+        }
+        if stored.other_metadata {
+            return Err(ErrorKind::AacGapless);
+        }
         let from = source.origin();
         let (file, moov) = Plan::moov(source, stored)?;
 

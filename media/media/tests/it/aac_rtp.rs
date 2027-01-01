@@ -309,8 +309,48 @@ fn playback_metadata_must_not_silently_expose_audio() {
     );
     let item = atom(*b"----", &[mean, name, data].concat());
     let meta = atom(*b"meta", &[vec![0; 4], atom(*b"ilst", &item)].concat());
+    for outside in [meta.clone(), atom(*b"udta", &meta)] {
+        let mut clip = movie.clip();
+        clip.0.extend(&outside);
+        assert!(matches!(prepare(&clip), Err(ErrorKind::AacGapless)));
+
+        // Delivery still sees the metadata after the inspection note limit.
+        let mut crowded = movie.clip();
+        for i in 0..1001 {
+            let name = format!("{i:04}");
+            crowded
+                .0
+                .extend(atom(*name.as_bytes().first_chunk().unwrap(), &[]));
+        }
+        crowded.0.extend(outside);
+        assert!(matches!(prepare(&crowded), Err(ErrorKind::AacGapless)));
+    }
     movie.extra = atom(*b"udta", &meta);
     assert!(matches!(prepare(&movie.clip()), Err(ErrorKind::AacGapless)));
+}
+
+#[test]
+fn movie_and_track_headers_cannot_cut_short_the_audible_samples() {
+    let headers = |strip, movie_ticks: u32, track_ticks: u32| {
+        Movie::new(240_000, [strip])
+            .clip()
+            .rewrite(&[b"moov", b"mvhd"], |body| {
+                body[16..20].copy_from_slice(&movie_ticks.to_be_bytes());
+            })
+            .rewrite(&[b"moov", b"trak", b"tkhd"], |body| {
+                body[20..24].copy_from_slice(&track_ticks.to_be_bytes());
+            })
+    };
+    let full = mono(&[1024; 95]);
+    let exact = 486_400;
+    assert!(prepare(&headers(full.clone(), exact, exact)).is_ok());
+    for (movie, track) in [(245_760, exact), (exact - 1, exact), (exact, exact - 1)] {
+        let bad = headers(full.clone(), movie, track);
+        assert!(matches!(prepare(&bad), Err(ErrorKind::AacPresentation)));
+    }
+    let cut = full.with_edits(&[[480_000, 1024, 0x1_0000]]);
+    let trimmed = prepare(&headers(cut, 480_000, 480_000)).unwrap();
+    assert_eq!((trimmed.start_trim(), trimmed.end_trim()), (1024, 256));
 }
 
 /// Point the first and only chunk at an absolute byte position.

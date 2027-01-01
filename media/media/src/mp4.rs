@@ -40,6 +40,10 @@ pub struct Mp4 {
     /// Nonempty top-level media data bodies in file order. Inspection
     /// continues without this index if there are too many to retain.
     media: Option<Vec<Range<u64>>>,
+
+    /// Metadata outside the movie that can independently affect playback.
+    /// Retain its presence even after the human-readable notes fill up.
+    pub(crate) other_metadata: bool,
 }
 
 impl Mp4 {
@@ -69,6 +73,7 @@ impl Mp4 {
         let (mut tracks, mut samples) = (Vec::new(), Vec::new());
         let mut outside = BTreeMap::new();
         let mut media = Some(Vec::new());
+        let mut other_metadata = false;
         let coverage = loop {
             let event = match reader.read(input.at, &input.bytes) {
                 Ok(Step::Need(range)) => {
@@ -106,6 +111,9 @@ impl Mp4 {
                     }
                     let mut movie = movie.iter().map(|movie: &Movie| movie.atom.range());
                     let is_inside = movie.any(|moov| moov.contains(&atom.at));
+                    if !is_inside && matches!(&atom.code.0, b"udta" | b"meta" | b"ilst" | b"----") {
+                        other_metadata = true;
+                    }
                     if let Some(name) = notes.atom(&atom).filter(|_| !is_inside) {
                         *outside.entry(name).or_insert(0) += 1;
                     }
@@ -131,6 +139,7 @@ impl Mp4 {
             samples,
             outside,
             media,
+            other_metadata,
         };
         // Reading stops where an atom is cut off, but not if the file ends between a list of samples and those.
         let ends = stored.samples.iter().filter_map(Samples::data_end);

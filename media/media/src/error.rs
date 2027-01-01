@@ -303,8 +303,12 @@ pub enum ErrorKind {
     #[error("AAC track {0} is disabled in the movie")]
     AacDisabled(u32),
 
+    /// The movie or track header would stop playback within the selected interval.
+    #[error("the MP4 movie or track duration is shorter than the AAC playback interval")]
+    AacPresentation,
+
     /// A separate playback trim indication may suppress additional audio.
-    #[error("AAC RTP cannot determine the playback interval with iTunSMPB metadata")]
+    #[error("AAC RTP cannot resolve iTunSMPB or metadata outside the movie")]
     AacGapless,
 
     /// A sample points outside the contents of a media data box.
