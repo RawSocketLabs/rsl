@@ -60,6 +60,12 @@ pub struct Track {
     /// Clock, edits and packing. The packing is `Unknown` if entries differ in it.
     pub timing: Timing,
 
+    /// Whether the sample table contains a `senc` box or a `seig` sample
+    /// group. This is independent of sample entry packing and does not
+    /// establish which samples are encrypted. Fragments can signal their
+    /// own [sample encryption](Samples::sample_encryption).
+    pub sample_encryption: bool,
+
     /// The `trak` atom.
     pub atom: Atom,
 
@@ -135,6 +141,9 @@ pub(crate) struct Parts<'a> {
 
     /// Whether anything in `stbl` was lost, which may have been any table.
     pub(crate) lost_tables: bool,
+
+    /// A sample encryption box or group in `stbl`.
+    sample_encryption: bool,
 }
 
 impl<'a> Parts<'a> {
@@ -173,7 +182,12 @@ impl<'a> Parts<'a> {
             };
             let code = child.code();
             match Self::role(parent.code(), code) {
-                None => notes.other(child.atom),
+                None => {
+                    if parent.code() == Code::STBL {
+                        self.sample_encryption |= child.signals_encryption();
+                    }
+                    notes.other(child.atom);
+                }
                 Some(_) if self.found.contains_key(&code) => {
                     notes.fault(child.atom.error(ErrorKind::Duplicate(code)));
                 }
@@ -216,6 +230,7 @@ impl Track {
         let mut parts = Parts {
             found: BTreeMap::from([(Code::TRAK, trak.clone())]),
             lost_tables: false,
+            sample_encryption: false,
         };
         parts.gather(trak, notes);
         let tkhd = parts.need(Code::TRAK, Code::TKHD)?;
@@ -257,7 +272,9 @@ impl Track {
         let tag = tag.and_then(|tag| notes.checked(tag)).map(Language::Bcp47);
         let packed = notes.checked(Language::read(mdhd, media.language));
         let tables = Tables::read(stbl, &parts, &entries, origin, notes);
-        let samples = tables.map(|tables| Samples::tables(index, stbl.atom.clone(), tables));
+        let samples = tables.map(|tables| {
+            Samples::tables(index, stbl.atom.clone(), tables, parts.sample_encryption)
+        });
         let read = Self {
             index,
             id: header.id,
@@ -272,6 +289,7 @@ impl Track {
             duration: media.duration.known(),
             presentation_duration: header.duration.known(),
             timing,
+            sample_encryption: parts.sample_encryption,
             atom: trak.atom.clone(),
             other: notes.take_other(),
         };

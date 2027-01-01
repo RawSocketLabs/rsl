@@ -23,6 +23,11 @@ pub struct Samples {
     /// in `stbl` are with the [`Track`](crate::Track).
     pub other: Vec<Atom>,
 
+    /// Whether this table or fragment contains a `senc` box or a `seig`
+    /// sample group. Individual samples may still be clear. Check the
+    /// track and sample entries too, even when this is false.
+    pub sample_encryption: bool,
+
     source: Source,
 }
 
@@ -51,20 +56,33 @@ enum Source {
 }
 
 impl Samples {
-    pub(crate) const fn tables(track: u32, stbl: Atom, tables: Tables) -> Self {
+    pub(crate) const fn tables(
+        track: u32,
+        stbl: Atom,
+        tables: Tables,
+        sample_encryption: bool,
+    ) -> Self {
         Self {
             track,
             atom: stbl,
             other: Vec::new(),
+            sample_encryption,
             source: Source::Tables(tables),
         }
     }
 
-    pub(crate) const fn runs(track: u32, traf: Atom, other: Vec<Atom>, runs: Vec<Run>) -> Self {
+    pub(crate) const fn runs(
+        track: u32,
+        traf: Atom,
+        other: Vec<Atom>,
+        runs: Vec<Run>,
+        sample_encryption: bool,
+    ) -> Self {
         Self {
             track,
             atom: traf,
             other,
+            sample_encryption,
             source: Source::Runs(runs),
         }
     }

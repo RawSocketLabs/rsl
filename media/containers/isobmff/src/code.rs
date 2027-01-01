@@ -65,6 +65,7 @@ codes! {
     UUID = "uuid", "an atom named by the 16 bytes its contents start with";
 
     TREF = "tref", "other tracks that a track goes with";
+    SENC = "senc", "sample encryption information";
     SAIZ = "saiz", "how large the extra data of samples is, such as what decryption needs";
     SAIO = "saio", "where that data is";
     SGPD = "sgpd", "descriptions that groups of samples share";

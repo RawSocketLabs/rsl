@@ -107,6 +107,16 @@ impl<'a> Field<'a> {
             .map_err(|_| self.bad())
     }
 
+    /// Encryption metadata can be present even if an entry claims to
+    /// contain plain samples. Keep unrelated groups such as audio roll.
+    pub(crate) fn signals_encryption(&self) -> bool {
+        match self.code() {
+            Code::SENC => true,
+            Code::SGPD | Code::SBGP => self.bytes.get(4..8) == Some(b"seig"),
+            _ => false,
+        }
+    }
+
     /// The version that most atoms' contents start with.
     pub(crate) fn version(&self) -> Result<u8, Error> {
         self.bytes.first().copied().ok_or(self.bad())

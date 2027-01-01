@@ -312,9 +312,7 @@ impl Index {
         let listed = self.lanes.iter().map(Lane::listed);
         let edits = timelines.iter().map(Timeline::count);
         let listed: usize = listed.chain(edits).sum();
-        // `mehd` is listed too.
-        let announced = usize::from(self.fragments.is_some());
-        if listed + announced + self.preface.kept.len() >= Notes::MAX {
+        if listed + self.preface.kept.len() >= Notes::MAX {
             return Err(WriteError::TooMany(Code::ELST));
         }
         let clocks = self.lanes.iter().filter(|_| streaming).map(Lane::clock);

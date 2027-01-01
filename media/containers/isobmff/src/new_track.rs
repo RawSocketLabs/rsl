@@ -416,6 +416,7 @@ impl TrackPreface {
         let movie = Movie {
             clock: track.clock,
             duration: None,
+            fragment_duration: None,
             matrix: Track::UPRIGHT,
             fragmented: false,
             atom: field.atom.clone(),

@@ -993,7 +993,8 @@ fn no_fragments_in_quicktime() {
     assert_eq!(source.plan_in_fragments(&[]), Err(refused));
 }
 
-/// A [`Reader`](media_isobmff::Reader) lists only so many atoms, and `mehd` is one more.
+/// A [`Reader`](media_isobmff::Reader) lists only so many atoms. A parsed
+/// `mehd` no longer needs a slot among the atoms it skips.
 #[test]
 fn room_for_what_is_listed_in_fragments() {
     let source = |count: usize| {
@@ -1004,16 +1005,16 @@ fn room_for_what_is_listed_in_fragments() {
             atom(Code::MDAT, vec![7; 3000])
         ])
     };
-    let most = 65_533;
-    let fits = source(most - 1);
+    let mut fits = source(65_533);
     let plan = fits.plan_in_fragments(&[]).unwrap();
     read(&fits.assemble(&plan));
-    let more = source(most);
-    assert_eq!(
-        more.plan_in_fragments(&[]),
-        Err(WriteError::TooMany(Code::ELST))
-    );
-    read(&more.copy());
+    read(&fits.copy());
+
+    // One additional edit crosses the limit for either layout.
+    fits.tracks[0].timing.edits = vec![play(0, span(1, 3000))];
+    let full = Err(WriteError::TooMany(Code::ELST));
+    assert_eq!(fits.plan_in_fragments(&[]), full);
+    assert_eq!(fits.plan(), full);
 }
 
 /// What `stbl` says of samples by their number is kept if it is the same for all of them.

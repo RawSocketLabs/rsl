@@ -9,7 +9,7 @@ use core::ops::Range;
 use crate::code::{Head, Unread};
 use crate::field::{Field, Notes};
 use crate::fragment::{Fragments, Known, Tracks};
-use crate::layout::Defaults;
+use crate::layout::{Defaults, TimedWord};
 use crate::{Atom, Code, Error, ErrorKind, FileType, Movie, Samples, Track};
 
 /// What a [`Reader`] wants next.
@@ -444,15 +444,29 @@ impl Reader {
         let header = header.ok_or(moov.atom.error(ErrorKind::Missing(Code::MVHD)));
         let movie =
             header.and_then(|mvhd| Movie::read(&mvhd, moov.atom.clone(), extends.is_some()));
-        self.ready.extend(movie.iter().cloned().map(Event::Movie));
         self.emit_notes(&mut notes);
-        let movie = movie?;
+        let mut movie = movie?;
 
+        // The fragment duration is in mvex with the defaults that need
+        // track IDs. Report it with the movie, before even a damaged track.
+        let read = self.read_tracks(&mut movie, &list, extends.as_ref(), &mut notes);
+        self.ready.push_front(Event::Movie(movie));
+        read?;
+        crowded.map_or(Ok(()), Err)
+    }
+
+    fn read_tracks(
+        &mut self,
+        movie: &mut Movie,
+        list: &[Field<'_>],
+        extends: Option<&Field<'_>>,
+        notes: &mut Notes,
+    ) -> Result<(), Error> {
         let mut tracks = Tracks::default();
         let mut samples = Vec::new();
-        for trak in &list {
+        for trak in list {
             let index = u32::try_from(tracks.known.len()).expect("there are few");
-            let read = Track::read(trak, index, &movie, self.origin, &mut notes);
+            let read = Track::read(trak, index, movie, self.origin, notes);
             let read = read.and_then(|(track, found)| {
                 if tracks.known.contains_key(&track.id) {
                     for atom in track.other {
@@ -465,31 +479,43 @@ impl Reader {
                 Ok((track, found))
             });
             let read = notes.checked(read);
-            notes.overflow(&moov.atom)?;
+            notes.overflow(&movie.atom)?;
             // A track that can't be used leaves its unknown atoms here too.
-            self.emit_notes(&mut notes);
+            self.emit_notes(notes);
             if let Some((track, found)) = read {
                 self.ready.push_back(Event::Track(Box::new(track)));
                 samples.extend(found.filter(|found| found.sample_count() > 0));
             }
         }
         if let Some(extends) = extends {
-            Self::defaults(&extends, &mut tracks, &mut notes);
+            movie.fragment_duration = Self::defaults(extends, &mut tracks, notes);
         }
-        notes.overflow(&moov.atom)?;
-        self.emit_notes(&mut notes);
+        notes.overflow(&movie.atom)?;
+        self.emit_notes(notes);
         let samples = samples.into_iter().map(Box::new);
         self.ready.extend(samples.map(Event::Samples));
         self.tracks = Some(tracks);
-        crowded.map_or(Ok(()), Err)
+        Ok(())
     }
 
     /// Reads `mvex`, which has values that fragments may leave out.
-    fn defaults(mvex: &Field<'_>, tracks: &mut Tracks, notes: &mut Notes) {
+    fn defaults(mvex: &Field<'_>, tracks: &mut Tracks, notes: &mut Notes) -> Option<u64> {
+        let mut duration = None;
+        let mut seen = false;
         for child in mvex.children() {
             let Some(child) = notes.checked(child) else {
                 break;
             };
+            if child.code() == Code::MEHD {
+                if seen {
+                    notes.fault(child.atom.error(ErrorKind::Duplicate(Code::MEHD)));
+                } else {
+                    seen = true;
+                    let header = notes.checked(child.layout(TimedWord::decode_prefix));
+                    duration = header.map(|word| word.time.ticks());
+                }
+                continue;
+            }
             if child.code() != Code::TREX {
                 notes.other(child.atom);
                 continue;
@@ -505,6 +531,7 @@ impl Reader {
                 Some(track) => track.defaults = Some(trex),
             }
         }
+        duration
     }
 
     /// Reads `moof`.

@@ -11,7 +11,7 @@ use media_types::{Packet, Payload};
 
 use crate::entry::{Pack, Shape};
 use crate::field::{Field, Notes, words};
-use crate::layout::{DecodeTime, Defaults, FragmentHeader, RunHeader};
+use crate::layout::{Defaults, FragmentHeader, RunHeader, TimedWord};
 use crate::tables::{LAST_BYTE, LAST_TICK};
 use crate::{Atom, Code, Error, ErrorKind, Samples, Stretch, Track};
 
@@ -205,6 +205,9 @@ struct Parts<'a> {
     /// Atoms that this crate does not interpret.
     other: Vec<Atom>,
 
+    /// A sample encryption box or group in this fragment.
+    sample_encryption: bool,
+
     /// Whether that is all of it. If not, there may be more samples.
     whole: bool,
 }
@@ -216,6 +219,7 @@ impl<'a> Parts<'a> {
             tfdt: None,
             truns: Vec::new(),
             other: Vec::new(),
+            sample_encryption: false,
             whole: true,
         };
         for child in traf.children() {
@@ -231,6 +235,7 @@ impl<'a> Parts<'a> {
                     continue;
                 }
                 _ => {
+                    parts.sample_encryption |= child.signals_encryption();
                     notes.list(&mut parts.other, child.atom);
                     continue;
                 }
@@ -259,7 +264,13 @@ impl Fragments<'_> {
         let mut parts = Parts::gather(traf, notes);
         let other = mem::take(&mut parts.other);
         match self.runs(traf, &parts, tracks, notes) {
-            Ok((track, runs)) => Ok(Samples::runs(track, traf.atom.clone(), other, runs)),
+            Ok((track, runs)) => Ok(Samples::runs(
+                track,
+                traf.atom.clone(),
+                other,
+                runs,
+                parts.sample_encryption,
+            )),
             Err(fault) => {
                 for atom in other {
                     notes.other(atom);
@@ -290,8 +301,8 @@ impl Fragments<'_> {
         let next = known.next.take();
         let next = next.filter(|_| known.losses == tracks.losses);
         let start = parts.tfdt.as_ref().map(|tfdt| {
-            let time = tfdt.layout(DecodeTime::decode_prefix)?;
-            let start = time.start.ticks();
+            let word = tfdt.layout(TimedWord::decode_prefix)?;
+            let start = word.time.ticks();
             (start <= LAST_TICK).then_some(start).ok_or(tfdt.bad())
         });
         let next = start.unwrap_or_else(|| next.ok_or(missing(Code::TFDT)))?;

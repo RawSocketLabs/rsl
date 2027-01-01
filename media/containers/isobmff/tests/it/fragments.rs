@@ -362,7 +362,8 @@ fn defaults_for_a_track_that_is_not_there_or_twice() {
             ErrorKind::BadValue(Code::TREX)
         ]
     );
-    assert_eq!(events.atoms(), [code("mehd")]);
+    assert_eq!(events.movie().fragment_duration, Some(0));
+    assert_eq!(events.atoms(), []);
 }
 
 #[test]
@@ -392,7 +393,9 @@ fn atoms_inside_a_fragment() {
     assert_eq!(events.fault_kinds(), [ErrorKind::Duplicate(Code::TFHD)]);
     let samples = events.samples()[0];
     assert_eq!((samples.track, samples.sample_count()), (0, 1));
-    assert_eq!(samples.other[0].code, code("senc"));
+    assert_eq!(samples.other[0].code, Code::SENC);
+    assert!(samples.sample_encryption);
+    assert!(!events.track().sample_encryption);
     assert_eq!(samples.atom.code, Code::TRAF);
 }
 
@@ -451,4 +454,58 @@ fn stretches_of_fragments() {
         (1, 53, 4, Some(1)),
     ];
     assert_eq!(stretches(&file), expected);
+}
+
+#[test]
+fn fragment_duration_is_separate_from_the_movie_header() {
+    let movie = |fields: &[u32]| {
+        let mehd = numbers(Code::MEHD, fields);
+        Read::all(&file(bytes![
+            Trak::default().bytes(),
+            atom(Code::MVEX, mehd)
+        ]))
+    };
+    let original = Read::all(&file(Trak::default().bytes()));
+    assert_eq!(original.movie().fragment_duration, None);
+    for (fields, duration) in [
+        (&[0, 1024][..], 1024),
+        (&[1 << 24, 3, 9], (3_u64 << 32) + 9),
+    ] {
+        let events = movie(fields);
+        assert_eq!(events.fault_kinds(), []);
+        assert_eq!(events.movie().duration, original.movie().duration);
+        assert_eq!(events.movie().fragment_duration, Some(duration));
+    }
+    for bad in [&[0][..], &[1 << 24, 42], &[2 << 24, 1, 2]] {
+        let events = movie(bad);
+        assert_eq!(events.movie().fragment_duration, None);
+        assert_eq!(events.fault_kinds(), [ErrorKind::BadValue(Code::MEHD)]);
+    }
+    let mehd = numbers(Code::MEHD, &[0, 1234]);
+    let repeated = atom(Code::MVEX, mehd.repeat(2));
+    let events = Read::all(&file(bytes![Trak::default().bytes(), repeated]));
+    assert_eq!(events.movie().fragment_duration, Some(1234));
+    assert_eq!(events.fault_kinds(), [ErrorKind::Duplicate(Code::MEHD)]);
+}
+
+#[test]
+fn encryption_groups_are_distinct_from_other_sample_groups() {
+    for (code, group, encrypted) in [
+        (Code::SGPD, b"seig", true),
+        (Code::SBGP, b"seig", true),
+        (Code::SGPD, b"roll", false),
+        (Code::SBGP, b"prol", false),
+        (Code::SENC, b"\0\0\0\0", true),
+    ] {
+        let signal = numbers(code, &[0, u32::from_be_bytes(*group), 0]);
+        let tables = bytes![four(), signal];
+        let events = Read::all(&single(&Trak::default().with_tables(tables)));
+        assert_eq!(events.track().sample_encryption, encrypted);
+        assert_eq!(events.samples()[0].sample_encryption, encrypted);
+
+        let parts = bytes![tfhd(FROM_MOOF), tfdt(0), signal, trun(1, 0)];
+        let events = Read::all(&fragmented(moof(traf(parts))));
+        assert_eq!(events.samples()[0].sample_encryption, encrypted);
+        assert!(!events.track().sample_encryption);
+    }
 }

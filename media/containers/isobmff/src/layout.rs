@@ -252,15 +252,15 @@ pub(crate) struct FragmentHeader {
     pub(crate) sample_flags: Option<u32>,
 }
 
-/// `tfdt`.
+/// A full box with a single time value, as in `tfdt` and `mehd`.
 #[bin(big, read_only)]
 #[derive(Debug)]
-pub(crate) struct DecodeTime {
+pub(crate) struct TimedWord {
     #[br(temp)]
     version: u8,
 
     #[br(pad_before = 3u32.bytes(), ctx { version })]
-    pub(crate) start: Word,
+    pub(crate) time: Word,
 }
 
 /// `trun`, up to its rows.
