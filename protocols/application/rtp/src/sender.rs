@@ -130,6 +130,9 @@ mod tests {
         sender.packets = u32::MAX;
         sender.octets = u32::MAX - 2;
         let mut out = Vec::new();
+        sender.report(0, 0, "a").unwrap().write(&mut out).unwrap();
+        assert_eq!(&out[20..24], &u32::MAX.to_be_bytes());
+        assert_eq!(&out[24..28], &(u32::MAX - 2).to_be_bytes());
         sender
             .prepare(96, 0, false, &[7; 5], &mut out)
             .unwrap()

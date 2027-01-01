@@ -96,9 +96,10 @@ assert_eq!(control.len(), 64);
 # Ok::<(), rtp::Error>(())
 ```
 
-Omit `goodbye()` until leaving the session. Choose a fresh random canonical
-name for each session and keep it stable, following
-[RFC 7022 §4.2](https://www.rfc-editor.org/rfc/rfc7022#section-4.2).
+Omit `goodbye()` until leaving the session. For a per-session canonical
+name, draw at least 96 bits from a cryptographically secure random source.
+[RFC 7022 §4.2](https://www.rfc-editor.org/rfc/rfc7022#section-4.2)
+recommends Base64 encoding. Keep that name stable throughout the session.
 This writer covers an active sender with no reception blocks. The caller
 decides when to report and when a receiver report would be required.
 
