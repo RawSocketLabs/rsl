@@ -1,0 +1,11 @@
+error: place #[contract(...)] above #[codec(json)]
+ --> tests/ui/aliases.rs:7:8
+  |
+7 | struct Reversed {
+  |        ^^^^^^^^
+
+error[E0080]: evaluation panicked: JSON default exceeds field range
+  --> tests/ui/aliases.rs:15:1
+   |
+15 | #[codec(json)]
+   | ^^^^^^^^^^^^^^ evaluation of `_` failed here

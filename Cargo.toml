@@ -23,6 +23,11 @@ members = [
     "pki/validation",
     "codecs/btf",
     "codecs/codec",
+    "codecs/contract/fixture",
+    "codecs/contract",
+    "codecs/contract/macros",
+    "codecs/codec/macros",
+    "codecs/macro-support",
     "codecs/compression",
     "codecs/error-correction",
     "codecs/xml",
@@ -144,6 +149,11 @@ bnb = { package = "bitsandbytes", path = "codecs/bitsandbytes/bnb", version = "0
 protocol-wire-builders = { path = "protocols/wire-builders", version = "0.1.0" }
 bnb-macros = { package = "bitsandbytes-macros", path = "codecs/bitsandbytes/bnb-macros", version = "=0.13.0" }
 xml = { path = "codecs/xml", version = "0.1.0", default-features = false }
+macro-support = { path = "codecs/macro-support", version = "0.1.0" }
+codec-macros = { path = "codecs/codec/macros", version = "=0.1.0" }
+contract-macros = { path = "codecs/contract/macros", version = "=0.1.0" }
+published = { package = "contract", path = "codecs/contract", version = "0.1.0" }
+wire = { package = "codec", path = "codecs/codec", version = "0.1.0" }
 logical-schema = { package = "schema", path = "codecs/schema", version = "0.1.0", default-features = false }
 schema-macros = { path = "codecs/schema/macros", version = "=0.1.0" }
 media = { path = "media/media", version = "0.1.0" }

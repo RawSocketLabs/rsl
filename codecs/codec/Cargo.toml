@@ -11,6 +11,10 @@ publish = false
 [features]
 default = []
 json = []
+derive = ["dep:codec-macros"]
+
+[dependencies]
+codec-macros = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

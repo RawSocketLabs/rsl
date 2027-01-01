@@ -439,3 +439,47 @@ fn type_mismatch_is_distinct_from_invalid_syntax() {
         ErrorKind::Syntax
     );
 }
+
+#[cfg(feature = "derive")]
+mod generated {
+    use codec::{codec, json};
+
+    /// Same fields as the bnb compatibility fixture.
+    #[codec(json)]
+    struct Heartbeat {
+        /// Reporting device.
+        device_id: u16,
+
+        /// Uptime in seconds.
+        uptime_s: u32,
+
+        /// Number of errors.
+        errors: u8,
+    }
+
+    /// String and size subset of the media inspection report.
+    #[codec(json)]
+    struct Report {
+        /// Display path.
+        path: String,
+
+        /// File size.
+        size: u64,
+    }
+
+    #[test]
+    fn codec_only() {
+        let bytes = br#"{"device_id":2561,"uptime_s":86400,"errors":2}"#;
+        let beat = json::decode::<Heartbeat>(bytes).unwrap();
+        assert_eq!(
+            (beat.device_id, beat.uptime_s, beat.errors),
+            (0x0a01, 86400, 2)
+        );
+        assert_eq!(json::encode(&beat).unwrap(), bytes);
+        let report = json::decode::<Report>(br#"{"size":20,"path":"a\u001bb"}"#).unwrap();
+        assert_eq!(
+            json::encode(&report).unwrap(),
+            br#"{"path":"a\u001bb","size":20}"#
+        );
+    }
+}

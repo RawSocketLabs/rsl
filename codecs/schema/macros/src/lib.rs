@@ -2,16 +2,14 @@
 #![forbid(unsafe_code)]
 
 use proc_macro::TokenStream;
-use proc_macro_crate::{FoundCrate, crate_name};
-use proc_macro2::{Span, TokenStream as Tokens};
-use quote::{format_ident, quote};
+use proc_macro2::TokenStream as Tokens;
+use quote::quote;
 use std::collections::BTreeMap;
 use syn::ext::IdentExt;
-use syn::{Data, DeriveInput, Error, Fields, LitInt, LitStr, Result};
+use syn::{DeriveInput, Error, LitInt, LitStr, Result};
 
-/// Describe a non-generic named struct. Fields accept an optional
-/// `#[field(id = 1, unit = "Hz")]` declaration.
-#[proc_macro_derive(Schema, attributes(field))]
+/// Describe a named struct. Fields accept optional IDs and units.
+#[proc_macro_derive(Schema, attributes(field, __schema_path))]
 pub fn derive(input: TokenStream) -> TokenStream {
     syn::parse(input)
         .and_then(expand)
@@ -19,80 +17,82 @@ pub fn derive(input: TokenStream) -> TokenStream {
         .into()
 }
 
-fn expand(input: DeriveInput) -> Result<Tokens> {
-    if let Some(attr) = input.attrs.iter().find(|a| a.path().is_ident("field")) {
-        return Err(Error::new_spanned(attr, "place #[field(...)] on a field"));
-    }
-    if !input.generics.params.is_empty() {
-        return Err(Error::new_spanned(
-            input.generics,
-            "generic schemas are not supported yet",
-        ));
-    }
-    let name = input.ident;
-    let Data::Struct(data) = input.data else {
-        return Err(Error::new_spanned(name, "Schema requires a named struct"));
-    };
-    let Fields::Named(fields) = data.fields else {
-        return Err(Error::new_spanned(name, "Schema requires named fields"));
-    };
-    let runtime = match crate_name("schema").map_err(|e| Error::new(Span::call_site(), e))? {
-        FoundCrate::Itself => quote!(::schema),
-        FoundCrate::Name(n) => {
-            let ident = format_ident!("{n}");
-            quote!(::#ident)
+fn expand(mut input: DeriveInput) -> Result<Tokens> {
+    let mut path = None;
+    let mut json = false;
+    for attr in &input.attrs {
+        if attr.path().is_ident("field") {
+            return Err(Error::new_spanned(attr, "place #[field(...)] on a field"));
         }
+        if attr.path().is_ident("__schema_path") {
+            path = Some(attr.parse_args::<syn::Path>()?);
+        }
+        if attr.path().is_ident("__schema_json") {
+            json = true;
+        }
+        if attr
+            .path()
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "codec" || s.ident == "contract")
+        {
+            return Err(Error::new_spanned(
+                attr,
+                "place #[derive(Schema)] below #[codec(json)] or omit it with #[contract]",
+            ));
+        }
+    }
+    let runtime = if let Some(path) = path {
+        quote!(#path)
+    } else {
+        macro_support::runtime("schema")?
     };
     let mut ids = BTreeMap::new();
     let mut registrations = Tokens::new();
-    for field in fields.named {
-        let mut id = None;
-        let mut unit = None;
-        for attr in field.attrs.iter().filter(|a| a.path().is_ident("field")) {
-            attr.parse_nested_meta(|meta| {
-                if meta.path.is_ident("id") {
-                    if id.is_some() {
-                        return Err(meta.error("duplicate id annotation"));
-                    }
-                    let lit: LitInt = meta.value()?.parse()?;
-                    if !matches!(lit.suffix(), "" | "u32") {
-                        return Err(Error::new(lit.span(), "expected a u32 field ID"));
-                    }
-                    let number = lit.base10_parse::<u32>()?;
-                    if let Some(first) = ids.insert(number, lit.span()) {
-                        let mut err =
-                            Error::new(lit.span(), format!("duplicate field ID {number}"));
-                        err.combine(Error::new(first, "first declared here"));
-                        return Err(err);
-                    }
-                    id = Some(number);
-                } else if meta.path.is_ident("unit") {
-                    if unit.is_some() {
-                        return Err(meta.error("duplicate unit annotation"));
-                    }
-                    let lit: LitStr = meta.value()?.parse()?;
-                    if lit.value().trim().is_empty() {
-                        return Err(Error::new(lit.span(), "unit cannot be empty"));
-                    }
-                    unit = Some(lit);
-                } else {
-                    return Err(meta.error("expected id or unit"));
-                }
-                Ok(())
-            })?;
+    let mut mappings = Tokens::new();
+    for field in &macro_support::fields(&mut input)?.named {
+        let macro_support::FieldOptions { id, unit } = macro_support::field_options(&field.attrs)?;
+        if let Some((number, span)) = id {
+            if let Some(first) = ids.insert(number, span) {
+                let mut err = Error::new(span, format!("duplicate field ID {number}"));
+                err.combine(Error::new(first, "first declared here"));
+                return Err(err);
+            }
         }
-        let ident = field.ident.expect("named field");
+        let ident = field.ident.as_ref().expect("named field");
         let label = ident.unraw().to_string();
-        let ty = field.ty;
-        let id = optional(id);
+        let ty = &field.ty;
+        let id = optional(id.map(|pair| pair.0));
         let unit = optional(unit);
-        registrations.extend(quote! { fields.field::<#ty>(#label, #id, #unit); });
+        registrations.extend(quote! {fields.field::<#ty>(#label,#id,#unit);});
+        if json {
+            let attr = field
+                .attrs
+                .iter()
+                .find(|a| a.path().is_ident("__schema_json"))
+                .ok_or_else(|| Error::new_spanned(field, "missing resolved JSON mapping"))?;
+            let (key, default) = attr.parse_args_with(|s: syn::parse::ParseStream<'_>| {
+                let key = s.parse::<LitStr>()?;
+                let default = if s.is_empty() {
+                    None
+                } else {
+                    s.parse::<syn::Token![,]>()?;
+                    Some(s.parse::<LitInt>()?.base10_parse::<u128>()?)
+                };
+                Ok((key, default))
+            })?;
+            let default = optional(default);
+            mappings.extend(quote! {#runtime::JsonField{field:#label,key:#key,default:#default},});
+        }
     }
+    let reps=json.then(||quote!{const REPRESENTATIONS:&'static [#runtime::Representation]=&[#runtime::Representation::Json(&[#mappings])];});
+    let name = input.ident;
     let label = name.unraw().to_string();
     Ok(quote! {
-        impl #runtime::Schema for #name {
-            const NAME: &'static str = #label;
-            fn describe(fields: &mut #runtime::Fields<'_>) { #registrations }
+        impl #runtime::Schema for #name{
+            const NAME:&'static str=#label;
+            #reps
+            fn describe(fields:&mut #runtime::Fields<'_>){#registrations}
         }
     })
 }

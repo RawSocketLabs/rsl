@@ -11,5 +11,8 @@ publish = false
 [dependencies]
 logical-schema = { workspace = true, features = ["derive"] }
 
+[dev-dependencies]
+wire = { workspace = true, features = ["json", "derive"] }
+
 [lints]
 workspace = true

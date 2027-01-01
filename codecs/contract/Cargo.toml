@@ -1,0 +1,16 @@
+[package]
+name = "contract"
+version = "0.1.0"
+description = "Versioned logical and wire descriptors"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+logical-schema = { workspace = true, features = ["derive"] }
+contract-macros.workspace = true
+
+[lints]
+workspace = true

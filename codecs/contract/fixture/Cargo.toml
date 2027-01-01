@@ -1,0 +1,19 @@
+[package]
+name = "contract-fixture"
+version = "0.1.0"
+description = "Typed serialization publisher fixture"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+published.workspace = true
+wire = { workspace = true, features = ["json", "derive"] }
+
+[dev-dependencies]
+trybuild.workspace = true
+
+[lints]
+workspace = true

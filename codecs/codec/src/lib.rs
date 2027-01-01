@@ -7,3 +7,10 @@ extern crate alloc;
 
 #[cfg(feature = "json")]
 pub mod json;
+
+#[cfg(feature = "derive")]
+pub use codec_macros::codec;
+
+#[doc(hidden)]
+#[cfg(feature = "derive")]
+pub use codec_macros::__JsonMapping;

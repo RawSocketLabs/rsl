@@ -47,6 +47,9 @@ pub trait Schema: Sized + 'static {
     /// Logical category.
     const KIND: Kind = Kind::Struct;
 
+    /// Resolved mappings supplied by participating codecs.
+    const REPRESENTATIONS: &'static [Representation] = &[];
+
     /// Register the fields of this type.
     fn describe(fields: &mut Fields<'_>);
 
@@ -85,7 +88,23 @@ unsigned!(u8, u16, u32, u64, u128);
 /// An opt-in wire mapping. Logical-only schemas have none.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum Representation {}
+pub enum Representation {
+    /// JSON object members in writer order. Unknown keys are validated and skipped.
+    Json(&'static [JsonField]),
+}
+
+/// JSON mapping of one logical field. The writer always emits the key.
+#[derive(Debug)]
+pub struct JsonField {
+    /// Rust field name in the owning type.
+    pub field: &'static str,
+
+    /// Decoded object key used in both directions.
+    pub key: &'static str,
+
+    /// Missing-key fallback. None means required. Null is never a fallback.
+    pub default: Option<u128>,
+}
 
 /// Opaque position within one graph. Never persist this as a contract ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -101,6 +120,9 @@ struct Node {
 
     /// Logical shape.
     kind: Kind,
+
+    /// Declared wire formats.
+    representations: &'static [Representation],
 
     /// Stored fields in declaration order.
     fields: Vec<Member>,
@@ -140,6 +162,7 @@ impl Graph {
             identity,
             name: T::NAME,
             kind: T::KIND,
+            representations: T::REPRESENTATIONS,
             fields: Vec::new(),
         });
         T::describe(&mut Fields { graph: self, owner });
@@ -233,7 +256,7 @@ impl<'g> Type<'g> {
     /// Wire mappings declared for this type.
     #[must_use]
     pub fn representations(self) -> &'g [Representation] {
-        &[]
+        self.graph.nodes[self.id.0].representations
     }
 }
 

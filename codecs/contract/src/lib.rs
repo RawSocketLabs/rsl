@@ -1,0 +1,21 @@
+//! Typed publication roots. Storage and compatibility checks belong to host tools.
+#![no_std]
+#![forbid(unsafe_code)]
+
+pub use contract_macros::contract;
+pub use logical_schema as schema;
+
+/// A published name and version with its compiled logical schema.
+pub struct Descriptor {
+    /// Stable published name.
+    pub name: &'static str,
+
+    /// Explicit release number.
+    pub version: u32,
+
+    /// All declared mappings remain inspectable, even when excluded.
+    pub graph: schema::Graph,
+
+    /// Wire promises for this publication. Empty means logical checks only.
+    pub covered: &'static [schema::Representation],
+}
