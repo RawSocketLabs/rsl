@@ -164,7 +164,7 @@ impl Strip {
         Self::new(*b"soun", atom(codec, &entry), clock, samples)
     }
 
-    fn new(handler: [u8; 4], entry: Vec<u8>, clock: u32, samples: Vec<Sample>) -> Self {
+    pub(crate) fn new(handler: [u8; 4], entry: Vec<u8>, clock: u32, samples: Vec<Sample>) -> Self {
         Self {
             handler,
             name: "",

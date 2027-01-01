@@ -1,6 +1,7 @@
-//! Validate and export one Matroska text track without building a cue index.
+//! Validate and export one text track without building a cue index.
 
 mod cues;
+mod timed;
 mod webvtt;
 
 use std::fmt;
@@ -63,6 +64,30 @@ impl fmt::Display for SubtitleFormat {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SubtitleFault {
+    /// Packet timing or sample table damage prevents reliable MP4 playback.
+    #[error("expected a complete MP4 text track with readable sample tables")]
+    Movie,
+
+    /// The sample description is not a plain local text setup.
+    #[error("expected one self-contained tx3g sample description for plain text")]
+    Description,
+
+    /// A sample would interrupt another one or fall outside the declared presentation.
+    #[error("MP4 text needs non-overlapping samples from zero or later within the movie duration")]
+    Timeline,
+
+    /// The edit list repeats, pauses or rescales the text.
+    #[error("timed text supports one normal-speed edit after an optional initial gap")]
+    Edits,
+
+    /// The MP4 text field is malformed or incomplete.
+    #[error("expected a byte count and valid UTF-8 or BOM-marked UTF-16 text")]
+    Sample,
+
+    /// Extra sample boxes would be lost by exporting just the string.
+    #[error("tx3g sample modifiers such as styling or karaoke cannot be exported as plain text")]
+    Modifiers,
+
     /// The track has an unsupported setup or frame packing.
     #[error("expected Matroska text with no transformations except a stripped header")]
     Track,
@@ -76,11 +101,11 @@ pub enum SubtitleFault {
     Block,
 
     /// The cue time cannot be represented on the output clock.
-    #[error("expected a nonnegative subtitle time after subtracting the codec delay")]
+    #[error("expected a representable nonnegative subtitle time after edits or codec delay")]
     Time,
 
     /// Its end cannot be inferred from the next start, even in an ordered file.
-    #[error("each subtitle needs an explicit positive BlockDuration")]
+    #[error("each subtitle needs a positive duration (BlockDuration in Matroska)")]
     Duration,
 
     /// One of the original boundaries falls between milliseconds.
@@ -168,6 +193,9 @@ struct Selected {
     /// Source length when opened.
     len: u64,
 
+    /// MP4 stores the timeline in tables. Matroska stores it in each block.
+    mp4: bool,
+
     /// Index of the track in the original file.
     track: u32,
 
@@ -195,7 +223,7 @@ struct Totals {
 }
 
 impl Selection<'_> {
-    /// Export one Matroska subtitle track as `SubRip` or `WebVTT`.
+    /// Export one MP4 or Matroska subtitle track as `SubRip` or `WebVTT`.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), media::Error> {
@@ -208,25 +236,35 @@ impl Selection<'_> {
     /// # }
     /// ```
     ///
+    /// A plain MP4 `tx3g` track exports its text, without the default font,
+    /// colors or layout. Empty samples clear the display. Apply the track's
+    /// edit list before taking the requested range. Refuse per-sample styles,
+    /// other modifiers and edits beyond a single normal-speed play after
+    /// an optional empty edit.
+    ///
     /// A [range](Selection::range) clips cues at both ends and shifts
-    /// them to the start of the range. Keep initial gaps and overlaps.
+    /// them to the start of the range. Keep initial gaps and Matroska
+    /// overlaps. MP4 text samples replace the display and must not overlap.
     /// Both formats use UTF-8 and LF line endings. `SubRip` keeps the text
     /// as supplied and rejects lines longer than 4095 bytes or resembling
-    /// cue times. When converting `S_TEXT/UTF8` to `WebVTT`, all text is literal.
+    /// cue times. When converting plain text to `WebVTT`, all text is literal.
     ///
     /// `S_TEXT/WEBVTT` requires `WebVTT` output. It preserves global blocks,
     /// settings, cue IDs, comments and markup. Inline timestamps are stored
     /// relative to each block and become absolute on the output clock.
     /// This checks cue structure, not the semantics of CSS or markup.
-    /// Planning scans the complete segment without retaining the cue list.
+    /// Planning scans the complete track without retaining the cue list.
     ///
     /// # Errors
     ///
-    /// Select exactly one supported track. It must have one visible cue per
-    /// block with an explicit positive duration. Cue times after codec delay
-    /// and range bounds must be nonnegative whole milliseconds. A missing
-    /// cue end, an empty selection, a damaged segment, unreadable text
-    /// or a restored cue larger than 1 MiB fails the plan. The same limit
+    /// Select one supported track. Visible text requires exact millisecond
+    /// timing. MP4 requires a single local description. Its length field
+    /// counts at most 65,535 bytes of UTF-8 or BOM-marked UTF-16 per sample.
+    /// Matroska must have one visible cue per block with an explicit positive
+    /// duration. Cue times after codec delay and range bounds must be
+    /// nonnegative whole milliseconds. A missing cue end, an empty selection,
+    /// a damaged source, unreadable text or a restored cue larger than 1 MiB
+    /// fails the plan. The same limit
     /// applies separately to each addition and the global header. Reject
     /// cuts through inline timestamps of retained cues. IDs must be unique
     /// across the track, at most 65,536 in number and 8 MiB in total. Refuse
@@ -239,18 +277,31 @@ impl Selection<'_> {
         let [track] = indices[..] else {
             return Err(reading(ErrorKind::SubtitleInput));
         };
-        let Stored::Matroska(stored) = source.stored() else {
-            return Err(reading(ErrorKind::SubtitleInput));
-        };
-        if source.tracks()[track as usize].kind != Kind::Subtitle
-            || !matches!(
-                stored.tracks[track as usize].codec.as_str(),
-                "S_TEXT/UTF8" | "S_TEXT/WEBVTT"
-            )
-        {
+        let index = track as usize;
+        if source.tracks()[index].kind != Kind::Subtitle {
             return Err(reading(ErrorKind::SubtitleInput));
         }
+        let mp4 = match source.stored() {
+            Stored::Matroska(stored)
+                if matches!(
+                    stored.tracks[index].codec.as_str(),
+                    "S_TEXT/UTF8" | "S_TEXT/WEBVTT"
+                ) =>
+            {
+                false
+            }
+            Stored::Mp4(stored)
+                if stored.tracks[index]
+                    .entries
+                    .iter()
+                    .any(|e| &e.codec.0 == b"tx3g") =>
+            {
+                true
+            }
+            _ => return Err(reading(ErrorKind::SubtitleInput)),
+        };
         let selected = Selected {
+            mp4,
             from: source.origin().clone(),
             len: source.size(),
             track,
@@ -333,6 +384,32 @@ impl Selected {
     fn scan(&self, mut out: impl Write, path: &Path) -> Result<Totals, Error> {
         let reading = |kind| Error::new(Action::Copy, self.from.name(), kind);
         let writing = |error: io::Error| Error::new(Action::Write, path, error);
+        let file = self.from.open().map_err(reading)?;
+        let mut input = Input::new(file, self.len, Scan::CHUNK);
+        let totals = if self.mp4 {
+            self.timed_text(&mut input, &mut out, path)?
+        } else {
+            let mut scan = Scan::new(input);
+            let totals = self.matroska(&mut scan, &mut out, path)?;
+            input = scan.source;
+            totals
+        };
+        out.flush().map_err(writing)?;
+        self.from.check(input.reading()).map_err(reading)?;
+        if totals.count == 0 {
+            return Err(reading(ErrorKind::NothingPlays));
+        }
+        Ok(totals)
+    }
+
+    fn matroska(
+        &self,
+        scan: &mut Scan<'_>,
+        out: &mut impl Write,
+        path: &Path,
+    ) -> Result<Totals, Error> {
+        let reading = |kind| Error::new(Action::Copy, self.from.name(), kind);
+        let writing = |error: io::Error| Error::new(Action::Write, path, error);
         let refused = |at, kind| {
             reading(ErrorKind::refused(
                 Some(self.track),
@@ -340,8 +417,6 @@ impl Selected {
             ))
         };
         let damaged = |at| refused(at, SubtitleFault::Segment);
-        let file = self.from.open().map_err(reading)?;
-        let mut scan = Scan::new(Input::new(file, self.len, Scan::CHUNK));
         let mut cues = None;
         let mut text = String::new();
         let mut addition = Vec::new();
@@ -397,13 +472,7 @@ impl Selected {
                 _ => (),
             }
         }
-        out.flush().map_err(writing)?;
-        self.from.check(scan.source.reading()).map_err(reading)?;
-        let totals = cues.ok_or_else(|| reading(ErrorKind::Changed))?.totals;
-        if totals.count == 0 {
-            return Err(reading(ErrorKind::NothingPlays));
-        }
-        Ok(totals)
+        Ok(cues.ok_or_else(|| reading(ErrorKind::Changed))?.totals)
     }
 }
 

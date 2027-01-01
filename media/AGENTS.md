@@ -299,6 +299,11 @@ and makes thumbnails of video and images.
   block start. Reject a cut that strands one outside a retained cue. Cap cue ID storage
   by both count and bytes. The references are `ietf-cellar-codec` sections 5.2 and 5.4
   and `w3c-webvtt` section 4.
+  For MP4 `tx3g`, `subtitle/timed.rs` checks local sample extents and applies the track edit
+  before clipping to the selection. An empty string clears the display. Reject overlapping
+  samples, edits with multiple play intervals and per-sample modifiers. `timed/sample.rs`
+  counts bytes before decoding UTF-8 or BOM-marked UTF-16. See `etsi-ts-126-245` sections
+  5.1, 5.11, 5.13 and 5.15–5.17.
   `H264` and `Av1` encode a video track into MP4 or Matroska. AV1 also writes WebM.
   `H264::width` and `Av1::width` cap the visible width. Check for changes to the source
   format before resizing. `video/resize.rs` averages by area on the luma grid, using

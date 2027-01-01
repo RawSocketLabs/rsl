@@ -26,6 +26,12 @@ pub(super) struct Window {
 }
 
 impl Window {
+    pub(super) fn keep(self, source: &Range<u64>) -> Option<Range<u64>> {
+        let start = source.start.max(self.start);
+        let end = source.end.min(self.end);
+        (start < end).then(|| start - self.start..end - self.start)
+    }
+
     pub(super) fn new(range: Option<(Duration, Option<Duration>)>) -> Result<Self, ErrorKind> {
         let millis = |time: Duration| {
             let n = u64::try_from(time.as_millis()).map_err(|_| ErrorKind::TimeRange)?;
@@ -170,15 +176,11 @@ impl Cues {
             return Err(Fault::Order);
         }
         self.previous = Some(pts);
-        let origin = self.window.start;
         let source = pts / MS..end / MS;
-        let start = source.start.max(origin);
-        let end = source.end.min(self.window.end);
-        let output = (start < end).then(|| start - origin..end - origin);
         Ok(Timing {
+            output: self.window.keep(&source),
+            origin: self.window.start,
             source,
-            output,
-            origin,
         })
     }
 
@@ -194,31 +196,62 @@ impl Cues {
         let timing = self.timing(block)?;
         let data = self.packing.unpack(stored).ok_or(Fault::Track)?;
         let text = normalized(&data)?;
-        let text = text.strip_suffix('\n').unwrap_or(&text);
-        if text.split('\n').any(|s| {
-            s.is_empty() || self.native.is_none() && s.trim_matches([' ', '\t']).is_empty()
-        }) {
+        if let Some(native) = &mut self.native {
+            let text = text.strip_suffix('\n').unwrap_or(&text);
+            if text.split('\n').any(str::is_empty) {
+                return Err(Fault::Text);
+            }
+            native.append(out, &timing, extra, text)?;
+            self.totals.record(timing.output, out)
+        } else {
+            self.totals.plain(self.format, out, timing.output, &text)
+        }
+    }
+}
+
+impl Totals {
+    pub(super) fn plain(
+        &mut self,
+        format: SubtitleFormat,
+        out: &mut String,
+        output: Option<Range<u64>>,
+        text: &str,
+    ) -> Result<(), Fault> {
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        if text
+            .split('\n')
+            .any(|s| s.trim_matches([' ', '\t']).is_empty())
+        {
             return Err(Fault::Text);
         }
-
-        if let Some(native) = &mut self.native {
-            native.append(out, &timing, extra, text)?;
-        } else {
-            self.format.plain(out, &timing, self.totals.count, text)?;
-        }
-        let Some(span) = timing.output else {
+        format.check_plain(text)?;
+        let Some(span) = &output else {
             return Ok(());
         };
-        if self.totals.count == 0 {
-            self.totals.first = span.start;
+        match format {
+            SubtitleFormat::SubRip => {
+                writeln!(out, "{}", self.count + 1).expect("writing a string");
+            }
+            SubtitleFormat::WebVtt if self.count == 0 => out.push_str("WEBVTT\n\n"),
+            SubtitleFormat::WebVtt => (),
         }
-        self.totals.count += 1;
-        self.totals.end = self.totals.end.max(span.end);
-        self.totals.size = self
-            .totals
-            .size
-            .checked_add(out.len() as u64)
-            .ok_or(Fault::Size)?;
+        format.times(out, span);
+        out.push('\n');
+        format.text(out, text);
+        out.push_str("\n\n");
+        self.record(output, out)
+    }
+
+    fn record(&mut self, output: Option<Range<u64>>, out: &str) -> Result<(), Fault> {
+        let Some(span) = output else {
+            return Ok(());
+        };
+        if self.count == 0 {
+            self.first = span.start;
+        }
+        self.count += 1;
+        self.end = self.end.max(span.end);
+        self.size = self.size.checked_add(out.len() as u64).ok_or(Fault::Size)?;
         Ok(())
     }
 }
@@ -264,7 +297,7 @@ fn looks_like_timing(line: &str) -> bool {
 }
 
 impl SubtitleFormat {
-    fn plain(self, out: &mut String, timing: &Timing, count: u64, text: &str) -> Result<(), Fault> {
+    fn check_plain(self, text: &str) -> Result<(), Fault> {
         if self == SubtitleFormat::SubRip {
             for line in text.lines() {
                 // FFmpeg splits longer lines, even mid-character. A new
@@ -277,18 +310,6 @@ impl SubtitleFormat {
                 }
             }
         }
-        let Some(span) = &timing.output else {
-            return Ok(());
-        };
-        match self {
-            Self::SubRip => writeln!(out, "{}", count + 1).expect("writing a string"),
-            Self::WebVtt if count == 0 => out.push_str("WEBVTT\n\n"),
-            Self::WebVtt => (),
-        }
-        self.times(out, span);
-        out.push('\n');
-        self.text(out, text);
-        out.push_str("\n\n");
         Ok(())
     }
 
