@@ -451,3 +451,29 @@ fn a_page_embedded_in_the_comment_tail_is_not_a_chained_stream() {
     let stream = source.only(Kind::Audio).prepare_opus().unwrap();
     assert_eq!(stream.packets(), 1);
 }
+
+#[test]
+fn empty_pages_without_a_granule_neither_add_samples_nor_finish_a_packet() {
+    let audio = [
+        page(0, 2, 960, &[MONO]),
+        page(0, 3, NEVER, &[]),
+        page(LAST, 4, 1920, &[MONO]),
+    ]
+    .concat();
+    assert_eq!(
+        prepare(&file(&header(0), &audio))
+            .unwrap()
+            .encoded_samples(),
+        1920
+    );
+    let ended = [page(0, 2, 960, &[MONO]), page(LAST, 3, NEVER, &[])].concat();
+    let stream = prepare(&file(&header(0), &ended)).unwrap();
+    assert_eq!((stream.encoded_samples(), stream.end_trim()), (960, 0));
+    let dangling = [
+        page(0, 2, 960, &[MONO]),
+        raw(7, 0, 3, NEVER, &[255], &[0; 255]),
+        page(LAST, 4, NEVER, &[]),
+    ]
+    .concat();
+    assert!(prepare(&file(&header(0), &dangling)).is_err());
+}

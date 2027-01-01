@@ -99,21 +99,24 @@ impl Audio {
     //~ models rfc7845#4.5
     fn finish_page(&mut self, previous: u64, page: &Page) -> Result<(), ErrorKind> {
         if self.samples == previous {
-            // A nil EOS page closes the track without completing a packet.
-            // It cannot trim samples already accounted for on an earlier page.
+            // No packet ends on a continuation or an empty page. A nil
+            // EOS may repeat the last position but cannot trim it.
             //~ models rfc3533#4
-            if page.is_last
-                && !page.goes_on
-                && let Some(origin) = self.origin
-                && page.position == origin.checked_add(self.samples)
-            {
+            //~ models rfc3533#6
+            if page.is_last {
+                let origin = self.origin.ok_or(ErrorKind::OpusRtpTiming)?;
+                if page.goes_on
+                    || page
+                        .position
+                        .is_some_and(|n| n.checked_sub(origin) != Some(previous))
+                {
+                    return Err(ErrorKind::OpusRtpTiming);
+                }
                 self.tail = Some(0);
-                return Ok(());
+            } else if page.position.is_some() {
+                return Err(ErrorKind::OpusRtpTiming);
             }
-            if !page.is_last && page.goes_on && page.position.is_none() {
-                return Ok(());
-            }
-            return Err(ErrorKind::OpusRtpTiming);
+            return Ok(());
         }
         let position = page
             .position
