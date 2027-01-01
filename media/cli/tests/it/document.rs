@@ -8,7 +8,7 @@ use tempfile::TempDir;
 
 use super::{elementary_sample, folder, rejected_before_reading, run_in};
 
-fn save(folder: &TempDir, arguments: &[&str]) -> Value {
+pub(super) fn save(folder: &TempDir, arguments: &[&str]) -> Value {
     let (out, error, code) = run_in(folder, &[arguments, &["--plan", "--json"]].concat());
     assert_eq!(code, Some(0), "{arguments:?}: {error}");
     assert!(error.is_empty(), "{error}");

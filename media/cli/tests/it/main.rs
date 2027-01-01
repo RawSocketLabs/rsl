@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 mod document;
+mod replay;
 
 /// The program, in the folder with the clips of `media`.
 fn rmedia(arguments: &[&str]) -> Command {

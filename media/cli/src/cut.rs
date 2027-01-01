@@ -99,15 +99,16 @@ struct CopyFiles {
 }
 
 /// What time of the source to take.
-#[derive(Args, Clone, Copy, serde::Serialize)]
+#[derive(Args, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Time {
     /// When to start, as in 1:02:03.5, 1:30 or 90
     #[arg(long, value_name = "TIME", value_parser = parse_time)]
-    from: Option<Duration>,
+    pub(crate) from: Option<Duration>,
 
     /// When to end, also counted from the start of the source
     #[arg(long, value_name = "TIME", value_parser = parse_time)]
-    to: Option<Duration>,
+    pub(crate) to: Option<Duration>,
 }
 
 /// An open source, and what kind of file is to be made of it.

@@ -82,7 +82,7 @@ pub(crate) struct Convert {
 }
 
 /// Requested output video codec.
-#[derive(Clone, Copy, ValueEnum, serde::Serialize)]
+#[derive(Clone, Copy, ValueEnum, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Video {
     H264,
@@ -90,7 +90,7 @@ pub(crate) enum Video {
 }
 
 impl Video {
-    const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::H264 => "h264",
             Self::Av1 => "av1",

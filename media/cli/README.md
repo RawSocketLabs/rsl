@@ -17,6 +17,7 @@ destination. Some plans encode or copy to temporary storage to get the exact res
 | [Find track numbers](#look-into-a-file) | `rmedia inspect talk.mp4 --json` |
 | [Copy a time range](#cut-out-a-part) | `rmedia cut talk.mp4 clip.mp4 --from 0.7 --to 1.7` |
 | [Save a plan as JSON](#save-a-plan-as-json) | `rmedia cut talk.mp4 clip.mp4 --from 1 --plan --json > cut.json` |
+| [Check and run a plan](#run-a-saved-plan) | `rmedia run cut.json --plan` then `rmedia run cut.json` |
 | [Save a frame](#make-a-picture-of-a-video) | `rmedia thumbnail talk.mp4 cover.png --at 1.2 --width 100` |
 | [Encode AV1 and keep the audio](#convert-video-to-av1) | `rmedia convert talk.mp4 av1.mp4 --video av1 --audio copy` |
 | [Compress audio](#make-a-small-ogg-opus-file) | `rmedia convert talk.flac voice.opus` |
@@ -43,6 +44,29 @@ A saved plan needs a regular input file and UTF-8 names for both paths.
 Use plain `--plan` for pipes. Saving reads every source byte to identify
 the input, including metadata and padding. It never creates the planned
 file or directory. The JSON document is limited to 16 MiB.
+
+### Run a saved plan
+
+```sh
+rmedia run cut.json --plan
+rmedia run cut.json
+```
+
+The first command checks the saved plan and prints a fresh description. The
+second repeats those checks and creates the output. Both use the absolute
+paths in the plan, so you can run them from another directory.
+
+Only run plans you trust. Read `request.input`, `request.destination` and
+`request.task` first. The SHA-256 digest identifies the input bytes. It cannot
+tell you who wrote the plan or whether you want those instructions executed.
+
+Each invocation plans the job again, including temporary encoding where needed.
+Before it creates the destination, rmedia compares the input digest, planned
+result, warnings and any expected failure with the saved document. A changed
+file, a different result or an occupied destination stops the job. If a new
+version of rmedia changes the report, generate a new plan and review it.
+The plan describes the work and its outcome. An Ogg stream still gets a new
+serial number each time it is written.
 
 ### Plan version 1
 

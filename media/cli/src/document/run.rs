@@ -1,0 +1,313 @@
+//! Replay validated media options with the same argument checks and publication path.
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use clap::{Args, Parser};
+use media::Plain;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{Buffer, Document, LIMIT, Mode, Output, Request, Selection, Task};
+use crate::cut::Time;
+use crate::{Cli, Command};
+
+/// Check a saved JSON plan and write its output
+///
+/// Only run a plan you trust. It names the file to read and where to create
+/// the result. Use --plan first to check both the input and the planned result
+/// without creating the destination.
+#[derive(Args)]
+pub(crate) struct Run {
+    /// A regular file saved with --plan --json
+    file: PathBuf,
+
+    /// Verify the plan and show it without creating the destination
+    #[arg(long)]
+    plan: bool,
+}
+
+/// Fields to check before accepting the typed document.
+#[derive(Deserialize)]
+struct Header {
+    /// Determines which schema applies to the rest.
+    version: u32,
+
+    /// The original values, before durations normalize and options default.
+    request: Value,
+
+    /// Must be present even when null.
+    problem: Value,
+}
+
+impl Run {
+    pub(crate) fn run(&self, text: &mut impl Write) -> Result<(), Box<dyn Error>> {
+        let document = Document::read(&self.file)?;
+        let command = document.request.command(self.plan)?;
+        let mut out = Output {
+            text,
+            mode: Mode::Replay(&document),
+        };
+        command.execute(&mut out)
+    }
+}
+
+/// Keep large playlists compact, even while both the saved and current
+/// plans are in memory. All other fields are compared as JSON objects,
+/// independent of key order and whitespace.
+#[derive(Deserialize, PartialEq)]
+pub(super) struct Expected {
+    /// The repeated part of a playlist, stored without a tree of maps per segment.
+    segments: Option<Vec<Segment>>,
+
+    /// Other output details, including the actual playlist text.
+    #[serde(flatten)]
+    fields: BTreeMap<String, Value>,
+}
+
+/// One segment in the saved playlist.
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Segment {
+    /// Half-open byte offsets.
+    bytes: Range<u64>,
+
+    /// Cumulative presentation time.
+    end: End,
+}
+
+/// Exact time of a segment boundary in its native clock.
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct End {
+    ticks: u64,
+    ticks_per_second: u32,
+}
+
+impl Expected {
+    pub(super) fn matches(&self, current: impl Serialize) -> serde_json::Result<bool> {
+        // Use the same bounded serializer as the writer. Parsing a compact
+        // representation keeps just one copy of the field mapping in code.
+        let mut buffer = Buffer::default();
+        serde_json::to_writer(&mut buffer, &current)?;
+        Ok(*self == serde_json::from_slice::<Self>(&buffer.0)?)
+    }
+}
+
+impl Document<Expected> {
+    fn read(path: &Path) -> Result<Self, Box<dyn Error>> {
+        if !fs::metadata(path)?.is_file() {
+            return Err("the plan must be a regular file".into());
+        }
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take(LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > LIMIT {
+            return Err("the JSON plan exceeds 16 MiB".into());
+        }
+        Self::parse(&bytes)
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self, Box<dyn Error>> {
+        let invalid =
+            |error: serde_json::Error| format!("invalid JSON plan: {}", Plain(&error.to_string()));
+
+        let header: Header = serde_json::from_slice(bytes).map_err(invalid)?;
+        if header.version != 1 {
+            return Err(format!(
+                "unsupported plan version {}. This rmedia reads version 1",
+                header.version
+            )
+            .into());
+        }
+        let plan: Self = serde_json::from_slice(bytes).map_err(invalid)?;
+
+        // An omitted optional field or a denormalized Duration must not pick
+        // up a default silently when the request is replayed.
+        if serde_json::to_value(&plan.request)? != header.request
+            || serde_json::to_value(&plan.problem)? != header.problem
+        {
+            return Err("incomplete plan options or a time outside the saved format".into());
+        }
+        if plan.source.sha256.len() != 64
+            || !plan
+                .source
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return Err("invalid SHA-256 in the saved plan".into());
+        }
+        Ok(plan)
+    }
+}
+
+impl Request {
+    /// Re-enter clap in this process. Only a typed task can supply a verb
+    /// or options. Both absolute names come after the end of options.
+    fn command(&self, dry_run: bool) -> Result<Command, Box<dyn Error>> {
+        if !Path::new(&self.input).is_absolute() || !Path::new(&self.destination).is_absolute() {
+            return Err("a saved plan needs absolute input and destination paths".into());
+        }
+        let mut args = vec![String::from("rmedia")];
+        self.task.arguments(&mut args)?;
+        if dry_run {
+            args.push("--plan".into());
+        }
+        args.extend([
+            "--".to_owned(),
+            self.input.clone(),
+            self.destination.clone(),
+        ]);
+        let cli = Cli::try_parse_from(args).map_err(|error| {
+            format!(
+                "invalid options in the saved plan: {}",
+                Plain(&error.to_string())
+            )
+        })?;
+        Ok(cli.command)
+    }
+}
+
+impl Task {
+    fn arguments(&self, args: &mut Vec<String>) -> Result<(), Box<dyn Error>> {
+        match self {
+            Self::Cut { time, fragments } => {
+                args.push("cut".into());
+                bounds(args, *time);
+                duration(args, "--fragments", *fragments);
+            }
+            Self::Remux { fragments } => {
+                args.push("remux".into());
+                duration(args, "--fragments", *fragments);
+            }
+            Self::Extract {
+                tracks,
+                elementary,
+                fragments,
+            } => {
+                args.push("extract".into());
+                tracks.arguments(args, false)?;
+                if *elementary {
+                    args.push("--elementary".into());
+                }
+                duration(args, "--fragments", *fragments);
+            }
+            Self::Hls {
+                time,
+                tracks,
+                segment_duration,
+                mpeg_ts,
+            } => {
+                args.push("hls".into());
+                bounds(args, *time);
+                tracks.arguments(args, false)?;
+                duration(args, "--segment-duration", Some(*segment_duration));
+                if *mpeg_ts {
+                    args.push("--mpeg-ts".into());
+                }
+            }
+            Self::Audio {
+                time,
+                track,
+                bitrate,
+            } => {
+                args.push("convert".into());
+                bounds(args, *time);
+                number(args, "--track", *track);
+                number(args, "--bitrate", *bitrate);
+            }
+            Self::Video {
+                time,
+                track,
+                codec,
+                copy_audio,
+                quantizer,
+                key_interval,
+                fragments,
+            } => {
+                args.push("convert".into());
+                bounds(args, *time);
+                let video = if copy_audio.is_some() {
+                    "--video"
+                } else {
+                    "--video-only"
+                };
+                args.extend([video.into(), codec.name().into()]);
+                if let Some(tracks) = copy_audio {
+                    args.extend(["--audio".into(), "copy".into()]);
+                    tracks.arguments(args, true)?;
+                }
+                number(args, "--track", *track);
+                number(args, "--quantizer", Some(*quantizer));
+                number(args, "--key-interval", Some(*key_interval));
+                duration(args, "--fragments", *fragments);
+            }
+            Self::Thumbnail {
+                track,
+                at,
+                keyframe,
+                width,
+                height,
+                quality,
+            } => {
+                args.push("thumbnail".into());
+                number(args, "--track", *track);
+                duration(args, "--at", *at);
+                if *keyframe {
+                    args.push("--keyframe".into());
+                }
+                number(args, "--width", *width);
+                number(args, "--height", *height);
+                number(args, "--quality", *quality);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Selection {
+    fn arguments(&self, args: &mut Vec<String>, copy: bool) -> Result<(), Box<dyn Error>> {
+        match self {
+            Self::All => {}
+            Self::Numbers(tracks) => {
+                if tracks.is_empty() {
+                    return Err("the saved track list is empty".into());
+                }
+                let option = if copy { "--audio-track" } else { "--track" };
+                for track in tracks {
+                    number(args, option, Some(*track));
+                }
+            }
+            _ if copy => return Err("copy_audio needs all or a list of track numbers".into()),
+            Self::Audio => args.push("--audio".into()),
+            Self::Video => args.push("--video".into()),
+            Self::Subtitles => args.push("--subtitles".into()),
+        }
+        Ok(())
+    }
+}
+
+fn number(args: &mut Vec<String>, name: &str, value: Option<impl ToString>) {
+    if let Some(n) = value {
+        args.extend([name.to_owned(), n.to_string()]);
+    }
+}
+
+fn bounds(args: &mut Vec<String>, time: Time) {
+    duration(args, "--from", time.from);
+    duration(args, "--to", time.to);
+}
+
+fn duration(args: &mut Vec<String>, name: &str, value: Option<Duration>) {
+    if let Some(time) = value {
+        let exact = format!("{}.{:09}", time.as_secs(), time.subsec_nanos());
+        args.extend([name.to_owned(), exact]);
+    }
+}

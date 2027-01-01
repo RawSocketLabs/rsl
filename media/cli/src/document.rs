@@ -2,6 +2,7 @@
 
 mod outcome;
 mod request;
+mod run;
 
 use std::error::Error;
 use std::fmt::Write as _;
@@ -9,17 +10,19 @@ use std::io::{self, Write};
 
 use crypto::digest::sha2::sha256::Sha256;
 use media::Source;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub(crate) use self::outcome::Forecast;
 pub(crate) use self::request::{Request, Selection, Task};
+pub(crate) use self::run::Run;
 use crate::report;
 
 /// Maximum UTF-8 bytes, including the final newline.
 const LIMIT: usize = 16 * 1024 * 1024;
 
 /// A plan contains instructions and observations, never a command line to run.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Document<E> {
     /// Version of the plan format, independent of the executable's version.
     version: u32,
@@ -57,7 +60,8 @@ impl Write for Buffer {
 }
 
 /// A byte count and content digest. This does not authenticate a plan.
-#[derive(Serialize)]
+#[derive(Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Identity {
     bytes: u64,
     sha256: String,
@@ -99,13 +103,28 @@ pub(crate) struct Output<'a> {
     /// Standard output, separate from any media written to a pipe.
     pub(crate) text: &'a mut dyn Write,
 
-    /// Present only for named jobs with --plan --json.
-    request: Option<Request>,
+    /// What to do with a successfully planned job.
+    mode: Mode<'a>,
+}
+
+/// Only replay checks a previously observed result.
+enum Mode<'a> {
+    /// Print the normal description.
+    Text,
+
+    /// Write a document instead of publishing the output.
+    Save(Request),
+
+    /// Proceed only if the source and the new plan match this document.
+    Replay(&'a Document<run::Expected>),
 }
 
 impl<'a> Output<'a> {
     pub(crate) fn new(text: &'a mut dyn Write, request: Option<Request>) -> Self {
-        Self { text, request }
+        Self {
+            text,
+            mode: request.map_or(Mode::Text, Mode::Save),
+        }
     }
 
     /// Called after planning and before publication. True if the JSON is the entire output.
@@ -115,8 +134,22 @@ impl<'a> Output<'a> {
         plan: &impl Forecast,
         problem: Option<&str>,
     ) -> Result<bool, Box<dyn Error>> {
-        let Some(mut request) = self.request.take() else {
-            return Ok(false);
+        let mut request = match std::mem::replace(&mut self.mode, Mode::Text) {
+            Mode::Text => return Ok(false),
+            Mode::Replay(saved) => {
+                if Identity::read(source)? != saved.source {
+                    return Err("the input no longer matches the saved SHA-256 digest".into());
+                }
+                if problem != saved.problem.as_deref()
+                    || !saved.expected.matches(plan.forecast())?
+                {
+                    return Err(
+                        "the planned output has changed. Save a new plan and review it".into(),
+                    );
+                }
+                return Ok(false);
+            }
+            Mode::Save(request) => request,
         };
         plan.defaults(&mut request.task);
         let document = Document {

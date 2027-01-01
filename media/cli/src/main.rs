@@ -23,7 +23,7 @@ use media::{Action, Plain};
 
 use crate::convert::Convert;
 use crate::cut::{Cut, Extract, Remux};
-use crate::document::Output;
+use crate::document::{Output, Run};
 use crate::hls::Hls;
 use crate::inspect::Inspect;
 use crate::thumbnail::Thumbnail;
@@ -46,6 +46,7 @@ enum Command {
     Hls(Hls),
     Convert(Convert),
     Thumbnail(Thumbnail),
+    Run(Run),
 }
 
 impl Cli {
@@ -64,6 +65,7 @@ impl Command {
     fn run(&self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
         let request = match self {
             Self::Inspect(inspect) => return inspect.run(out),
+            Self::Run(run) => return run.run(out),
             Self::Cut(cut) => cut.request(),
             Self::Remux(remux) => remux.request(),
             Self::Extract(extract) => extract.request(),
@@ -76,7 +78,7 @@ impl Command {
 
     fn execute(&self, out: &mut Output<'_>) -> Result<(), Box<dyn Error>> {
         match self {
-            Self::Inspect(_) => unreachable!("inspection handles its own report"),
+            Self::Inspect(_) | Self::Run(_) => Err("a saved plan must make media".into()),
             Self::Cut(cut) => cut.run(out),
             Self::Remux(remux) => remux.run(out),
             Self::Extract(extract) => extract.run(out),

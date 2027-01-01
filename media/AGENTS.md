@@ -296,7 +296,9 @@ and makes thumbnails of video and images.
   publish a playlist for a damaged pipe. `files.rs` has what they share: opening the source and
   making the new file, either of which can be a pipe.
   For named paths, `--plan --json` in `document.rs` records the request and planned outcome,
-  with a SHA-256 digest of every original byte from `Source::write_original`.
+  with a SHA-256 digest of every original byte from `Source::write_original`. `run` takes a saved
+  request through the same parser in process. It checks the digest, outcome and warnings before
+  publishing that plan. Its own `--plan` only verifies and prints.
   Its README documents every field, and a test holds the examples there to what is printed.
 
 ## Rules

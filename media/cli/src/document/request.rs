@@ -4,28 +4,29 @@ use std::error::Error;
 use std::path;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::convert::Video;
 use crate::cut::Time;
 use crate::files::{Files, Place};
 
 /// The operation to repeat. Output formats follow the destination extension.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Request {
     /// Absolute UTF-8 name, preserving symbolic links and parent components.
-    input: String,
+    pub(super) input: String,
 
     /// A new file or, for HLS, a new directory.
-    destination: String,
+    pub(super) destination: String,
 
     /// Options that affect the media.
     pub(super) task: Task,
 }
 
 /// What to make. Times are seconds and nanoseconds, never rounded to a floating-point value.
-#[derive(Serialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Task {
     /// Keep a time interval without changing the codecs.
     Cut {
@@ -81,7 +82,7 @@ pub(crate) enum Task {
 }
 
 /// Which tracks to take, before resolving indexes against the source.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Selection {
     /// Every track.

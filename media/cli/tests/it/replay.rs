@@ -1,0 +1,233 @@
+//! Saved requests go through the ordinary planner and publish only if they still match.
+
+use std::fs::{self, File};
+use std::path::Path;
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::document::save;
+use super::{elementary_sample, folder, run, run_in};
+
+fn check(folder: &TempDir, plan: &Value, dry: bool) -> (String, String, Option<i32>) {
+    let file = folder.path().join("saved plan.json");
+
+    // Write compact JSON with reordered keys and run from a different working directory.
+    fs::write(&file, serde_json::to_vec(plan).unwrap()).unwrap();
+    let mut args = vec!["run", file.to_str().unwrap()];
+    if dry {
+        args.push("--plan");
+    }
+    run(&args)
+}
+
+fn compare(arguments: &[&str]) {
+    let folder = folder(&[arguments[1]]);
+    let saved = save(&folder, arguments);
+    let out = folder.path().join(arguments[2]);
+    let dry = check(&folder, &saved, true);
+    assert_eq!(dry.2, Some(0), "{arguments:?} {dry:?}");
+    assert!(!out.exists());
+    let actual = check(&folder, &saved, false);
+    assert_eq!(actual, dry);
+    let direct = format!("direct-{}", arguments[2]);
+    let mut direct_args = arguments.to_vec();
+    direct_args[2] = &direct;
+    let (_, err, status) = run_in(&folder, &direct_args);
+    assert_eq!(status, Some(0), "{arguments:?} {err}");
+    let direct = folder.path().join(direct);
+    let bytes = |path: &Path| fs::read(path).unwrap();
+    if out.is_dir() {
+        assert_eq!(
+            bytes(&out.join("index.m3u8")),
+            bytes(&direct.join("index.m3u8"))
+        );
+        let name = saved["expected"]["media_name"].as_str().unwrap();
+        assert_eq!(bytes(&out.join(name)), bytes(&direct.join(name)));
+    } else {
+        assert_eq!(bytes(&out), bytes(&direct), "{arguments:?}");
+    }
+}
+
+#[test]
+fn time_tracks_fragments_and_thumbnails_round_trip() {
+    for command in [
+        "cut talk.mp4 edit.mp4 --from 1.000000001 --to 1.9",
+        "remux talk.mkv new.mp4 --fragments 0.5",
+        "extract talk.mp4 new.ts --video",
+        "extract talk.frag.mp4 new.mkv --track 0 --track 1",
+        "hls talk.mp4 stream --track 1 --track 0 --segment-duration 0.501",
+        "hls talk.mp4 stream --video --mpeg-ts --segment-duration 1",
+        "thumbnail talk.mp4 frame.jpg --at 1 --keyframe --track 0 --width 60",
+        "thumbnail photo.jpg frame.png --width 60 --height 55",
+        "convert talk.flac out.wav --track 0 --from 0.1 --to 0.21",
+        "convert talk.mp4 av.mp4 --video av1 --audio copy --quantizer 50 --key-interval 3 --audio-track 1 --track 0 --from 0.4 --to 0.6",
+        "convert talk.mp4 new.mp4 --video-only h264 --to 0.12 --fragments 0.05",
+    ] {
+        compare(&command.split(' ').collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn elementary_output_keeps_non_option_names_and_refuses_to_replace_a_file() {
+    let folder = folder(&[]);
+    fs::write(folder.path().join("in.ts"), elementary_sample()).unwrap();
+    let name = "clip $(unused) & file.h264";
+    let saved = save(
+        &folder,
+        &["extract", "in.ts", name, "--track", "0", "--elementary"],
+    );
+    assert_eq!(check(&folder, &saved, false).2, Some(0));
+    let path = folder.path().join(name);
+    assert_eq!(fs::read(&path).unwrap(), [0, 0, 0, 1, 9, 0xf0]);
+    fs::write(&path, b"someone else's file").unwrap();
+    let (out, err, code) = check(&folder, &saved, false);
+    assert_eq!(code, Some(1));
+    assert_eq!(out, "");
+    assert!(err.contains("exists"), "{err}");
+    assert_eq!(fs::read(path).unwrap(), b"someone else's file");
+}
+
+#[test]
+fn same_length_change_even_outside_the_tracks_refuses_to_publish() {
+    let folder = folder(&["talk.mp4"]);
+    let saved = save(&folder, &["remux", "talk.mp4", "new.mkv"]);
+    let path = folder.path().join("talk.mp4");
+    let mut file = fs::read(&path).unwrap();
+
+    // The final byte belongs to an ignored udta box.
+    *file.last_mut().unwrap() ^= 1;
+    fs::write(path, file).unwrap();
+    let changed = save(&folder, &["remux", "talk.mp4", "new.mkv"]);
+    assert_eq!(changed["expected"], saved["expected"]);
+    assert_ne!(changed["source"]["sha256"], saved["source"]["sha256"]);
+    for dry in [true, false] {
+        let (out, error, code) = check(&folder, &saved, dry);
+        assert_eq!(code, Some(1));
+        assert_eq!(out, "");
+        assert!(error.contains("SHA-256"), "{error}");
+        assert!(!folder.path().join("new.mkv").exists());
+    }
+}
+
+#[test]
+fn an_altered_segment_end_or_warning_keeps_the_whole_directory_unpublished() {
+    let folder = folder(&["talk.mp4"]);
+    let original = save(
+        &folder,
+        &[
+            "hls",
+            "talk.mp4",
+            "vod",
+            "--mpeg-ts",
+            "--video",
+            "--segment-duration",
+            "1",
+        ],
+    );
+    for change in [
+        "/expected/segments/0/end/ticks",
+        "/expected/media/caveats/2/pts",
+        "/expected/segments/1/bytes/start",
+    ] {
+        let mut saved = original.clone();
+        let value = saved.pointer_mut(change).unwrap();
+        *value = json!(value.as_u64().unwrap() + 1);
+        let (out, error, status) = check(&folder, &saved, false);
+        assert_eq!(status, Some(1));
+        assert_eq!(out, "");
+        assert!(error.contains("planned output"), "{error}");
+        assert!(!folder.path().join("vod").exists());
+    }
+}
+
+#[test]
+fn malformed_requests_and_invalid_media_options_do_not_write() {
+    let folder = folder(&["talk.mp4"]);
+    let valid = save(
+        &folder,
+        &[
+            "convert",
+            "talk.mp4",
+            "new.mp4",
+            "--video-only",
+            "h264",
+            "--to",
+            "0.1",
+        ],
+    );
+    for (pointer, invalid) in [
+        ("/version", json!(2)),
+        ("/request/input", json!("talk.mp4")),
+        ("/request/destination", json!("-")),
+        ("/request/task/action", json!("run")),
+        ("/request/task/codec", json!("\u{202e}bogus")),
+        ("/request/task/quantizer", json!(52)),
+        ("/request/task/key_interval", json!(0)),
+        ("/request/task/copy_audio", json!({"numbers":[]})),
+        ("/request/task/time/to/nanos", json!(1_000_000_000)),
+        ("/source/sha256", json!("short")),
+        ("/problem", json!("surprise")),
+    ] {
+        let mut plan = valid.clone();
+        *plan.pointer_mut(pointer).unwrap() = invalid;
+        let (out, error, status) = check(&folder, &plan, false);
+        assert_eq!(out, "", "{pointer}");
+        assert!(!error.contains('\u{202e}'), "{error:?}");
+        assert_ne!(status, Some(0), "{pointer}");
+        assert!(!folder.path().join("new.mp4").exists());
+    }
+    let mut extra = valid.clone();
+    extra["request"]["task"]["executable"] = json!("unknown");
+    assert_eq!(check(&folder, &extra, false).2, Some(1));
+    let mut missing = valid;
+    missing["request"]["task"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fragments");
+    assert_eq!(check(&folder, &missing, false).2, Some(1));
+    assert!(!folder.path().join("new.mp4").exists());
+}
+
+#[test]
+fn duplicate_instructions_malformed_json_and_oversize_plans_are_rejected() {
+    let folder = folder(&["talk.mp4"]);
+    let saved = save(&folder, &["remux", "talk.mp4", "new.mkv"]);
+    let path = folder.path().join("invalid.json");
+    let command = ["run", "invalid.json"];
+    let repeated = saved
+        .to_string()
+        .replace("\"action\":", "\"action\":\"remux\",\"action\":");
+    for json in [repeated, format!("{saved} trailing"), String::from("{")] {
+        fs::write(&path, json).unwrap();
+        let (out, error, code) = run_in(&folder, &command);
+        assert_eq!(code, Some(1), "{error}");
+        assert_eq!(out, "");
+        assert!(error.contains("invalid JSON plan"), "{error}");
+    }
+    File::create(path)
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    let (out, error, code) = run_in(&folder, &command);
+    assert_eq!(code, Some(1));
+    assert_eq!(out, "");
+    assert!(error.contains("16 MiB"), "{error}");
+    assert!(!folder.path().join("new.mkv").exists());
+}
+
+#[test]
+fn replay_keeps_a_recoverable_result_and_the_failure_status() {
+    let folder = folder(&["photo.jpg"]);
+    let photo = folder.path().join("photo.jpg");
+    let image = fs::read(&photo).unwrap();
+    fs::write(photo, &image[..image.len() * 3 / 4]).unwrap();
+    let saved = save(&folder, &["thumbnail", "photo.jpg", "partial.png"]);
+    assert_eq!(check(&folder, &saved, true).2, Some(0));
+    assert!(!folder.path().join("partial.png").exists());
+    let (out, error, code) = check(&folder, &saved, false);
+    assert_eq!(code, Some(1));
+    assert!(out.contains("damaged picture"));
+    assert!(error.contains(saved["problem"].as_str().unwrap()));
+    assert!(folder.path().join("partial.png").exists());
+}
