@@ -60,6 +60,9 @@ pub enum Action {
     /// Making a [`Thumbnail`](crate::Thumbnail) of it.
     Picture,
 
+    /// Delivering a prepared stream one datagram at a time.
+    Stream,
+
     /// Making it.
     Write,
 }
@@ -72,6 +75,7 @@ impl fmt::Display for Action {
             Self::Copy => "copy from",
             Self::Convert => "convert",
             Self::Picture => "take a picture from",
+            Self::Stream => "stream",
             Self::Write => "write",
         })
     }
@@ -274,6 +278,22 @@ pub enum ErrorKind {
     /// Cutting could leave an undecodable start or require hiding extra pictures.
     #[error("MPEG-TS output needs the complete video track without a range")]
     TransportRange,
+
+    /// Only a complete, prepared MPEG transport stream has a delivery clock.
+    #[error("MP2T requires a plan for MPEG-TS output")]
+    Mp2tPlan,
+
+    /// Even a single 188-byte transport packet needs a twelve-byte RTP header.
+    #[error("RTP needs at least 200 bytes per MP2T datagram, got {0}")]
+    Mp2tBudget(u16),
+
+    /// The prepared single-program stream lost a usable program clock.
+    #[error("invalid MPEG-TS delivery clock at byte {0}")]
+    Mp2tClock(u64),
+
+    /// An RTP packet could not be assembled.
+    #[error(transparent)]
+    Rtp(#[from] rtp::Error),
 
     /// WAV, FLAC and Ogg Opus output require conversion. See
     /// [`Source::convert`](crate::Source::convert).

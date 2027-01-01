@@ -39,6 +39,10 @@ and makes thumbnails of video and images.
   leading x264 identification message on output. The driver writes packets to a temporary file during
   planning. `Prepared` keeps
   a remux distinct from a video encode even though both replay from a spool.
+  `Plan<Container>::send_mp2t` schedules this spool as RTP/AVP MP2T. Two bounded readers scan
+  clocks and copy packets. `plan/mp2t/clock.rs` interpolates from the last byte of each PCR base
+  (offset 10 in its packet) under H.222.0 §2.4.2.3. The RFC 2250 timestamp applies to the
+  group's first transport byte. Only a successful callback advances `rtp::Sender`.
 - `containers/matroska/` (`media-matroska`) — reads Matroska and WebM, and copies blocks into new
   files. `Reader` takes bytes at known offsets and gives `Event`s; it asks for headers and never for
   frames. `Index` takes the blocks of a new file, all before the first byte of it, and gives a `Plan`: which

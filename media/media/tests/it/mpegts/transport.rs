@@ -1,5 +1,7 @@
 //! Check transport output against the stored MP4 samples and times.
 
+mod mp2t;
+
 use std::fs;
 use std::time::Duration;
 

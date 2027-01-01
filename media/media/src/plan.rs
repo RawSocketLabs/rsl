@@ -1,5 +1,7 @@
 //! A new file, worked out and ready to be written.
 
+mod mp2t;
+
 use std::collections::BTreeSet;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::ops::Range;

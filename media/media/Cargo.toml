@@ -27,6 +27,7 @@ media-types = { workspace = true }
 media-vp9 = { workspace = true }
 media-wav = { workspace = true }
 os-random = { workspace = true }
+rtp = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 

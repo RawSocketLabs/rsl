@@ -93,6 +93,10 @@
 //! It checks message framing and sequence activation without simulating decoder buffers.
 //! It refuses setup changes, gaps, trims, timestamp rounding, and frame intervals over 700 ms.
 //!
+//! To deliver this same transport over RTP, call [`Plan::send_mp2t`] on the
+//! unnamed plan. Each datagram comes with its deadline relative to the first
+//! one. The caller controls waiting, the transport and successful sends.
+//!
 //! # Package for streaming
 //!
 //! [`Source::hls`] and [`Selection::hls`] produce an on-demand HLS playlist
@@ -302,6 +306,7 @@ pub use mpegts::{ElementaryPlan, MpegTs, MpegTsFault};
 pub use note::{Coverage, Fault, Note};
 pub use ogg::{Ogg, OggFault, OggStream};
 pub use plan::{Caveat, Hidden, Plan};
+pub use rtp;
 pub use selection::Selection;
 pub use show::Plain;
 pub use source::{Format, Source, Stored, open, spool, spool_in};
