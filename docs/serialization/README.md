@@ -604,6 +604,38 @@ an inner `id` distinct from the outer one. For an extra `"x":[1,,2]`,
 Musli and Nanoserde returned ID 7. Serde JSON, Facet JSON and Miniserde
 rejected that input. These are observations about these specific calls.
 
+### Forwarding JSON through a typed reader
+
+**Observed.** [XML capture](../../codecs/xml/src/capture.rs) keeps an immutable
+typed value and document metadata together. An offline scratch test preserved
+an unknown attribute and child through re-encoding. Encoding the result of
+`into_inner()` lost both, as expected.
+
+Four more tests used serde_json 1.0.158 as a comparison fixture. For
+`{"id":7,"name":null,"source":{"kind":"gps"}}`, the reader knew `id` and
+`name: Option<String>`. Its ordinary writer omitted `None`.
+
+| Operation | Result in the fixture |
+| --- | --- |
+| Keep the original JSON alongside the typed view | The raw value retained both explicit null and the unknown object. The typed value alone re-encoded as `{"id":7}`. |
+| Store unknown members in a flattened map and change ID to 8 | The unknown object survived. The known `name` key disappeared. |
+| Change only ID in a JSON value tree | Both untouched fields survived. This example did not test arbitrary numeric precision. |
+| Reverse two records with different sources | Per-record extras followed their owners. A separate lookup by original index returned the wrong source. |
+
+**Recommendation.** Start with a read-only capture for unchanged forwarding.
+For example, `json::capture::<Event>(input)?` could return a typed view
+alongside the validated original value. Validate duplicate names and limits
+before capture. Forward through the wrapper. Extracting the ordinary value
+gives up the preservation guarantee. A forwarding contract must expose a
+preserving path even when another alias of the same type discards extras.
+Replaying original bytes is one strategy. Only explicit exact replay promises
+byte identity. A borrowed capture can keep the whole input buffer live.
+
+**Open.** Decide whether v1 must also support editing known fields while
+retaining every untouched JSON member. That needs a way to track edits and
+ownership across nested objects. Unrestricted mutable access with a stale
+copy of the input could silently discard edits.
+
 ## Where the field walk happens
 
 **Exploration.** For a separate two-field example, take `Event { id: u64, timestamp: u64 }`.
