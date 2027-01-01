@@ -436,7 +436,75 @@ mod serde_formats {
 mod codec {
     use wire::json;
 
-    use super::{FrequencyHz, Hertz, ParseUnitError, SampleRateSps};
+    use super::{
+        FrequencyHz, FrequencyRange, FrequencyRanges, Hertz, ParseUnitError, SampleRateSps,
+    };
+
+    #[test]
+    fn mixed_ranges_write_integer_endpoints_in_input_order() {
+        let input = br#"["3m-4m",{"upper":2000000,"extra":[true],"lower":"1 MHz"}]"#;
+        let ranges = json::decode::<FrequencyRanges>(input).unwrap();
+        let output = json::encode(&ranges).unwrap();
+        assert_eq!(
+            output,
+            br#"[{"lower":3000000,"upper":4000000},{"lower":1000000,"upper":2000000}]"#
+        );
+        assert_eq!(json::decode::<FrequencyRanges>(&output).unwrap(), ranges);
+        #[cfg(feature = "serde")]
+        {
+            assert_eq!(
+                serde_json::from_slice::<FrequencyRanges>(input).unwrap(),
+                ranges
+            );
+            assert_eq!(serde_json::to_vec(&ranges).unwrap(), output);
+        }
+    }
+
+    #[test]
+    fn range_requires_a_string_or_two_named_endpoints() {
+        for input in [
+            "[1,2]",
+            "null",
+            r#""2m-1m""#,
+            r#"{"lower":1}"#,
+            r#"{"upper":2}"#,
+            r#"{"lower":null,"upper":2}"#,
+            r#"{"lower":1,"upper":1}"#,
+            r#"{"lower":1,"lower":2,"upper":3}"#,
+            r#"{"lower":1,"upper":"#,
+        ] {
+            assert!(
+                json::decode::<FrequencyRange>(input.as_bytes()).is_err(),
+                "{input}"
+            );
+            #[cfg(feature = "serde")]
+            assert!(
+                serde_json::from_str::<FrequencyRange>(input).is_err(),
+                "{input}"
+            );
+        }
+        assert!(
+            json::decode::<FrequencyRange>(br#"{"lower":1,"upper":2,"extra":{"x":1,"x":2}}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn range_constructor_errors_retain_their_token_offsets() {
+        let empty = json::decode::<FrequencyRanges>(b" []").unwrap_err();
+        assert_eq!(empty.offset, 1);
+        assert_eq!(
+            empty.cause::<ParseUnitError>(),
+            Some(&ParseUnitError::EmptyRanges)
+        );
+        let invalid =
+            json::decode::<FrequencyRanges>(br#"["1-2", {"lower":4,"upper":3}]"#).unwrap_err();
+        assert_eq!(invalid.offset, 8);
+        assert_eq!(
+            invalid.cause::<ParseUnitError>(),
+            Some(&ParseUnitError::InvalidRange { lower: 4, upper: 3 })
+        );
+    }
 
     #[test]
     fn frequencies_use_the_full_u64_range() {

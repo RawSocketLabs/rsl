@@ -66,6 +66,11 @@ Writers always emit the integer form.
 | `SampleRateSps` | `"2 MS/s"` | `2000000` |
 
 Frequencies and bandwidths fit `u64`. Sample rates must fit `u32` in either form.
+
+`FrequencyRange` accepts `"1m-2m"` or `{"lower":"1 MHz","upper":2000000}` and
+writes `{"lower":1000000,"upper":2000000}`. The lower endpoint must be smaller.
+`FrequencyRanges` accepts a non-empty array of either form and preserves order.
+
 The workspace names the `codec` dependency `wire`, so callers use `wire::json`.
 
 ## Serde
