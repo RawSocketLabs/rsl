@@ -1,0 +1,11 @@
+error: duplicate field ID 1
+ --> tests/ui/duplicate.rs:8:18
+  |
+8 |     #[field(id = 1)]
+  |                  ^
+
+error: first declared here
+ --> tests/ui/duplicate.rs:5:18
+  |
+5 |     #[field(id = 1)]
+  |                  ^

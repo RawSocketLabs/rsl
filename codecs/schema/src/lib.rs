@@ -1,0 +1,314 @@
+//! Logical schemas for named structs and fixed-width unsigned integers.
+//!
+//! A graph owns its descriptors. Handles borrow the graph, never an instance
+//! of the described type. Node IDs are meaningful only inside that graph.
+//! Declared field IDs belong to their enclosing struct and survive renames.
+//!
+//! Keep the graph alive while using a handle. No value or codec is needed.
+//!
+//! ```
+//! # #[cfg(feature = "derive")] {
+//! use schema::{Kind, Schema};
+//!
+//! #[derive(Schema)]
+//! struct Event {
+//!     #[field(id = 1, unit = "ms")]
+//!     delay: u32,
+//! }
+//!
+//! let graph = Event::schema();
+//! let delay = graph.root().field("delay").unwrap();
+//! assert_eq!(delay.id(), Some(1));
+//! assert_eq!(delay.unit(), Some("ms"));
+//! assert_eq!(delay.ty().kind(), Kind::Unsigned(32));
+//! assert!(graph.root().representations().is_empty());
+//! # }
+//! ```
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+extern crate self as schema;
+
+use alloc::vec::Vec;
+use core::any::TypeId;
+
+#[cfg(feature = "derive")]
+pub use schema_macros::Schema;
+
+/// A type whose logical structure can be inspected without constructing a value.
+///
+/// Phase one interns static types. Implementations should only describe
+/// fields in declaration order, leaving recursion to the graph.
+pub trait Schema: Sized + 'static {
+    /// Unqualified display name, independent of graph identity.
+    const NAME: &'static str;
+
+    /// Logical category.
+    const KIND: Kind = Kind::Struct;
+
+    /// Register the fields of this type.
+    fn describe(fields: &mut Fields<'_>);
+
+    /// Build an owned graph rooted at this type.
+    #[must_use]
+    fn schema() -> Graph {
+        let mut graph = Graph { nodes: Vec::new() };
+        graph.intern::<Self>();
+        graph
+    }
+}
+
+/// Logical category of a type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kind {
+    /// A record with named fields.
+    Struct,
+
+    /// An unsigned integer of the given width in bits.
+    Unsigned(u32),
+}
+
+macro_rules! unsigned {
+    ($($ty:ty),*) => {$(
+        impl Schema for $ty {
+            const NAME: &'static str = stringify!($ty);
+            const KIND: Kind = Kind::Unsigned(Self::BITS);
+            fn describe(_: &mut Fields<'_>) {}
+        }
+    )*};
+}
+
+unsigned!(u8, u16, u32, u64, u128);
+
+/// An opt-in wire mapping. Logical-only schemas have none.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Representation {}
+
+/// Opaque position within one graph. Never persist this as a contract ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NodeId(usize);
+
+/// One logical type, shared by all fields of the same Rust type.
+struct Node {
+    /// Used only during graph construction.
+    identity: TypeId,
+
+    /// Rust name for display.
+    name: &'static str,
+
+    /// Logical shape.
+    kind: Kind,
+
+    /// Stored fields in declaration order.
+    fields: Vec<Member>,
+}
+
+/// A field edge, including the metadata specific to its use.
+struct Member {
+    /// Declared Rust field name.
+    name: &'static str,
+
+    /// Optional stable number within the owner.
+    id: Option<u32>,
+
+    /// Optional declared unit.
+    unit: Option<&'static str>,
+
+    /// Target in the owning graph.
+    target: NodeId,
+}
+
+/// An owned logical type graph. Obtain handles through [`Graph::root`].
+pub struct Graph {
+    /// Root first, followed by reachable types in discovery order.
+    nodes: Vec<Node>,
+}
+
+impl Graph {
+    fn intern<T: Schema>(&mut self) -> NodeId {
+        let identity = TypeId::of::<T>();
+        if let Some(index) = self.nodes.iter().position(|node| node.identity == identity) {
+            return NodeId(index);
+        }
+
+        // Reserve the target before descending so a back edge can resolve it.
+        let owner = NodeId(self.nodes.len());
+        self.nodes.push(Node {
+            identity,
+            name: T::NAME,
+            kind: T::KIND,
+            fields: Vec::new(),
+        });
+        T::describe(&mut Fields { graph: self, owner });
+        owner
+    }
+
+    /// Inspect the type that requested this graph.
+    #[must_use]
+    pub fn root(&self) -> Type<'_> {
+        Type {
+            graph: self,
+            id: NodeId(0),
+        }
+    }
+}
+
+/// Registers edges on the current node during [`Schema::describe`].
+pub struct Fields<'a> {
+    /// Graph under construction.
+    graph: &'a mut Graph,
+
+    /// Source node of each new edge.
+    owner: NodeId,
+}
+
+impl Fields<'_> {
+    /// Append a field. Manual implementations must keep names and IDs unique
+    /// within their struct. The derive checks IDs at compile time.
+    pub fn field<T: Schema>(
+        &mut self,
+        name: &'static str,
+        id: Option<u32>,
+        unit: Option<&'static str>,
+    ) {
+        let target = self.graph.intern::<T>();
+        self.graph.nodes[self.owner.0].fields.push(Member {
+            name,
+            id,
+            unit,
+            target,
+        });
+    }
+}
+
+/// A type handle valid for the lifetime of its graph.
+#[derive(Clone, Copy)]
+pub struct Type<'g> {
+    /// Owner of the descriptors.
+    graph: &'g Graph,
+
+    /// Index of this type.
+    id: NodeId,
+}
+
+impl<'g> Type<'g> {
+    /// Graph-local identity of this type.
+    #[must_use]
+    pub fn id(self) -> NodeId {
+        self.id
+    }
+
+    /// Unqualified name of this type.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        self.graph.nodes[self.id.0].name
+    }
+
+    /// Logical category of this type.
+    #[must_use]
+    pub fn kind(self) -> Kind {
+        self.graph.nodes[self.id.0].kind
+    }
+
+    /// All fields in declaration order.
+    pub fn fields(self) -> impl ExactSizeIterator<Item = Field<'g>> {
+        self.graph.nodes[self.id.0]
+            .fields
+            .iter()
+            .map(move |member| Field {
+                graph: self.graph,
+                member,
+            })
+    }
+
+    /// Look up a Rust field by name.
+    #[must_use]
+    pub fn field(self, name: &str) -> Option<Field<'g>> {
+        self.fields().find(|field| field.name() == name)
+    }
+
+    /// Wire mappings declared for this type.
+    #[must_use]
+    pub fn representations(self) -> &'g [Representation] {
+        &[]
+    }
+}
+
+/// A borrowed field descriptor. Follow [`Field::ty`] to inspect its type.
+#[derive(Clone, Copy)]
+pub struct Field<'g> {
+    /// Owner of the descriptors.
+    graph: &'g Graph,
+
+    /// Field in its parent node.
+    member: &'g Member,
+}
+
+impl<'g> Field<'g> {
+    /// Rust field name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        self.member.name
+    }
+
+    /// Declared field number, scoped to the enclosing struct.
+    #[must_use]
+    pub fn id(self) -> Option<u32> {
+        self.member.id
+    }
+
+    /// Unit annotation, if supplied.
+    #[must_use]
+    pub fn unit(self) -> Option<&'static str> {
+        self.member.unit
+    }
+
+    /// Type at the other end of this edge.
+    #[must_use]
+    pub fn ty(self) -> Type<'g> {
+        Type {
+            graph: self.graph,
+            id: self.member.target,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn back_edge_resolves_to_root() {
+        struct Link;
+        impl Schema for Link {
+            const NAME: &'static str = "Link";
+
+            fn describe(fields: &mut Fields<'_>) {
+                fields.field::<Self>("next", None, None);
+            }
+        }
+
+        let graph = Link::schema();
+        let root = graph.root();
+        assert_eq!(root.field("next").unwrap().ty().id(), root.id());
+        assert_eq!(graph.nodes.len(), 1);
+    }
+
+    #[test]
+    fn unsigned_leaves() {
+        for (graph, width) in [
+            (u8::schema(), 8),
+            (u16::schema(), 16),
+            (u32::schema(), 32),
+            (u64::schema(), 64),
+            (u128::schema(), 128),
+        ] {
+            assert_eq!(graph.root().kind(), Kind::Unsigned(width));
+            assert_eq!(graph.root().fields().len(), 0);
+            assert!(graph.root().representations().is_empty());
+        }
+    }
+}

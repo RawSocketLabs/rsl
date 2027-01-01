@@ -1,0 +1,15 @@
+[package]
+name = "schema-fixture"
+version = "0.1.0"
+description = "Downstream no_std schema inspection fixture"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+logical-schema = { workspace = true, features = ["derive"] }
+
+[lints]
+workspace = true
