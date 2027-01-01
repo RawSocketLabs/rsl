@@ -537,6 +537,32 @@ or enforcement of complete nested scopes. When a custom method ignored the
 sink error and returned success, the completion flag detected a missing
 value but lost the original cause. Preserving that cause remains open.
 
+### JSON objects and arrays
+
+**Recommendation.** Consume the value handle with `object` or `array`.
+Let the closure borrow the container until it returns. For
+`{"name":"Ada","items":[7,9]}`, a writer can call `o.field("name", &name)?`
+and `o.field("items", &items)?`. For computed elements, offer a closure
+that writes one `a.element(&value)?` at a time. The scope owns punctuation.
+
+For handwritten reads, prefer `while let Some((key, value)) = o.next_field()?`
+and `while let Some(n) = a.next_element::<u32>()?`. The first lends one
+value handle. The second can aggregate numbers without building a vector.
+Consume an unwanted value with `value.skip()?`. A real skip must validate
+syntax and respect limits. A callback over fields can reuse the same loop.
+Keep duplicate and unknown key policies separate from this API choice.
+
+**Scratch evidence.** Five standalone tests used predecoded tokens and
+an output operation log. Both loop and callback read reordered fields,
+borrowed the name, skipped an extra field, summed the numbers and reported
+missing and duplicate known fields under explicit caller checks. Rust
+rejected advancing while the previous value was still used (E0499).
+Runtime checks rejected dropping an unread value and leaving an array early.
+Retaining a small copyable error in the scope preserved an ignored child
+failure and its index. The output log checked nested operation order only.
+Escaped keys, actual JSON syntax, streaming and retention of non-copyable
+causes were outside the probe.
+
 ## Where the field walk happens
 
 **Exploration.** For a separate two-field example, take `Event { id: u64, timestamp: u64 }`.
