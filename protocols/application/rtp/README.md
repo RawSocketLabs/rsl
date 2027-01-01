@@ -63,8 +63,11 @@ a twelve-byte header and leaves the payload intact. It never splits a packet.
 
 Use one complete access unit per packet in
 [RFC 3640 AAC-hbr mode](https://www.rfc-editor.org/rfc/rfc3640#section-3.3.6).
-Negotiate MPEG4-GENERIC, the sample rate, channel count and `AudioSpecificConfig`
-with the receiver. The size, index and index delta fields have 13, 3 and 3 bits.
+Negotiate `MPEG4-GENERIC` with the sample rate and channel count. In SDP,
+set `streamtype=5`, the decimal audio `profile-level-id`, `mode=AAC-hbr`
+and `config` with the complete `AudioSpecificConfig` in hex. Use
+`sizeLength=13`, `indexLength=3` and `indexDeltaLength=3` on the same
+`a=fmtp` line.
 For AAC-LC with 1024 samples per frame, advance the timestamp by 1024
 per packet at the sample rate. Supply raw access units without ADTS.
 
