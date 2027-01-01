@@ -214,6 +214,7 @@ def audio_files(output, adaptation, expected, original, rate, count, resources):
     first = original[0][0] * rate + offset
     assert first.denominator == 1 and first == expected["first_timestamp"]
     lengths = expand(template, first, len(original))
+    assert len(lengths) == 2, ("two seconds split at one second", lengths)
     bias = Fraction(offset, rate)
     packets = [(pts + bias, dts + bias, digest, duration) for pts, dts, digest, duration in original]
     init = (output / "audio-init.mp4").read_bytes()
