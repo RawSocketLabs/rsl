@@ -15,15 +15,36 @@ from fractions import Fraction
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import select
 import subprocess
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 import av
 
 from rtpcheck import CLIPS, make_aac, pictures, slower, stereo_opus, variable_opus
+
+
+def listening_url(output, timeout=15):
+    """Bound both the line length and the total wait, even after a partial write."""
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    while len(data) < 128:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([output], [], [], remaining)[0]:
+            raise TimeoutError("no complete listening address")
+        chunk = os.read(output.fileno(), 128 - len(data))
+        if not chunk:
+            raise EOFError("server exited before printing its address")
+        data.extend(chunk)
+        if b"\n" in chunk:
+            line, _, extra = data.partition(b"\n")
+            assert not extra, extra
+            return line.decode("ascii").removesuffix("\r")
+    raise ValueError("listening address too long")
 
 
 @contextmanager
@@ -33,9 +54,7 @@ def serve(rmedia, source, codec, limit, ip):
     command = [rmedia, "rtsp", source, f"{host}:0", "--packet-bytes", str(limit), *flags]
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as server:
         try:
-            if not select.select([server.stdout], [], [], 15)[0]:
-                raise TimeoutError(f"no listening address from {source.name}")
-            url = server.stdout.readline().decode("ascii").strip()
+            url = listening_url(server.stdout)
             parsed = urlsplit(url)
             assert parsed.port and url == f"rtsp://{host}:{parsed.port}/media/", url
             yield url
