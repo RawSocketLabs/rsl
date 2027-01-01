@@ -45,6 +45,8 @@ Use plain `--plan` for pipes. Saving reads every source byte to identify
 the input, including metadata and padding. It never creates the planned
 file or directory. The JSON document is limited to 16 MiB and a selection
 may list up to 4,096 track numbers. Every object must have unique field names.
+Version 1 accepts at most 64 fields per object and 64 across all nested request
+options. Segment arrays may use the full document budget.
 
 ### Run a saved plan
 

@@ -1,5 +1,7 @@
 //! Save the options the user chose and the plan actually built for those bytes.
 
+mod compare;
+mod names;
 mod outcome;
 mod request;
 mod run;
@@ -117,7 +119,13 @@ enum Mode<'a> {
     Save(Request),
 
     /// Proceed only if the source and the new plan match this document.
-    Replay(&'a Document<run::Expected>),
+    Replay {
+        /// Checked parameters and source identity.
+        saved: &'a Document<serde::de::IgnoredAny>,
+
+        /// The bounded document, to compare the saved result in place.
+        bytes: &'a [u8],
+    },
 }
 
 impl<'a> Output<'a> {
@@ -137,12 +145,11 @@ impl<'a> Output<'a> {
     ) -> Result<bool, Box<dyn Error>> {
         let mut request = match std::mem::replace(&mut self.mode, Mode::Text) {
             Mode::Text => return Ok(false),
-            Mode::Replay(saved) => {
+            Mode::Replay { saved, bytes } => {
                 if Identity::read(source)? != saved.source {
                     return Err("the input no longer matches the saved SHA-256 digest".into());
                 }
-                if problem != saved.problem.as_deref()
-                    || !saved.expected.matches(plan.forecast())?
+                if problem != saved.problem.as_deref() || !compare::matches(bytes, plan.forecast())?
                 {
                     return Err(
                         "the planned output has changed. Save a new plan and review it".into(),

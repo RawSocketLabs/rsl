@@ -423,6 +423,8 @@ fn the_planned_file_cannot_claim_more_tracks_than_the_reader_supports() {
     for prefix in [
         r#"{"expected":{"result":{"tracks":["#,
         r#"{"expected":{"media":{"result":{"tracks":["#,
+        r#"{"expected":{"hidden":["#,
+        r#"{"expected":{"media":{"hidden":["#,
     ] {
         let text = format!("{prefix}{}bad input", "{},".repeat(4097));
         fs::write(folder.path().join("job.json"), text).unwrap();
@@ -430,5 +432,100 @@ fn the_planned_file_cannot_claim_more_tracks_than_the_reader_supports() {
         assert_eq!(code, Some(1));
         assert_eq!(out, "");
         assert!(error.contains("4096"), "{error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_later_error_cannot_discard_an_already_named_source() {
+    let folder = folder(&["talk.mp4"]);
+    let plan = save(&folder, &["remux", "talk.mp4", "new.mkv"]);
+    let source = folder.path().join("talk.mp4");
+    let bytes = fs::read(&source).unwrap();
+    let input = &plan["request"]["input"];
+    let mut large = plan.to_string();
+    large.pop();
+    large.push_str(&" ".repeat((16 << 20) + 1 - large.len()));
+    large.push('}');
+    for json in [
+        large,
+        format!(r#"{{"request":{{"input":{input},"destination":2}}}}"#),
+        format!(r#"{{"request":{{"destination":2,"input":{input}}}}}"#),
+        format!(r#"{{"request":{{"input":{input},"task":"#),
+    ] {
+        fs::write(folder.path().join("job.json"), json).unwrap();
+        for flags in [&[][..], &["--plan"][..]] {
+            let output = super::rmedia(&["run", "job.json"])
+                .args(flags)
+                .current_dir(folder.path())
+                .stderr(fs::OpenOptions::new().append(true).open(&source).unwrap())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(output.stdout, b"");
+            assert_eq!(fs::read(&source).unwrap(), bytes);
+            assert!(!folder.path().join("new.mkv").exists());
+        }
+    }
+}
+
+#[test]
+fn streaming_comparison_requires_exact_types_fields_and_array_lengths() {
+    let folder = folder(&["talk.mp4"]);
+    let valid = save(
+        &folder,
+        &["hls", "talk.mp4", "vod", "--segment-duration", "0.5"],
+    );
+    let mut shorter = valid.clone();
+    shorter["expected"]["segments"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let mut longer = valid.clone();
+    longer["expected"]["segments"]
+        .as_array_mut()
+        .unwrap()
+        .push(valid["expected"]["segments"][0].clone());
+    let mut extra = valid.clone();
+    extra["expected"]["segments"][0]["bytes"]["unexpected"] = Value::Null;
+    let mut missing = valid.clone();
+    missing["expected"]["media"]["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("path");
+    let mut float = valid.clone();
+    float["expected"]["media"]["result"]["size"] = json!(
+        valid["expected"]["media"]["result"]["size"]
+            .as_f64()
+            .unwrap()
+    );
+    let mut added = valid.clone();
+    added["expected"]["media"]["caveats"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({}));
+    for wrong in [shorter, longer, extra, missing, float, added] {
+        assert_ne!(wrong, valid);
+        let (out, error, status) = check(&folder, &wrong, false);
+        assert_eq!(status, Some(1));
+        assert_eq!(out, "");
+        assert!(error.contains("planned output"), "{error}");
+        assert!(!folder.path().join("vod").exists());
+    }
+}
+
+#[test]
+fn reject_wide_objects_and_excessive_options_before_building_the_job() {
+    let folder = folder(&["talk.mp4"]);
+    let plan = save(&folder, &["remux", "talk.mp4", "out.mkv"]);
+    for field in ["request", "expected"] {
+        let mut wrong = plan.clone();
+        for i in 0..65 {
+            wrong[field][i.to_string()] = Value::Null;
+        }
+        let (_, error, code) = check(&folder, &wrong, false);
+        assert_eq!(code, Some(1));
+        assert!(error.contains("too many fields"), "{error}");
+        assert!(!folder.path().join("out.mkv").exists());
     }
 }

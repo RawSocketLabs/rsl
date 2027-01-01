@@ -2,6 +2,7 @@
 //! or interpret a positional array as a struct. Retain keys only as long
 //! as their enclosing object is open, including in large playlists.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -12,9 +13,12 @@ use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visi
 /// report. Only the structural distinctions lost by the typed parse need
 /// to be checked here.
 #[derive(Clone, Copy)]
-enum Shape {
-    /// Top-level document.
-    Document,
+enum Shape<'a> {
+    /// Top-level document, with limits for the buffered instructions.
+    Document(&'a Budget),
+
+    /// Keys and values buffered by the typed request parser.
+    Option(&'a Budget),
 
     /// The outcome can have a segment list.
     Expected,
@@ -44,25 +48,38 @@ enum Shape {
     Any,
 }
 
+/// Version 1 has fewer than 32 option fields across all nested objects.
+/// Keep room for new options while bounding even the ones serde will reject.
+#[derive(Default)]
+struct Budget {
+    /// Count each key, including ones buried in an unrecognized record.
+    fields: Cell<usize>,
+
+    /// Only one task and one explicit selection belong to a request.
+    selection: Cell<bool>,
+}
+
+const MAX_FIELDS: usize = 64;
+
 pub(super) fn check(bytes: &[u8]) -> serde_json::Result<()> {
     let mut input = serde_json::Deserializer::from_slice(bytes);
-    Shape::Document.deserialize(&mut input)?;
+    Shape::Document(&Budget::default()).deserialize(&mut input)?;
     input.end()
 }
 
-impl<'de> DeserializeSeed<'de> for Shape {
+impl<'de> DeserializeSeed<'de> for Shape<'_> {
     type Value = ();
 
     fn deserialize<D: Deserializer<'de>>(self, input: D) -> Result<(), D::Error> {
         match self {
             Self::Segments | Self::Tracks | Self::Records => input.deserialize_seq(self),
-            Self::Any => input.deserialize_any(self),
+            Self::Any | Self::Option(_) => input.deserialize_any(self),
             _ => input.deserialize_map(self),
         }
     }
 }
 
-impl<'de> Visitor<'de> for Shape {
+impl<'de> Visitor<'de> for Shape<'_> {
     type Value = ();
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -70,7 +87,7 @@ impl<'de> Visitor<'de> for Shape {
             Self::Segments => "an array of segments",
             Self::Tracks => "an array of track numbers",
             Self::Records => "an array of track descriptions",
-            Self::Any => "a JSON value",
+            Self::Any | Self::Option(_) => "a JSON value",
             _ => "a JSON object",
         })
     }
@@ -78,14 +95,34 @@ impl<'de> Visitor<'de> for Shape {
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
         let mut names = BTreeSet::new();
         while let Some(key) = map.next_key::<String>()? {
+            if names.len() >= MAX_FIELDS {
+                return Err(M::Error::custom("too many fields in a plan object"));
+            }
+            if let Self::Option(budget) = self {
+                if budget.fields.get() >= MAX_FIELDS {
+                    return Err(M::Error::custom("too many fields in the saved request"));
+                }
+                budget.fields.set(budget.fields.get() + 1);
+            }
             let shape = match (self, key.as_str()) {
-                (Self::Document, "expected") => Self::Expected,
+                (Self::Document(_), "expected") => Self::Expected,
+                (Self::Option(budget), "numbers") => {
+                    if budget.selection.replace(true) {
+                        return Err(M::Error::custom("duplicate field in saved plan"));
+                    }
+                    Self::Tracks
+                }
+                (Self::Document(budget), "request" | "problem") | (Self::Option(budget), _) => {
+                    Self::Option(budget)
+                }
                 (Self::Expected, "segments") => Self::Segments,
                 (Self::Expected, "media") => Self::Media,
-                (Self::Expected | Self::Media, "tracks") | (_, "numbers") => Self::Tracks,
+                (Self::Expected | Self::Media, "tracks") => Self::Tracks,
                 (Self::Expected | Self::Media, "result") => Self::Report,
-                (Self::Report, "tracks") => Self::Records,
-                (Self::Document, "source") | (Self::Segment, "bytes" | "end") => Self::Object,
+                (Self::Report, "tracks") | (Self::Expected | Self::Media, "hidden") => {
+                    Self::Records
+                }
+                (Self::Document(_), "source") | (Self::Segment, "bytes" | "end") => Self::Object,
                 _ => Self::Any,
             };
             if !names.insert(key) {
@@ -97,6 +134,9 @@ impl<'de> Visitor<'de> for Shape {
     }
 
     fn visit_seq<S: SeqAccess<'de>>(self, mut items: S) -> Result<(), S::Error> {
+        if matches!(self, Self::Option(_)) {
+            return Err(S::Error::custom("unexpected array in saved plan options"));
+        }
         if matches!(self, Self::Tracks) {
             for _ in 0..Selection::LIMIT {
                 if items.next_element::<u32>()?.is_none() {

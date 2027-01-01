@@ -1,20 +1,19 @@
 //! Replay validated media options with the same argument checks and publication path.
 
-use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Parser};
 use media::Plain;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::Value;
 
-use super::{Buffer, Document, LIMIT, Mode, Output, Request, Selection, Task};
+use super::{Document, LIMIT, Mode, Output, Request, Selection, Task};
 use crate::cut::Time;
 use crate::files::Place;
 use crate::{Cli, Command};
@@ -59,7 +58,6 @@ impl Run {
             Err(_) if redirects_error(&bytes) => return Ok(ExitCode::FAILURE),
             Err(error) => return Err(error),
         };
-        drop(bytes);
 
         // Check stderr before reporting even a conflicting stdout. Both
         // streams can have been redirected to the same file.
@@ -77,77 +75,29 @@ impl Run {
         let command = document.request.command(self.plan)?;
         let mut out = Output {
             text,
-            mode: Mode::Replay(&document),
+            mode: Mode::Replay {
+                saved: &document,
+                bytes: &bytes,
+            },
         };
         command.execute(&mut out)?;
         Ok(ExitCode::SUCCESS)
     }
 }
 
-/// Keep large playlists compact, even while both the saved and current
-/// plans are in memory. All other fields are compared as JSON objects,
-/// independent of key order and whitespace.
-#[derive(Deserialize, PartialEq)]
-pub(super) struct Expected {
-    /// The repeated part of a playlist, stored without a tree of maps per segment.
-    segments: Option<Vec<Segment>>,
-
-    /// Other output details, including the actual playlist text.
-    #[serde(flatten)]
-    fields: BTreeMap<String, Value>,
-}
-
-/// One segment in the saved playlist.
-#[derive(Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Segment {
-    /// Half-open byte offsets.
-    bytes: Range<u64>,
-
-    /// Cumulative presentation time.
-    end: End,
-}
-
-/// Exact time of a segment boundary in its native clock.
-#[derive(Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct End {
-    ticks: u64,
-    ticks_per_second: u32,
-}
-
-impl Expected {
-    pub(super) fn matches(&self, current: impl Serialize) -> serde_json::Result<bool> {
-        // Use the same bounded serializer as the writer. Parsing a compact
-        // representation keeps just one copy of the field mapping in code.
-        let mut buffer = Buffer::default();
-        serde_json::to_writer(&mut buffer, &current)?;
-        Ok(*self == serde_json::from_slice::<Self>(&buffer.0)?)
-    }
-}
-
-/// Even a rejected request can identify files that diagnostics must leave
-/// untouched. Serde skips the unrecognized values, including long track lists.
+/// Check every name found in the bounded prefix, including before a
+/// syntax error. An ambiguous request cannot be safely diagnosed to a file.
 fn redirects_error(bytes: &[u8]) -> bool {
-    #[derive(Deserialize)]
-    struct Envelope {
-        request: Names,
-    }
-
-    #[derive(Deserialize)]
-    struct Names {
-        input: Option<PathBuf>,
-        destination: Option<PathBuf>,
-    }
-
-    let mut input = serde_json::Deserializer::from_slice(bytes);
-    let Ok(Envelope { request }) = Envelope::deserialize(&mut input) else {
+    if !Place::stderr_is_file() {
         return false;
-    };
-    [request.input, request.destination]
-        .into_iter()
-        .flatten()
-        .any(|name| Place::Path(name).is_stderr())
+    }
+    let names = super::names::read(bytes);
+    names.ambiguous
+        || names
+            .paths
+            .into_iter()
+            .flatten()
+            .any(|name| Place::Path(name).is_stderr())
 }
 
 fn read_plan(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
@@ -161,7 +111,7 @@ fn read_plan(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
     Ok(bytes)
 }
 
-impl Document<Expected> {
+impl Document<IgnoredAny> {
     fn parse(bytes: &[u8]) -> Result<Self, Box<dyn Error>> {
         if bytes.len() > LIMIT {
             return Err("the JSON plan exceeds 16 MiB".into());

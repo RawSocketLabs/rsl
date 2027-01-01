@@ -199,6 +199,20 @@ impl Place {
         self.same_file(Files::out())
     }
 
+    /// Only a regular file can be the destination of an accidental append.
+    pub(crate) fn stderr_is_file() -> bool {
+        #[cfg(unix)]
+        {
+            io::stderr()
+                .as_fd()
+                .try_clone_to_owned()
+                .and_then(|fd| File::from(fd).metadata())
+                .is_ok_and(|metadata| metadata.is_file())
+        }
+        #[cfg(not(unix))]
+        false
+    }
+
     /// A refusal must not be appended to a protected file through stderr.
     pub(crate) fn is_stderr(&self) -> bool {
         #[cfg(unix)]
