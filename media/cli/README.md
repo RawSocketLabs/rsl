@@ -949,6 +949,23 @@ Audio, encryption, rendezvous, listener mode and saved network plans are
 unsupported. For a file or a pipe, use `rmedia extract` to make the same
 transport stream.
 
+### Check SRT playback locally
+
+From the workspace root, use a build of FFmpeg with the SRT protocol.
+Run the optional comparison after building the CLI.
+
+```sh
+cargo build -p media-cli
+uv run media/scripts/srtcheck.py target/debug/rmedia --ipv6
+```
+
+The checker sends regular and fragmented MP4 and a five-second clip to
+FFmpeg on loopback. It compares the received bytes with `rmedia extract`
+and uses PyAV to compare every decoded picture with the input. On a
+separate clip it withholds four original packets, including the last,
+and checks their retransmitted bytes, sequence numbers and timestamps.
+Omit `--ipv6` for IPv4 alone. No external listener is needed.
+
 ## Read from a pipe, or write into one
 
 `-` stands for either:

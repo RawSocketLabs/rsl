@@ -505,6 +505,7 @@ cargo build --release -p media-cli
 uv run media/scripts/videocheck.py target/release --generate  # compare rmedia video with a direct encode of independently decoded samples
 uv run media/scripts/hlscheck.py target/release/rmedia --gstreamer  # local HTTP ranges in MP4 and TS, PyAV and GStreamer
 uv run media/scripts/dashcheck.py target/release/rmedia --large --aac --gstreamer --seek-python /usr/bin/python3  # HTTP packets, segment starts, PCM, pictures and seeks
+uv run media/scripts/srtcheck.py target/release/rmedia --ipv6  # transport bytes, lost packets, final delivery and decoded pictures
 uv run media/scripts/rtspcheck.py target/release/rmedia --gstreamer --ipv6  # interleaved players, packet times, audio bytes and decoded pictures
 uv run media/scripts/rtpcheck.py target/release/rmedia --gstreamer --ipv6  # unicast loopback, transport bytes, RTCP and decoded video
 uv run media/scripts/rtpcheck.py target/release/rmedia --h264 --gstreamer --ipv6  # individual NAL units, fragments and picture timing
