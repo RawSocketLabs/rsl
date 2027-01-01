@@ -6,6 +6,7 @@ use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream as Tokens};
 use quote::{format_ident, quote};
 use std::collections::BTreeMap;
+use syn::ext::IdentExt;
 use syn::{Data, DeriveInput, Error, Fields, LitInt, LitStr, Result};
 
 /// Describe a non-generic named struct. Fields accept an optional
@@ -81,15 +82,16 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             })?;
         }
         let ident = field.ident.expect("named field");
-        let label = syn::ext::IdentExt::unraw(&ident).to_string();
+        let label = ident.unraw().to_string();
         let ty = field.ty;
         let id = optional(id);
         let unit = optional(unit);
         registrations.extend(quote! { fields.field::<#ty>(#label, #id, #unit); });
     }
+    let label = name.unraw().to_string();
     Ok(quote! {
         impl #runtime::Schema for #name {
-            const NAME: &'static str = ::core::stringify!(#name);
+            const NAME: &'static str = #label;
             fn describe(fields: &mut #runtime::Fields<'_>) { #registrations }
         }
     })

@@ -18,7 +18,7 @@ pub struct Event {
 
 /// Repeated event types and two different uses of a count.
 #[derive(Schema)]
-pub struct Pair {
+pub struct r#Pair {
     /// First event.
     #[field(id = 1)]
     pub first: Event,
@@ -66,6 +66,7 @@ mod tests {
     #[test]
     fn repeated_types_share_nodes_but_keep_field_metadata() {
         let graph = Pair::schema();
+        assert_eq!(graph.root().name(), "Pair");
         let root = graph.root();
         let first = root.field("first").unwrap().ty();
         let second = root.field("second").unwrap();
