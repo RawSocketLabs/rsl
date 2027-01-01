@@ -543,6 +543,39 @@ defining crate to expose schema metadata or provide a separate descriptor.
 The alias owns its publication history. Decide how to diagnose missing
 metadata without forcing schema generation on every plain codec.
 
+### Procedural macro packages
+
+**Observed in scratch workspaces.** A domain crate used schema alone. A
+publisher used codec and contract, with contract re-exporting schema.
+Each runtime re-exported its own pass-through attribute from a host macro
+package. All three layouts used Cargo resolver 2. A domain-only check enabled
+only the schema macro feature in each layout. A workspace check combined
+features within each shared macro package.
+
+After warming the workspace, edit only the indicated macro body and repeat
+`cargo check --offline --workspace --message-format=json`. Cargo reported
+these application crates as non-fresh, excluding runtimes and host packages.
+
+| New proc-macro packages | Codec edit | Contract edit |
+| --- | --- | --- |
+| One feature-gated package | Domain and publisher | Domain and publisher |
+| Codec separate, schema and contract together | Publisher | Domain and publisher |
+| One per public crate | Publisher | Publisher |
+
+**Recommendation.** Start with three small macro packages re-exported by
+their respective public crates. The two split layouts also used one ordinary
+host library for shared analysis. Keep that library narrow. Changes to it can
+affect every macro. Share parsing of field IDs, generic parameters and
+diagnostics where identical. Keep format mapping in codec, logical descriptors
+and bound-based conversions in schema, and publication identity in contract.
+Contract can request schema expansion without owning a second schema emitter.
+Leave the existing bnb and XML macro packages independent.
+
+The extra packages cost release coordination. One feature-gated package is
+still viable if shared edits dominate. The probes measured rebuild scope with
+stub macros, not build speed or production code generation. No layout makes
+separate macro invocations share a parsed item automatically.
+
 ## Open design work
 
 1. **Recursive schemas.** Decide how compatibility checks track recursive pairs
