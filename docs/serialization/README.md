@@ -6,6 +6,10 @@ Living design record · 2026-12-31
 design sketches. This work has not introduced a framework or migrated any consumers.
 When revising a decision, keep the example that explains the change and record why.
 
+**Start here for implementation.** The [build brief](BUILD.md) gives the
+proposed work order, first end-to-end test and release workflow. Its new
+recommendations remain pending review. This record owns accepted decisions.
+
 ## What an author declares
 
 ```rust,ignore
@@ -284,8 +288,9 @@ distinguishes its public API snapshot from historical changes. Its
 check actual bytes. Keep executable examples alongside semantic comparisons
 where metadata cannot establish behavior, especially for custom conversions.
 
-**Open.** Decide when a candidate becomes immutable and how shared nested
-types retain owner identity across aliases and Rust renames. A snapshot
+**Proposed for review.** Freeze an explicitly prepared snapshot when it lands
+on trunk. Track shared nested definitions by stable owner across aliases.
+See the [publication workflow](BUILD.md#publication-and-review). A snapshot
 cannot distinguish a rename from an immediate repurposing of an unchanged
 ID with identical declared semantics.
 
