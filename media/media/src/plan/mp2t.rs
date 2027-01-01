@@ -64,7 +64,7 @@ impl Plan<Container> {
         mut send: impl FnMut(Duration, &rtp::Prepared<'_>) -> io::Result<()>,
     ) -> Result<(), Error> {
         let limit = Mp2t::capacity(usize::from(datagram_bytes)) * Packet::SIZE;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(limit + rtp::Header::SIZE);
         self.scheduled_transport(
             limit,
             ErrorKind::Mp2tBudget(datagram_bytes),
@@ -109,8 +109,10 @@ impl Plan<Container> {
     ///
     /// # Errors
     /// Requires a prepared MPEG-TS plan and at least 188 payload bytes.
-    /// A source change, clock or callback failure stops delivery. A new
-    /// call starts at the first group even after a partial send.
+    /// The source is checked before and after delivery. If it changes
+    /// during a callback, all groups may already have been sent when the
+    /// change is reported. Clock, read or callback errors stop delivery
+    /// immediately. Another call starts at the first group.
     pub fn send_mpeg_ts(
         &self,
         payload_bytes: u16,
