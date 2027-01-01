@@ -14,6 +14,7 @@ No sockets, timers, randomness, injection or unsafe code. Keep `no_std + alloc`.
 
 - `src/lib.rs` holds the public header, packet, type numbers and errors.
 - `src/wire.rs` maps the two fixed headers to big-endian bitfields.
+- `src/handshake.rs` handles the fixed handshake, extensions and stream names.
 - `src/feedback.rs` interprets ACKs and compressed NAK entries.
 - [Design](DESIGN.md) records how parsing is separated from session checks.
 

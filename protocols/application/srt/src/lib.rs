@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod feedback;
+pub mod handshake;
 mod wire;
 
 use alloc::vec::Vec;
@@ -29,6 +30,15 @@ pub enum Error {
     /// A loss entry is missing a word or a range ends in a second range marker.
     LossList,
 
+    /// Fewer than 48 bytes of the handshake control field are present.
+    Handshake,
+
+    /// Missing extension bytes or a size that cannot be encoded in words.
+    Extension,
+
+    /// Not an unambiguous, nonempty UTF-8 stream name of at most 512 bytes.
+    StreamId,
+
     /// The requested packet buffer cannot be allocated.
     Capacity,
 }
@@ -40,6 +50,11 @@ impl fmt::Display for Error {
             Self::Width(field, bits) => write!(f, "SRT {field} exceeds {bits} bits"),
             Self::AckSize(n) => write!(f, "unexpected SRT acknowledgement length of {n} bytes"),
             Self::LossList => f.write_str("incomplete or invalid SRT loss list"),
+            Self::Handshake => f.write_str("incomplete SRT handshake"),
+            Self::Extension => f.write_str("invalid SRT extension length"),
+            Self::StreamId => {
+                f.write_str("expected an SRT stream name of 1 to 512 UTF-8 bytes without NUL")
+            }
             Self::Capacity => f.write_str("could not reserve space for the SRT packet"),
         }
     }

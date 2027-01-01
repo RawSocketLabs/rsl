@@ -24,7 +24,16 @@ invalid entry ends iteration after one error. A sender should validate the
 entire list before acting, intersect each range with its outstanding packets
 and deduplicate requests before queuing a retransmission.
 
-## 4. Scope
+## 4. Handshake extensions
+
+Read the 48-byte base independently of the extension list. The type and
+length of each extension are big-endian, and the length counts only the
+four-byte words that follow it. The address and stream identifier reverse
+bytes within each four-byte word. Preserve the raw address without guessing
+its family. Decode stream names after reversing all their words, since a
+multi-byte UTF-8 character can straddle a word boundary.
+
+## 5. Scope
 
 These views do not establish sessions, deliver payloads, correct timestamps
 or process keys. They use the archived Internet-Draft as a versioned description

@@ -43,6 +43,41 @@ Validate feedback against the active session and outstanding packets before
 applying it. The decoder preserves raw control payloads even when their layouts
 are unknown. It performs no network operations or encryption.
 
+## Read the start of a connection
+
+A handshake has 48 fixed bytes and an ordered list of extensions. Keep the
+tail separate so unknown extensions can pass through unchanged. These are
+the bytes before the UDP layer, with a caller-selected ID and sequence.
+
+```rust
+use srt::handshake::{Extension, Handshake, SID};
+use srt::{Packet, control};
+
+let local = "127.0.0.1".parse().unwrap();
+let hello = Handshake::induction(42, 71, local);
+let body = hello.to_bytes().unwrap();
+let first = Packet::control(control::HANDSHAKE, 0, 0, 0, &body);
+let (read, tail) = Handshake::read(first.payload)?;
+assert_eq!(read.socket, 42);
+assert_eq!(read.initial, 71);
+assert!(tail.is_empty());
+
+let mut extensions = Vec::new();
+Extension::append_stream_id("studio/main", &mut extensions)?;
+for part in Extension::read(&extensions) {
+    let part = part?;
+    if part.kind == SID {
+        assert_eq!(part.stream_id()?, "studio/main");
+    }
+}
+# Ok::<(), srt::Error>(())
+```
+
+Use `Parameters::decode_exact` on the body of a handshake request or
+response extension. Its two latency fields are in milliseconds. For
+stream identifiers, the text helpers accept one to 512 UTF-8 bytes and
+reserve NUL for end padding. The raw view also preserves other encodings.
+
 ## Reference
 
 The layout follows sections 3 and 3.2.4–5 and Appendix A of the
