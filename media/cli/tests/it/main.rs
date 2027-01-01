@@ -129,7 +129,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 49);
+    assert_eq!(count, 51);
 }
 
 #[test]
@@ -698,8 +698,24 @@ fn av1_missing_sound_advice_keeps_the_selected_encoder() {
 #[test]
 fn video_and_audio_options_cannot_be_ignored() {
     let folder = folder(&["turn.mp4", "talk.mp4", "voices.mkv"]);
+    rejected_before_reading(
+        &folder,
+        &[
+            "convert",
+            "-",
+            "out.mp4",
+            "--video-only",
+            "h264",
+            "--width",
+            "1",
+        ],
+        "error: H.264 needs --width of at least 2 pixels\n",
+        2,
+    );
     for args in [
         &["--video", "h264"][..],
+        &["--width", "80"],
+        &["--video-only", "av1", "--width", "0"],
         &["--video-only", "h264", "--bitrate", "96k"],
         &["--video", "h264", "--audio", "copy", "--bitrate", "96k"],
         &["--audio", "copy"],
@@ -919,6 +935,7 @@ fn opus_bitrate_cannot_disable_video_requirements() {
         ["--fragments", "1"],
         ["--quantizer", "25"],
         ["--key-interval", "30"],
+        ["--width", "80"],
         ["--video", "h264"],
         ["--video-only", "h264"],
     ] {

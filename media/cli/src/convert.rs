@@ -18,9 +18,10 @@ use crate::files::{FileKind, Files};
 /// audio packets in MP4. All tracks follow the same cut.
 ///
 /// Pictures must be upright, progressive SDR 4:2:0 with square pixels and no
-/// transparency. H.264 needs even dimensions. AV1 accepts odd sizes. Both
-/// encode 8-bit samples, rounding deeper inputs. Planning encodes the pictures
-/// into a temporary file, even with --plan.
+/// transparency. Use --width to reduce the size before encoding. H.264 needs
+/// even output dimensions. AV1 accepts odd sizes. Both round deeper inputs
+/// to 8 bits after resizing. Planning encodes the pictures into a temporary
+/// file, even with --plan.
 ///
 /// For sound, choose WAV, FLAC or Ogg Opus (.opus or .ogg). WAV and FLAC keep every
 /// sample of integer PCM and FLAC. Opus input is decoded to 16 bits at 48000 Hz.
@@ -56,8 +57,13 @@ pub(crate) struct Convert {
     #[arg(long, requires = "audio", value_name = "NUMBER")]
     audio_track: Vec<u32>,
 
+    /// Limit video width, preserving proportions without enlarging. H.264
+    /// reductions round width down to an even number and height to the nearest even number
+    #[arg(long, requires = "encoder", value_name = "PIXELS", value_parser = clap::value_parser!(u32).range(1..))]
+    width: Option<u32>,
+
     /// H.264 QP 0 to 51 (default 26) or AV1 index 0 to 255 (default 90).
-    /// Lower keeps more detail. AV1 index 0 is lossless after conversion to 8 bits
+    /// Lower keeps more detail. AV1 index 0 preserves the resized 8-bit samples
     #[arg(long, requires = "encoder", value_name = "NUMBER")]
     quantizer: Option<u8>,
 
@@ -70,7 +76,7 @@ pub(crate) struct Convert {
     fragments: Option<Duration>,
 
     /// Opus bits per second, e.g. 96000 or 96k. Defaults to 64k mono or 128k stereo
-    #[arg(long, conflicts_with_all = ["encoder", "audio", "audio_track", "fragments", "quantizer", "key_interval"], value_name = "RATE", value_parser = parse_bitrate)]
+    #[arg(long, conflicts_with_all = ["encoder", "audio", "audio_track", "fragments", "width", "quantizer", "key_interval"], value_name = "RATE", value_parser = parse_bitrate)]
     bitrate: Option<u32>,
 
     /// Choose the video track or the sound track. `rmedia inspect` lists them
@@ -134,6 +140,7 @@ impl Convert {
                 copy_audio: self
                     .audio
                     .map(|_| Selection::new(false, false, false, &self.audio_track)),
+                width: self.width,
                 quantizer: self.quantizer.unwrap_or(match codec {
                     Video::H264 => 26,
                     Video::Av1 => 90,
@@ -152,6 +159,9 @@ impl Convert {
     /// Check the destination before waiting for a pipe.
     fn container(&self) -> Result<Container, Box<dyn Error>> {
         if matches!(self.video_only.or(self.video), Some(Video::H264)) {
+            if self.width == Some(1) {
+                return Err(Files::wrong("H.264 needs --width of at least 2 pixels"));
+            }
             if self.quantizer.is_some_and(|qp| qp > 51) {
                 return Err(Files::wrong("H.264 needs --quantizer from 0 to 51"));
             }
@@ -276,6 +286,9 @@ impl Convert {
                     if let Some(qp) = self.quantizer {
                         job = job.quantizer(qp);
                     }
+                    if let Some(width) = self.width {
+                        job = job.width(width);
+                    }
                     if let Some(interval) = self.key_interval {
                         job = job.key_interval(interval);
                     }
@@ -288,6 +301,9 @@ impl Convert {
                     }
                     if let Some(index) = self.quantizer {
                         job = job.quantizer(index);
+                    }
+                    if let Some(width) = self.width {
+                        job = job.width(width);
                     }
                     if let Some(interval) = self.key_interval {
                         job = job.key_interval(interval);

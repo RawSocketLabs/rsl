@@ -19,6 +19,7 @@ destination. Some plans encode or copy to temporary storage to get the exact res
 | [Save a plan as JSON](#save-a-plan-as-json) | `rmedia cut talk.mp4 clip.mp4 --from 1 --plan --json > cut.json` |
 | [Check and run a plan](#run-a-saved-plan) | `rmedia run cut.json --plan` then `rmedia run cut.json` |
 | [Save a frame](#make-a-picture-of-a-video) | `rmedia thumbnail talk.mp4 cover.png --at 1.2 --width 100` |
+| [Resize a video](#resize-a-video) | `rmedia convert talk.mp4 small.mp4 --video h264 --audio copy --width 128` |
 | [Encode AV1 and keep the audio](#convert-video-to-av1) | `rmedia convert talk.mp4 av1.mp4 --video av1 --audio copy` |
 | [Compress audio](#make-a-small-ogg-opus-file) | `rmedia convert talk.flac voice.opus` |
 | [Package HLS](#serve-a-video-on-demand-with-hls) | `rmedia hls talk.mp4 stream --segment-duration 1` |
@@ -107,7 +108,7 @@ serial number each time it is written.
 | `extract` | `tracks`, `elementary`, `fragments` | Same as a cut, or `track`, `pid`, PES `packets`, `bytes` and `ends_at_input` for an elementary stream |
 | `hls` | `time`, `tracks`, `segment_duration`, `mpeg_ts` | `media_name`, a copy plan under `media`, `playlist` text, the `initialization` byte range and each segment's `bytes` and cumulative `end` under `segments` |
 | `dash` | `tracks`, `segment_duration` | `manifest` XML. Video has `media`, `bandwidth`, `presentation_time_offset`, `initialization` and `segments`. Sound has the same fields under `audio`, plus `first_timestamp` and `playback_span` |
-| `video` | `time`, `track`, `codec`, `copy_audio`, `quantizer`, `key_interval`, `fragments` | Same fields as a cut, with the encoded video in `result` |
+| `video` | `time`, `track`, `codec`, `copy_audio`, optional `width`, `quantizer`, `key_interval`, `fragments` | Same fields as a cut, with the encoded video in `result` |
 | `audio` | `time`, `track`, Opus `bitrate` in bits per second | Output `track`, `bytes` (unknown for FLAC, so `null`), `range` and `caveats` |
 | `thumbnail` | `track`, `at`, `keyframe`, `width`, `height`, JPEG `quality` | `format`, actual `width`, `height`, `bytes`, `caveats` and `shown`, either `"image"` or a video `track` with actual `at` and the requested time `instead_of` if a different picture was chosen |
 
@@ -1220,6 +1221,43 @@ rmedia convert talk.flac - --as wav | aplay
 rmedia convert talk.flac - --as opus --bitrate 48k | rmedia inspect -
 ```
 
+## Resize a video
+
+Use `--width` with either video encoder. The number is a maximum in pixels.
+A picture that fits keeps its dimensions. Add `--plan` to see the actual
+size and tracks before writing.
+
+For a smaller MP4 with the original audio, limit the width to 81 pixels.
+The 160×90 source becomes 80×46 because H.264 needs both dimensions even.
+
+```console
+$ rmedia convert talk.mp4 small.mp4 --video h264 --audio copy --width 81 --plan
+small.mp4  MP4  0:02.002  12.3 kB  49 kb/s
+  0  video  H.264  80x46, 29.97 fps     0:02.002
+  1  audio  AAC    48000 Hz, 1 channel  0:02.000  eng
+encodes track 0 and copies track 1 of talk.mp4
+not copied: sbgp, sgpd
+```
+
+Remove `--plan` to write the file. For a silent WebM, AV1 can use the
+full 81 pixels.
+
+```console
+$ rmedia convert talk.mp4 small.webm --video-only av1 --width 81
+small.webm  WebM  0:02.002  8.6 kB  35 kb/s
+  0  video  AV1  81x46
+encodes track 0 of talk.mp4
+```
+
+- For a reduction, H.264 rounds the width down to an even number, at
+  least 2. AV1 accepts widths starting at 1. Each uses the nearest
+  proportional height that fits the input and codec, rounding ties up.
+- Each output sample is an area average. The filter uses the stated
+  chroma position, sampling as left when unspecified. Deeper video
+  rounds to 8 bits once, after filtering.
+- A saved plan keeps the requested bound in `request.task.width` and
+  the encoded dimensions in `expected.result.tracks[0].setups[0]`.
+
 ## Convert video to AV1
 
 To encode video as AV1 and keep the AAC packets from an MP4, use `--video av1 --audio copy`.
@@ -1341,8 +1379,9 @@ reading standard input. For Matroska and fragmented MP4, start at the picture bo
 - With `-` as the destination, add `--as mp4` or `--as mkv`. Planning encodes the selected pictures into
   a temporary file before writing any output. Even `--plan` needs this space.
 
-Pictures must be upright, progressive SDR 4:2:0, with even dimensions, square pixels, no extra crop and no
-transparency. The new file has 8 bits per sample. If the source has more, the plan says so.
+Pictures must be upright, progressive SDR 4:2:0 with square pixels, no extra crop and no
+transparency. Output dimensions must be even after any [resizing](#resize-a-video).
+The new file has 8 bits per sample. If the source has more, the plan says so.
 
 ```console
 $ rmedia convert av1.webm video.mp4 --video-only h264 --plan
@@ -1689,6 +1728,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -i talk.mp4 -map 0:v:0 -map 0:a -c:v libsvtav1 -c:a copy av1.mp4` | `rmedia convert talk.mp4 av1.mp4 --video av1 --audio copy` |
 | `ffmpeg -i talk.mp4 -map 0:v:0 -c:v libsvtav1 -g 15 preview.webm` | `rmedia convert talk.mp4 preview.webm --video-only av1 --key-interval 15` |
 | `ffmpeg -i talk.webm -map 0:v:0 -map 0:a -c:v libx264 -qp 26 -g 60 -c:a copy movie.mp4` | `rmedia convert talk.webm movie.mp4 --video h264 --audio copy` |
+| `ffmpeg -i talk.mp4 -vf scale=128:-2 -c:v libx264 -c:a copy small.mp4` | `rmedia convert talk.mp4 small.mp4 --video h264 --audio copy --width 128` |
 | `ffmpeg -i talk.webm -map 0:v:0 -c:v libx264 -qp 26 -g 60 silent.mp4` | `rmedia convert talk.webm silent.mp4 --video-only h264` |
 | `ffmpeg -i talk.flac talk.wav` | `rmedia convert talk.flac talk.wav` |
 | `ffmpeg -i talk.flac -c:a pcm_s24le talk.wav`, if it has 24 bits | the same |

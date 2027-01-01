@@ -97,8 +97,42 @@ fn time_tracks_fragments_and_thumbnails_round_trip() {
         "convert talk.flac out.wav --track 0 --from 0.1 --to 0.21",
         "convert talk.mp4 av.mp4 --video av1 --audio copy --quantizer 50 --key-interval 3 --audio-track 1 --track 0 --from 0.4 --to 0.6",
         "convert talk.mp4 new.mp4 --video-only h264 --to 0.12 --fragments 0.05",
+        "convert talk.mp4 small.mp4 --video h264 --audio copy --width 81 --from 0.1 --to 0.25",
+        "convert talk.mp4 odd.webm --video-only av1 --width 81 --to 0.2 --quantizer 0",
     ] {
         compare(&command.split(' ').collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn the_requested_width_and_the_encoded_width_can_differ() {
+    let folder = folder(&["talk.mp4"]);
+    let original = save(
+        &folder,
+        &[
+            "convert",
+            "talk.mp4",
+            "small.mp4",
+            "--video-only",
+            "h264",
+            "--to",
+            "0.1",
+            "--width",
+            "81",
+        ],
+    );
+    assert_eq!(original["request"]["task"]["width"], 81);
+    let picture = &original["expected"]["result"]["tracks"][0]["setups"][0];
+    assert_eq!(picture["width"], 80);
+    assert_eq!(picture["height"], 46);
+    for width in [json!(null), json!(0), json!(1), json!(62), json!("81")] {
+        let mut edited = original.clone();
+        edited["request"]["task"]["width"] = width;
+        let (out, error, status) = check(&folder, &edited, false);
+        assert_ne!(status, Some(0), "{edited}");
+        assert_eq!(out, "");
+        assert_ne!(error, "");
+        assert!(!folder.path().join("small.mp4").exists());
     }
 }
 

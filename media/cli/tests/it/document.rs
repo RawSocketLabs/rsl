@@ -154,6 +154,7 @@ fn encoding_options_include_the_effective_defaults_and_unknown_lengths_stay_unkn
     let task = &video["request"]["task"];
     assert_eq!(task["quantizer"], 26);
     assert_eq!(task["key_interval"], 60);
+    assert!(task.get("width").is_none());
     assert_eq!(task["copy_audio"], "all");
     assert_eq!(video["expected"]["tracks"], json!([0, 1]));
     let shot = save(

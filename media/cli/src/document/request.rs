@@ -60,12 +60,29 @@ pub(crate) enum Task {
 
     /// Encode one video track, optionally copying sound.
     Video {
+        /// Part of the source timeline to encode.
         time: Time,
+
+        /// Selected video track, if explicit.
         track: Option<u32>,
+
+        /// Codec for the new video track.
         codec: Video,
+
+        /// Audio tracks to keep with their original encoding.
         copy_audio: Option<Selection>,
+
+        /// Omit an absent limit to preserve existing version 1 requests.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+
+        /// Effective H.264 QP or AV1 quantizer index.
         quantizer: u8,
+
+        /// Maximum number of pictures per group.
         key_interval: u32,
+
+        /// Shortest requested MP4 fragment duration.
         fragments: Option<Duration>,
     },
 

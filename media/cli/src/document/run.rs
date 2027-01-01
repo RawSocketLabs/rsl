@@ -14,6 +14,7 @@ use serde::de::IgnoredAny;
 use serde_json::Value;
 
 use super::{Document, LIMIT, Mode, Output, Request, Selection, Task};
+use crate::convert::Video;
 use crate::cut::Time;
 use crate::files::Place;
 use crate::{Cli, Command};
@@ -259,23 +260,16 @@ impl Task {
                 track,
                 codec,
                 copy_audio,
+                width,
                 quantizer,
                 key_interval,
                 fragments,
             } => {
                 args.push("convert".into());
                 bounds(args, *time);
-                let video = if copy_audio.is_some() {
-                    "--video"
-                } else {
-                    "--video-only"
-                };
-                args.extend([video.into(), codec.name().into()]);
-                if let Some(tracks) = copy_audio {
-                    args.extend(["--audio".into(), "copy".into()]);
-                    tracks.arguments(args, true)?;
-                }
+                codec.arguments(args, copy_audio.as_ref())?;
                 number(args, "--track", *track);
+                number(args, "--width", *width);
                 number(args, "--quantizer", Some(*quantizer));
                 number(args, "--key-interval", Some(*key_interval));
                 duration(args, "--fragments", *fragments);
@@ -298,6 +292,23 @@ impl Task {
                 number(args, "--height", *height);
                 number(args, "--quality", *quality);
             }
+        }
+        Ok(())
+    }
+}
+
+impl Video {
+    fn arguments(
+        self,
+        args: &mut Vec<String>,
+        copy_audio: Option<&Selection>,
+    ) -> Result<(), Box<dyn Error>> {
+        if let Some(tracks) = copy_audio {
+            args.extend(["--video".into(), self.name().into()]);
+            args.extend(["--audio".into(), "copy".into()]);
+            tracks.arguments(args, true)?;
+        } else {
+            args.extend(["--video-only".into(), self.name().into()]);
         }
         Ok(())
     }
