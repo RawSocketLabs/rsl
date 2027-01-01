@@ -107,6 +107,9 @@ video reordering delay.
 The service accepts OPTIONS, DESCRIBE, SETUP, PLAY, PAUSE, TEARDOWN and empty
 `GET_PARAMETER` or `SET_PARAMETER` requests. It chooses interleaved unicast
 `RTP/AVP/TCP` for one track. A client can specify the start as `npt=0-`
-on the initial PLAY. Seeks, timed pauses, recording, authentication and
-multiple presentations are outside this service. An RTSP/2.0 request gets a
+on the initial PLAY, including clock forms such as `npt=00:00:00.000-`.
+The server echoes Timestamp and accepts Scale and Speed at the normal rate.
+It returns 456 for unsupported seeks and timed pauses and 457 for a range
+outside the presentation. Recording, authentication and multiple presentations
+are outside this service. An RTSP/2.0 request gets a
 505 reply. The wire codec can be used independently of these choices.

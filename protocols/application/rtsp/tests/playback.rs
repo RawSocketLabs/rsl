@@ -161,6 +161,7 @@ fn choose_the_first_usable_unicast_transport_without_redirecting() {
     let tcp = "RTP/AVP/TCP;unicast";
     for details in [
         "interleaved=256",
+        "interleaved=0000-0001",
         "interleaved=255",
         "interleaved=0-0",
         "interleaved=0-1;interleaved=2-3",
@@ -246,7 +247,18 @@ fn the_request_must_name_the_right_session_and_presentation() {
     exchange(&mut play, Method::Play, BASE, &[SESSION], START, 454);
     exchange(&mut play, Method::Other("PRIVATE"), BASE, &[], START, 501);
     let reply = exchange(&mut play, Method::Record, BASE, &[], START, 405);
-    assert!(message(&reply).headers.single("Allow").unwrap().is_some());
+    let allows_setup = |reply: &[u8]| {
+        message(reply)
+            .headers
+            .single("Allow")
+            .unwrap()
+            .unwrap()
+            .split(", ")
+            .any(|s| s == "SETUP")
+    };
+    assert!(!allows_setup(&reply));
+    let reply = exchange(&mut play, Method::Record, MEDIA, &[], START, 405);
+    assert!(allows_setup(&reply));
     setup(&mut play);
     exchange(&mut play, Method::Play, BASE, &[], START, 454);
     exchange(
@@ -288,13 +300,21 @@ fn unsupported_operations_leave_the_session_at_the_same_packet() {
         START,
         456,
     );
-    for range in [
-        "npt=0-1",
-        "npt=2-",
-        "npt=0.01-",
-        "npt=-",
-        "npt=now-",
-        "npt=0-;time=soon",
+    for (range, code) in [
+        ("npt=0-1", 456),
+        ("npt=2-", 456),
+        ("npt=0.01-", 456),
+        ("npt=0.00000000001-", 456),
+        ("npt=now-", 456),
+        ("npt=0-;time=soon", 456),
+        ("npt=-", 457),
+        ("npt=0-2.00200000001", 457),
+        ("npt=2.002-", 457),
+        ("npt=1-0.5", 457),
+        ("npt=00:60:0-", 457),
+        ("npt=0:00:000-", 457),
+        ("npt=0:0:60-", 457),
+        ("npt=18446744073709551616:00:00-", 457),
     ] {
         exchange(
             &mut play,
@@ -302,7 +322,7 @@ fn unsupported_operations_leave_the_session_at_the_same_packet() {
             BASE,
             &[SESSION, ("Range", range)],
             START,
-            457,
+            code,
         );
     }
     exchange(
@@ -328,7 +348,7 @@ fn unsupported_operations_leave_the_session_at_the_same_packet() {
         BASE,
         &[SESSION, ("Range", "npt=0-")],
         START,
-        457,
+        456,
     );
     exchange(
         &mut play,
@@ -344,9 +364,31 @@ fn unsupported_operations_leave_the_session_at_the_same_packet() {
         BASE,
         &[SESSION, ("Range", "npt=0")],
         START,
-        457,
+        456,
     );
     assert_eq!(play.state(), State::Playing);
+}
+
+#[test]
+fn play_from_zero_and_echo_scale_and_timestamp() {
+    for zero in ["00:00:00.000", "0:0:0", "000:00:0.0", "00.00", "0."] {
+        let mut play = service();
+        let stamp = ("Timestamp", "0000123.450");
+        let reply = exchange(&mut play, Method::Options, "*", &[stamp], START, 200);
+        assert_eq!(message(&reply).headers.single(stamp.0), Ok(Some(stamp.1)));
+        setup(&mut play);
+        let range = format!("npt={zero}-");
+        let reply = exchange(
+            &mut play,
+            Method::Play,
+            BASE,
+            &[SESSION, ("Range", &range), ("Scale", "01.0"), stamp],
+            START,
+            200,
+        );
+        assert_eq!(message(&reply).headers.single("Scale"), Ok(Some("1")));
+        assert_eq!(message(&reply).headers.single(stamp.0), Ok(Some(stamp.1)));
+    }
 }
 
 #[test]
@@ -358,7 +400,12 @@ fn request_requirements_and_response_framing() {
         message(&reply).headers.single("Unsupported"),
         Ok(Some("av-example, extra, test"))
     );
-    for accept in ["application/xml", "*/*, application/sdp;q=0.000"] {
+    for accept in [
+        "application/xml",
+        "*/*, application/sdp;q=0.000",
+        "application/sdp;level=2",
+        r#"text/plain;param="foo, application/sdp, bar""#,
+    ] {
         exchange(
             &mut play,
             Method::Describe,
@@ -368,14 +415,20 @@ fn request_requirements_and_response_framing() {
             406,
         );
     }
-    exchange(
-        &mut play,
-        Method::Describe,
-        BASE,
-        &[("Accept", "application/*;q=0.7")],
-        START,
-        200,
-    );
+    for accept in [
+        "application/*;q=0.7",
+        "application/sdp;level=2, */*;q=0.5",
+        "application/sdp;q=1;ext",
+    ] {
+        exchange(
+            &mut play,
+            Method::Describe,
+            BASE,
+            &[("Accept", accept)],
+            START,
+            200,
+        );
+    }
     let input = b"OPTIONS * RTSP/2.0\r\nCSeq: 9\r\n\r\n";
     let reply = play.respond(message(input), START).unwrap();
     assert!(reply.starts_with(b"RTSP/1.0 505 "));

@@ -12,6 +12,7 @@ mod requests;
 /// Media-level relative control URL to put in the session description.
 pub const TRACK: &str = "trackID=0";
 
+const PRESENTATION: &str = "OPTIONS, DESCRIBE, PLAY, PAUSE, TEARDOWN, GET_PARAMETER, SET_PARAMETER";
 const PUBLIC: &str =
     "OPTIONS, DESCRIBE, SETUP, PLAY, PAUSE, TEARDOWN, GET_PARAMETER, SET_PARAMETER";
 
@@ -142,7 +143,8 @@ impl Playback<'_> {
             .ok()
             .flatten()
             .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
-        let decision = if sequence.is_none() {
+        let timestamp = headers.single("Timestamp");
+        let decision = if sequence.is_none() || timestamp.is_err() {
             Decision::Refuse(400, "Bad Request")
         } else if message.version != Version::V1 {
             Decision::Refuse(505, "RTSP Version Not Supported")
@@ -155,20 +157,37 @@ impl Playback<'_> {
                 && v.split(',')
                     .any(|item| item.trim().eq_ignore_ascii_case("close"))
         });
-        self.reply(&decision, sequence, position, close)
+        let mut fields = Vec::new();
+        if let Some(sequence) = sequence {
+            fields.push(("CSeq", sequence));
+        }
+
+        //~ models rfc2326#12.38
+        if let Ok(Some(stamp)) = timestamp {
+            fields.push(("Timestamp", stamp));
+        }
+
+        //~ models rfc2326#12.34
+        if matches!(decision, Decision::Play) && headers.single("Scale")?.is_some() {
+            fields.push(("Scale", "1"));
+        }
+
+        //~ models rfc2326#12.4
+        if matches!(decision, Decision::Refuse(405 | 455, _)) {
+            let track = target.strip_prefix(self.base) == Some(TRACK);
+            fields.push(("Allow", if track { PUBLIC } else { PRESENTATION }));
+        }
+        self.reply(&decision, fields, position, close)
     }
 
     fn reply(
         &mut self,
         decision: &Decision,
-        sequence: Option<&str>,
+        echoed: Vec<(&str, &str)>,
         position: Position,
         close: bool,
     ) -> Result<Vec<u8>, Error> {
-        let mut fields = Vec::new();
-        if let Some(sequence) = sequence {
-            fields.push(("CSeq", sequence));
-        }
+        let mut fields = echoed;
         let mut state = self.state;
         let mut channels = self.channels;
         let mut body: &[u8] = &[];
@@ -214,9 +233,6 @@ impl Playback<'_> {
             Decision::Refuse(code, why) => {
                 status = code;
                 reason = why;
-                if matches!(code, 405 | 455) {
-                    fields.push(("Allow", PUBLIC));
-                }
             }
         }
         if channels.is_some()

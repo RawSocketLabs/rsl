@@ -460,3 +460,22 @@ impl Line<'_> {
         Ok(bytes)
     }
 }
+
+/// Split a header list without treating commas in quoted parameters
+/// as the beginning of another offer.
+pub(crate) fn list(value: &str) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    let mut escaped = false;
+    value.split(move |ch| {
+        if escaped {
+            escaped = false;
+        } else if quoted && ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            quoted = !quoted;
+        } else {
+            return !quoted && ch == ',';
+        }
+        false
+    })
+}
