@@ -128,7 +128,6 @@ impl<'a> Dash<'a> {
     fn package(&self) -> Result<DashPlan<()>, ErrorKind> {
         let [picture, sound] = self.tracks()?;
         let audio = sound.as_ref().map(AacTrack::for_dash).transpose()?;
-        let priming = audio.as_ref().map(|a| Span::new(a.before, a.lane.clock()));
         let container = Container::Mp4 {
             fragments: Some(self.interval),
         };
@@ -138,7 +137,7 @@ impl<'a> Dash<'a> {
         let video_parts;
         let audio_first;
         let video = if let Some(selection) = picture {
-            let samples = selection.dash_samples(priming)?;
+            let samples = selection.dash_samples(audio.as_ref())?;
             audio_first = samples.audio_first;
             let (media, mut layout) =
                 Plan::movie(&selection, container, Finish::dash(samples.shift))?;

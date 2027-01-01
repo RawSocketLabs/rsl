@@ -50,21 +50,29 @@ impl Mp4 {
     /// At most one MiB of byte ranges for checking packet destinations.
     const MAX_MEDIA_RANGES: usize = 65_536;
 
-    /// Check a complete track starting at movie time zero. Its duration
-    /// can round up to the next movie tick. Other tracks can extend the
-    /// movie, but neither header may shorten the presentation.
-    pub(crate) fn covers_presentation(&self, track: &Mp4Track, ticks: u64) -> bool {
-        let only = self.tracks.len() == 1;
-        let span = u128::from(ticks) * u128::from(self.movie.clock.ticks_per_second());
-        let rate = u128::from(track.timing.clock.ticks_per_second());
-        for (duration, exact) in [
-            (self.movie.duration, only),
-            (self.movie.fragment_duration, only),
-            (track.presentation_duration, true),
+    /// Complete tracks starting at zero can round up to the next movie
+    /// tick. Only an unselected track can extend the movie beyond them.
+    pub(crate) fn covers_presentation(
+        &self,
+        track: &Mp4Track,
+        ticks: u64,
+        companion: Option<Span>,
+    ) -> bool {
+        let movie_ticks = |span: Span| {
+            let n = u128::from(span.ticks) * u128::from(self.movie.clock.ticks_per_second());
+            n.div_ceil(u128::from(span.clock.ticks_per_second()))
+        };
+        let track_end = movie_ticks(Span::new(ticks, track.timing.clock));
+        let longest = track_end.max(companion.map_or(0, movie_ticks));
+        let complete = self.tracks.len() == 1 + usize::from(companion.is_some());
+        for (duration, end, exact) in [
+            (self.movie.duration, longest, complete),
+            (self.movie.fragment_duration, longest, complete),
+            (track.presentation_duration, track_end, true),
         ] {
             if let Some(ticks @ 1..) = duration {
-                let end = u128::from(ticks) * rate;
-                if end < span || (exact && end - span >= rate) {
+                let declared = u128::from(ticks);
+                if declared < end || (exact && declared != end) {
                     return false;
                 }
             }

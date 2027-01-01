@@ -501,6 +501,71 @@ fn paired_video_headers_must_cover_the_pictures_on_their_own_clocks() {
 }
 
 #[test]
+fn the_whole_presentation_must_reach_the_declared_movie_end() {
+    let mut video = independent_pictures();
+    for sample in &mut video.samples {
+        sample.duration = 640;
+    }
+    let audio = aac(&[1024; 4]);
+    let full = sound_movie(vec![video.clone(), audio.clone()]);
+    let mut bytes = Vec::new();
+    full.plan_as(media::Container::Mp4 {
+        fragments: Some(Duration::ZERO),
+    })
+    .unwrap()
+    .write(&mut bytes)
+    .unwrap();
+
+    // As in a streaming initialization, only mehd declares the duration.
+    // The source has one picture and one AAC frame per fragment.
+    let Clip(bytes) = Clip(bytes).rewrite(&[b"moov"], |moov| {
+        let mut headers = 0;
+        for i in 0..moov.len() - 4 {
+            let offset = match &moov[i..i + 4] {
+                b"mvhd" | b"mdhd" => 16,
+                b"tkhd" => 20,
+                _ => continue,
+            };
+            let body = &mut moov[i + 4..];
+            assert_eq!(body[0], 0);
+            body[offset..offset + 4].fill(0);
+            headers += 1;
+        }
+        assert_eq!(headers, 5);
+    });
+    let source = media::spool(&bytes[..]).unwrap();
+    assert!(source.dash().prepare().is_ok());
+
+    // Drop a whole moof/mdat pair. Every remaining sample is intact.
+    let last = bytes.windows(4).rposition(|tag| tag == b"moof").unwrap() - 4;
+    let source = media::spool(&bytes[..last]).unwrap();
+    assert!(source.only(Kind::Audio).dash().prepare().is_ok());
+    assert!(matches!(
+        source.dash().prepare().unwrap_err().kind,
+        ErrorKind::Refused {
+            reason: media::Refusal::DashTiming,
+            ..
+        }
+    ));
+
+    // Without other tracks a longer mvhd also conflicts with the samples.
+    // A third track can extend the movie beyond both selected tracks.
+    for extra in [false, true] {
+        let mut tracks = vec![video.clone(), audio.clone()];
+        if extra {
+            tracks.push(aac(&[1024; 5]));
+        }
+        let clip = Movie::new(240_000, tracks)
+            .clip()
+            .rewrite(&[b"moov", b"mvhd"], |body| {
+                body[16..20].copy_from_slice(&25_600_u32.to_be_bytes());
+            });
+        let source = media::spool(&clip.0[..]).unwrap();
+        assert_eq!(source.keep([0, 1]).dash().prepare().is_ok(), extra);
+    }
+}
+
+#[test]
 fn a_shorter_video_can_clip_only_part_of_the_last_audio_frame() {
     let audio = aac(&[1024; 5]).with_edits(&[[16_500, 1024, 1 << 16]]);
     let source = sound_movie(vec![audio, avc_track()]);

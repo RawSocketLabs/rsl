@@ -188,7 +188,7 @@ impl<'a> AacTrack<'a> {
         }
         let (before, after) = Self::timing(stored, &lane, first.setup, audio.duration)?;
         let audible = packets * u64::from(AacStream::FRAME_SAMPLES) - before - after;
-        if !stored.covers_presentation(audio, audible) {
+        if !stored.covers_presentation(audio, audible, None) {
             return Err(ErrorKind::AacPresentation);
         }
         if stored.other_metadata {

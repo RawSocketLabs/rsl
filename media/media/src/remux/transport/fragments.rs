@@ -73,7 +73,10 @@ impl AacTrack<'_> {
 impl Selection<'_> {
     /// Require the complete video, including an exact sample count to
     /// check that the copy plan did not remove pictures at either end.
-    pub(crate) fn dash_samples(&self, priming: Option<Span>) -> Result<DashSamples, ErrorKind> {
+    pub(crate) fn dash_samples(
+        &self,
+        audio: Option<&AacTrack<'_>>,
+    ) -> Result<DashSamples, ErrorKind> {
         let source = self.source();
         let indices = self.indices()?;
         let (Format::Mp4 { .. }, Stored::Mp4(movie), &[index]) =
@@ -123,7 +126,7 @@ impl Selection<'_> {
         if times.next != times.total {
             return Err(refused(Refusal::DashTiming));
         }
-        let (shift, audio_first) = if let Some(priming) = priming {
+        let (shift, audio_first) = if let Some(audio) = audio {
             // The audio check requires an edit that places its audible
             // start at zero or a first timestamp of zero. Respect an
             // intentional video delay by refusing to erase it.
@@ -131,11 +134,12 @@ impl Selection<'_> {
                 return Err(ErrorKind::DashStart);
             }
             if track.duration.is_some_and(|n| n != 0 && n != times.total)
-                || !movie.covers_presentation(track, times.total)
+                || !movie.covers_presentation(track, times.total, Some(audio.audible()))
             {
                 return Err(refused(Refusal::DashTiming));
             }
             let lead = Span::new(times.present.abs_diff(times.decode), timing.clock);
+            let priming = Span::new(audio.before, audio.lane.clock());
             let (picture, first) = common_start(lead, priming)?;
             (
                 picture
