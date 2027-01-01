@@ -8,6 +8,8 @@ extern crate alloc;
 mod caller;
 mod feedback;
 pub mod handshake;
+mod sender;
+mod window;
 mod wire;
 
 use alloc::vec::Vec;
@@ -15,6 +17,7 @@ use core::fmt;
 
 pub use caller::{Call, Caller, Connection};
 pub use feedback::{Ack, Loss, Measurements, Rates};
+pub use sender::Sender;
 
 /// Packet and session errors. No session policy is applied while reading a header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +50,24 @@ pub enum Error {
     /// The listener declined the call, preserving its rejection code.
     Rejected(u32),
 
+    /// A live message must fit into exactly one data packet.
+    Payload {
+        /// Attempted size in bytes.
+        bytes: usize,
+
+        /// Negotiated maximum payload in bytes.
+        limit: usize,
+    },
+
+    /// The oldest pending packet timed out without an acknowledgment.
+    Expired,
+
+    /// The listener ended the session.
+    Shutdown,
+
+    /// The listener reported an error.
+    Peer(u32),
+
     /// The requested packet buffer cannot be allocated.
     Capacity,
 }
@@ -65,6 +86,12 @@ impl fmt::Display for Error {
             }
             Self::Negotiation(reason) => write!(f, "cannot start SRT delivery ({reason})"),
             Self::Rejected(code) => write!(f, "SRT listener rejected the call with code {code}"),
+            Self::Payload { bytes, limit } => {
+                write!(f, "SRT message of {bytes} bytes outside 1..={limit}")
+            }
+            Self::Expired => f.write_str("SRT receiver did not acknowledge media in time"),
+            Self::Shutdown => f.write_str("SRT listener closed the connection"),
+            Self::Peer(code) => write!(f, "SRT listener reported error {code}"),
             Self::Capacity => f.write_str("could not reserve space for the SRT packet"),
         }
     }

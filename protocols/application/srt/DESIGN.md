@@ -62,3 +62,43 @@ base IPv4 or IPv6 without options. A driver can choose a smaller payload.
 A connected UDP socket, elapsed time, fresh random identifiers, retries and
 the total deadline belong to the driver. A packet for another session or
 an unexpected phase cannot move the caller ahead or restart its clock.
+
+## 6. One-way live delivery
+
+The driver supplies each complete message at its media time. Apply the
+fixed maximum bandwidth mode of section 5.1 to original and retransmitted
+packets together. Use the moving average payload plus the SRT header.
+The default ceiling is 125,000,000 bytes per second. After a delay the next
+interval starts at the actual send time, so a paused driver cannot build up
+credit for a burst. A message uses the unordered bit specified in section
+7.1. The listener uses timestamps to place messages in order.
+
+Keep a consecutive prefix of outstanding packets in a rotating queue.
+An acknowledgment can remove only a prefix. Reuse retired slots for new
+data. The smaller flow window bounds the queue to at most 8192 packets
+of at most 1456 payload bytes each. A light ACK advances the sequence
+without advertising fresh space. A full ACK also needs an immediate
+ACKACK with the matching serial. Skip stale credit on a reordered full
+ACK at the same position.
+
+Read each loss request as an interval relative to the oldest outstanding
+sequence in the 31-bit sequence space. Reject the whole report if a range
+is ambiguous or the list is damaged. Clip, sort and merge while visiting
+the active slots so a report cannot make the sender enumerate arbitrary
+sequence numbers. Each slot can be queued once at a time. Serve requests
+in sequence order before new messages, with the original timestamp and
+the retransmission bit. Retry the oldest unacknowledged packet after half
+the latency, limited to 20–250 ms. This covers a lost final packet.
+
+Keep packets for the greater of one second and 1.25 times the delivery
+delay (section 4.6). Fail the transfer on expiry so the application can
+report missing feedback. The receiver may independently skip late packets.
+Do not infer successful playback from cumulative acknowledgment.
+
+## 7. Empty controls
+
+Sections 3.2.3, 3.2.7 and 3.2.8 define no control fields for keep-alive,
+shutdown and ACKACK. In loopback tests libSRT 1.5.7 ignored a header-only
+shutdown and logged a size error for a header-only ACKACK. Include the
+same four zero bytes as the reference sender. Accept a shutdown either
+without a payload or with one zero word.

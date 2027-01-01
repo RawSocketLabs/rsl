@@ -106,13 +106,55 @@ Pass replies from the selected listener to `caller.receive(&packet)`.
 On `Ok(true)`, send the next request or take the negotiated parameters
 from `caller.connection()`. On `Ok(false)`, keep waiting with the same
 deadline, including after a truncated reply. A live listener must allow
-timestamped messages, late drop and periodic loss reports. A rejection carries the listener's reason code. Use a finite
+timestamped messages, late drop and periodic loss reports. A rejection
+carries the listener's reason code. Use a finite
 connection timeout and keep the same monotonic clock for data and control.
 Encrypted sessions, file transfers and rendezvous are outside this caller.
 
+## Send one live message per packet
+
+Turn the agreement into a `Sender`. For MPEG-TS, group whole 188-byte packets
+up to `connection.payload_limit()`. Seven fit when the path MTU is 1500.
+Keep the same clock used for the handshake.
+
+```rust
+use core::time::Duration;
+use srt::{Connection, Sender};
+
+fn ready(
+    sender: &mut Sender,
+    now: Duration,
+    message: &[u8],
+    datagram: &mut Vec<u8>,
+) -> Result<bool, srt::Error> {
+    let Some(packet) = sender.send(now, message)? else {
+        return Ok(false); // Keep this message and try again later.
+    };
+    packet.write(datagram)?;
+    Ok(true)
+}
+
+fn after_handshake(connection: Connection) -> Sender {
+    connection.sender()
+}
+```
+
+At each media deadline, process pending feedback and due repairs first.
+Send any packet returned by `receive` immediately. Use `deadline` to wake
+for `poll` even during a gap in the media. A packet from `poll` can be
+a repair or an idle keep-alive. Wait for both the source timestamp and
+`send_at` before submitting the next message. If `send_at` returns `None`,
+service feedback and timers until there is room. Bound the driver's wait
+for a stalled peer. Abort on a socket write failure.
+
+After the final input, keep serving feedback and timers until `drain_at`
+returns a time and that time has passed. Allow extra time for delivery
+jitter, then send `shutdown`. An acknowledgment records receiver progress.
+A live receiver can advance past a late packet without playing it.
+
 ## Reference
 
-The layout follows sections 3, 4.3.1 and 4.4 and Appendix A of the
+The layout follows sections 3–4, 5.1, 7.1 and Appendix A of the
 [September 2021 SRT draft](https://www.ietf.org/archive/id/draft-sharabayko-srt-01.txt).
 The individual draft expired. Use the repository's pinned copy for the field
 definitions and test the required features with the intended peer.

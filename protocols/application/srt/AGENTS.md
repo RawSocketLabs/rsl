@@ -17,6 +17,8 @@ No sockets, clock reads, randomness, injection or unsafe code. Keep `no_std + al
 - `src/handshake.rs` handles the fixed handshake, extensions and stream names.
 - `src/caller.rs` advances a cleartext sender through the two HSv5 exchanges.
 - `src/feedback.rs` interprets ACKs and compressed NAK entries.
+- `src/sender.rs` applies flow credit and schedules live messages and repairs.
+- `src/window.rs` holds bounded in-flight data and intersects loss requests.
 - [Design](DESIGN.md) records how parsing is separated from session checks.
 
 ## Wire values
@@ -33,4 +35,5 @@ Run `cargo clippy -p srt --all-targets -- -D warnings` and the workspace format
 check. Fetch the pinned Internet-Draft with
 `uv run scripts/standards.py fetch ietf-sharabayko-srt`.
 It has expired. Check any behavior it leaves unclear with the intended peer.
-Keep the document outside Git.
+Keep the document outside Git. Exercise retries, wrap and expiry with an
+explicit elapsed time. Check wire changes with an independent listener.
