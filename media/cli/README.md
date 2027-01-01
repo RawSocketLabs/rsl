@@ -2,7 +2,7 @@
 
 Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC,
 WAV, JPEG and PNG files, makes new files from parts of them without coding anything anew, turns FLAC, Opus and WAV into
-WAV, FLAC and Ogg Opus, encodes H.264 or AV1 video, packages HLS and DASH, sends RTP, serves RTSP and makes thumbnails.
+WAV, FLAC and Ogg Opus, encodes H.264 or AV1 video, packages HLS and DASH, sends RTP and SRT, serves RTSP and makes thumbnails.
 
 ```sh
 cargo install --path media/cli
@@ -24,6 +24,7 @@ destination. Some plans encode or copy to temporary storage to get the exact res
 | [Package HLS](#serve-a-video-on-demand-with-hls) | `rmedia hls talk.mp4 stream --segment-duration 1` |
 | [Package DASH](#serve-a-video-on-demand-with-dash) | `rmedia dash talk.mp4 show --segment-duration 1` |
 | [Serve a track over RTSP](#serve-a-track-over-rtsp) | `rmedia rtsp talk.mp4 --video --plan` |
+| [Send video over SRT](#send-video-over-srt) | `rmedia srt talk.mp4 127.0.0.1:9000 --video --plan` |
 | [Send video over RTP](#send-video-over-rtp) | `rmedia rtp talk.mp4 127.0.0.1:5004 --video --plan` |
 | [Send AAC over RTP](#send-aac-over-rtp) | `rmedia rtp talk.mp4 127.0.0.1:5004 --aac --plan` |
 | [Send Opus over RTP](#send-opus-over-rtp) | `rmedia rtp talk.opus 127.0.0.1:5004 --opus --plan` |
@@ -891,6 +892,63 @@ PyAV decodes the received video for comparison with every picture in the source.
 The audio bytes must match the original packets including the trimmed samples.
 `--ipv6` repeats the checks on IPv6 loopback. Omit either optional flag if unavailable.
 
+## Send video over SRT
+
+Send one complete H.264 (`avc1`) video track from MP4 or MOV to a listener.
+The [MPEG-TS writer](#copy-h264-video-into-a-transport-stream) prepares the
+same bytes as `extract` and schedules them from the program clock. Preview
+reads the input and uses temporary disk space without opening a socket.
+
+```console
+$ rmedia srt talk.mp4 127.0.0.1:9000 --video --plan
+SRT  127.0.0.1:9000  caller  live  cleartext
+minimum latency 120 ms, up to 1316 MPEG-TS bytes per message
+copies H.264 track 0 of talk.mp4 into 22748 bytes of MPEG-TS
+not copied: pasp (1)
+not copied: ©nam (1)
+track 0 starts decoding at 18000/90000 s (was 0/30000 s) and playing at 24006/90000 s
+```
+
+Start a listener first. For example, with an SRT-enabled FFplay in another
+terminal, use the loopback address on this machine.
+
+```sh
+ffplay -autoexit 'srt://127.0.0.1:9000?mode=listener'
+```
+
+Send the track by dropping `--plan`. Use a numeric address with a nonzero
+UDP port. Put brackets around an IPv6 address, as in `[::1]:9000`.
+
+```sh
+rmedia srt talk.mp4 127.0.0.1:9000 --video
+```
+
+For a listener that routes by name, select the track by number and request
+a longer delay. Keep the stream ID public. Both the name and the media
+travel in cleartext without authentication. Use a trusted link.
+
+```sh
+rmedia srt talk.mp4 127.0.0.1:9000 --track 0 --stream-id studio/main --latency-ms 250
+```
+
+The listener can increase the delay. `--payload-bytes` accepts 188 through
+1316 and rounds down to whole 188-byte transport packets. The path can
+require a smaller message, so the final report includes the negotiated
+delay, actual limit, number of original messages and retransmissions.
+Choose a smaller limit for links with extra headers.
+
+The handshake has a three-second timeout. While waiting for media or
+draining the last message, the caller continues to handle feedback.
+Unacknowledged messages expire after 1.25 times the negotiated delay,
+with a one-second minimum. A late receiver can skip data before that.
+A successful send cannot confirm playback. Some FFmpeg listeners report
+an input/output error on SRT shutdown even after receiving all the bytes.
+
+This command supports one live unicast caller and one video track.
+Audio, encryption, rendezvous, listener mode and saved network plans are
+unsupported. For a file or a pipe, use `rmedia extract` to make the same
+transport stream.
+
 ## Read from a pipe, or write into one
 
 `-` stands for either:
@@ -1590,6 +1648,7 @@ what the file only says from what was worked out from its frames.
 | `ffmpeg -re -i talk.mp4 -map 0:a:0 -c copy -f rtp rtp://127.0.0.1:5004` | [Check hidden samples first](#send-aac-over-rtp) with `rmedia rtp talk.mp4 127.0.0.1:5004 --aac --plan` |
 | `ffmpeg -re -i talk.opus -map 0:a:0 -c copy -f rtp rtp://127.0.0.1:5004` | [Check hidden samples first](#send-opus-over-rtp) with `rmedia rtp talk.opus 127.0.0.1:5004 --opus --plan` |
 | `ffmpeg -re -i talk.mp4 -map 0:v:0 -c copy -f rtp rtp://127.0.0.1:5004` | `rmedia rtp talk.mp4 127.0.0.1:5004 --video --h264` |
+| `ffmpeg -re -i talk.mp4 -map 0:v:0 -c copy -f mpegts srt://127.0.0.1:9000` | `rmedia srt talk.mp4 127.0.0.1:9000 --video` |
 | `ffmpeg -re -i talk.mp4 -map 0:v:0 -c copy -f rtp_mpegts rtp://127.0.0.1:5004` | `rmedia rtp talk.mp4 127.0.0.1:5004 --video` |
 | `ffmpeg -i news.ts -map 0:0 -c copy -f data video.h264` | `rmedia extract news.ts video.h264 --track 0 --elementary` |
 | `ffmpeg -ss 1:00 -to 2:00 -i talk.mp4 -map 0 -c copy clip.mp4` | `rmedia cut talk.mp4 clip.mp4 --from 1:00 --to 2:00` |

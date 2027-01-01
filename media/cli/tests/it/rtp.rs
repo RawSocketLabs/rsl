@@ -2,13 +2,10 @@
 
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, UdpSocket};
-use std::process::Stdio;
-use std::thread;
-use std::time::{Duration, Instant};
 
 use media::rtp::{H264Assembler, Mp2t, Packet};
 
-use super::{folder, pipe, rejected_before_reading, rmedia, run, run_in};
+use super::{folder, pipe, rejected_before_reading, rmedia, run, run_in, with_watchdog};
 
 /// Hold both ports throughout the test. The OS chooses the candidates.
 fn ports() -> (UdpSocket, UdpSocket) {
@@ -33,32 +30,6 @@ fn receive(socket: &UdpSocket) -> Option<Vec<u8>> {
         Err(error) if error.kind() == ErrorKind::WouldBlock => None,
         Err(error) => panic!("{error}"),
     }
-}
-
-/// A stuck sender must not keep this test process alive indefinitely.
-/// Both outputs here are short text summaries of one track.
-fn with_watchdog(args: &[&str]) -> (String, String, Option<i32>) {
-    let mut child = rmedia(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let started = Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        if started.elapsed() > Duration::from_secs(15) {
-            child.kill().ok();
-            let output = child.wait_with_output().unwrap();
-            panic!("sender timed out for {args:?}: {output:?}");
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    let output = child.wait_with_output().unwrap();
-    (
-        String::from_utf8(output.stdout).unwrap(),
-        String::from_utf8(output.stderr).unwrap(),
-        output.status.code(),
-    )
 }
 
 #[test]

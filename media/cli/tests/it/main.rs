@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -15,6 +15,7 @@ mod document;
 mod replay;
 mod rtp;
 mod rtsp;
+mod srt;
 
 /// The program, in the folder with the clips of `media`.
 fn rmedia(arguments: &[&str]) -> Command {
@@ -22,6 +23,32 @@ fn rmedia(arguments: &[&str]) -> Command {
     let clips = Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/tests/clips");
     command.args(arguments).current_dir(clips);
     command
+}
+
+/// A stuck sender must not keep this test process alive indefinitely.
+/// Both outputs here are short text summaries of one track.
+fn with_watchdog(args: &[&str]) -> (String, String, Option<i32>) {
+    let mut child = rmedia(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > Duration::from_secs(15) {
+            child.kill().ok();
+            let output = child.wait_with_output().unwrap();
+            panic!("sender timed out for {args:?}: {output:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    (
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+        output.status.code(),
+    )
 }
 
 /// What it prints, and whether it exits with 0.
@@ -102,7 +129,7 @@ fn the_readme_shows_what_is_printed() {
         assert_eq!(run_in(&folder, &arguments), expected, "{command}");
         count += 1;
     }
-    assert_eq!(count, 48);
+    assert_eq!(count, 49);
 }
 
 #[test]

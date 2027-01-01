@@ -15,12 +15,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::Args;
-use crypto::RandomSource;
 use media::rtp::{AacHbr, H264, Mp2t, Prepared, Sender};
 use media::{AacStream, AvcStream, Container, Kind, OpusStream, Plain, Plan, Selection, Source};
-use os_random::OsRandom;
 
 use crate::files::{Files, Place};
+use crate::random;
 
 /// Send H.264 video, AAC-LC or Opus over RTP and UDP
 ///
@@ -158,12 +157,6 @@ struct Pair {
 
     /// Following odd UDP port for control.
     control: SocketAddr,
-}
-
-fn random<const N: usize>() -> io::Result<[u8; N]> {
-    let mut bytes = [0; N];
-    OsRandom.fill_bytes(&mut bytes).map_err(io::Error::other)?;
-    Ok(bytes)
 }
 
 impl Pair {

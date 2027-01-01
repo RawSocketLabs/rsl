@@ -2362,6 +2362,7 @@ dependencies = [
  "rtsp",
  "serde",
  "serde_json",
+ "srt",
  "tempfile",
 ]
 

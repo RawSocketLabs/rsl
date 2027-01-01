@@ -11,6 +11,7 @@ mod hls;
 mod inspect;
 mod report;
 mod rtp;
+mod srt;
 mod thumbnail;
 
 use std::env;
@@ -21,7 +22,9 @@ use std::iter;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use crypto::RandomSource;
 use media::{Action, Plain};
+use os_random::OsRandom;
 
 use crate::convert::Convert;
 use crate::cut::{Cut, Extract, Remux};
@@ -30,6 +33,7 @@ use crate::document::{Output, Run};
 use crate::hls::Hls;
 use crate::inspect::Inspect;
 use crate::rtp::{Rtp, Rtsp};
+use crate::srt::Srt;
 use crate::thumbnail::Thumbnail;
 
 /// Works with media files.
@@ -51,9 +55,17 @@ enum Command {
     Dash(Dash),
     Rtp(Rtp),
     Rtsp(Rtsp),
+    Srt(Srt),
     Convert(Convert),
     Thumbnail(Thumbnail),
     Run(Run),
+}
+
+/// Fresh per-session identifiers for the streaming drivers.
+fn random<const N: usize>() -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    OsRandom.fill_bytes(&mut bytes).map_err(io::Error::other)?;
+    Ok(bytes)
 }
 
 impl Cli {
@@ -75,6 +87,7 @@ impl Command {
             Self::Run(run) => return run.run(out),
             Self::Rtp(rtp) => return rtp.run(out),
             Self::Rtsp(rtsp) => return rtsp.run(out),
+            Self::Srt(srt) => return srt.run(out),
             Self::Cut(cut) => cut.request(),
             Self::Remux(remux) => remux.request(),
             Self::Extract(extract) => extract.request(),
@@ -89,7 +102,7 @@ impl Command {
 
     fn execute(&self, out: &mut Output<'_>) -> Result<(), Box<dyn Error>> {
         match self {
-            Self::Inspect(_) | Self::Run(_) | Self::Rtp(_) | Self::Rtsp(_) => {
+            Self::Inspect(_) | Self::Run(_) | Self::Rtp(_) | Self::Rtsp(_) | Self::Srt(_) => {
                 Err("a saved plan must make a file or directory".into())
             }
             Self::Cut(cut) => cut.run(out),

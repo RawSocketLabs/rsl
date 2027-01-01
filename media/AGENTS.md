@@ -357,6 +357,10 @@ and makes thumbnails of video and images.
   frame completely and handles control requests while waiting for the next deadline.
   `serve/clock.rs` excludes time before PLAY and during PAUSE. Only a complete RTP
   write confirms a prepared packet. Keep RTSP parsing and control in the protocol crate.
+  `srt` prepares one H.264 transport stream before opening a connected UDP socket.
+  `cli/src/srt/udp.rs` drives the cleartext caller, feedback, media deadlines and drain.
+  Keep flow control, retransmission and packet parsing in the SRT crate. Preview never
+  contacts a listener. Live commands are excluded from saved file and directory plans.
   For named paths, `--plan --json` in `document.rs` records the request and planned outcome,
   with a SHA-256 digest of every original byte from `Source::write_original`. `run` takes a saved
   request through the same parser in process. It checks the digest, outcome and warnings before

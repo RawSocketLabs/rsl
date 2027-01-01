@@ -37,7 +37,7 @@ no cross-repo version pinning to keep in sync.
 - **`rfus`** (`types/rfus`) — RF frequency / sample-rate / scan-target parsing.
 - **`uri`** (`types/uri`) — URI encodings; so far, percent-encoding of form and query data.
 - **[`media`](media/media/src/lib.rs)** — Rust builders for inspecting files, copying tracks, cutting clips,
-  converting audio and video, making thumbnails, packaging HLS and DASH, and sending RTP.
+  converting audio and video, making thumbnails, packaging HLS and DASH, and sending timed MPEG-TS and RTP.
   Inspect the stored packets and clocks directly or ask for a plan that describes the output
   and any changes to timing or metadata.
 - **[`media-cli`](media/cli/README.md)** — the `rmedia` program. Start with `rmedia inspect movie.mp4`,
@@ -60,6 +60,10 @@ no cross-repo version pinning to keep in sync.
   in a fragmented MP4 or an MPEG transport stream.
 - **[`rtp`](protocols/application/rtp/README.md)** — reads and writes individual RTP media packets,
   borrowing their payloads and preserving header extensions and padding.
+- **[`rtsp`](protocols/application/rtsp/README.md)** — handles streaming control for
+  [interleaved playback](media/cli/README.md#serve-a-track-over-rtsp).
+- **[`srt`](protocols/application/srt/README.md)** — negotiates and sends cleartext live messages
+  with bounded retransmission. [Send a video](media/cli/README.md#send-video-over-srt).
 - **`media-wav`** (`media/containers/wav`) — reads WAV files, also those that are wrong about their size, and writes
   them at any length with samples of 1 to 32 bits, doing no I/O itself.
 - **`media-ogg`** (`media/containers/ogg`) — reads Ogg pages and packets with byte offsets, reports

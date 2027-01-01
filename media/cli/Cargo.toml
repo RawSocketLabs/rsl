@@ -1,7 +1,7 @@
 [package]
 name = "media-cli"
 version = "0.1.0"
-description = "The rmedia program: says what is in media files, cuts, splits, remuxes and converts them, packages HLS and DASH, sends RTP, serves RTSP and makes thumbnails"
+description = "The rmedia program: says what is in media files, cuts, splits, remuxes and converts them, packages HLS and DASH, sends RTP and SRT, serves RTSP and makes thumbnails"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -19,6 +19,7 @@ crypto = { workspace = true }
 media = { workspace = true }
 os-random = { workspace = true }
 rtsp = { workspace = true }
+srt = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
