@@ -116,3 +116,21 @@ fn inspection_and_exact_copy_precede_session_policy() {
         assert_eq!(copy, input);
     }
 }
+
+#[test]
+fn control_packet_numbers_are_reserved_but_can_be_inspected_and_copied() {
+    for pt in [72, 73] {
+        for marked in [false, true] {
+            let mut bytes = [0; 13];
+            bytes[0] = 0x80;
+            bytes[1] = pt | (u8::from(marked) << 7);
+            let packet = Packet::decode(&bytes).unwrap();
+            assert_eq!(packet.header.payload_type, pt);
+            assert_eq!(packet.header.marker, marked);
+            assert_eq!(packet.check_v2(), Err(Error::ReservedPayloadType(pt)));
+            let mut out = Vec::new();
+            packet.write(&mut out).unwrap();
+            assert_eq!(out, bytes);
+        }
+    }
+}

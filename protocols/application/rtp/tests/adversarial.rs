@@ -1,6 +1,7 @@
 //! Boundaries between fixed fields, counted regions, and unframed media.
 
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 use rtp::{Error, Extension, Header, Packet};
 
 #[test]
@@ -72,6 +73,11 @@ fn unrepresentable_fields_leave_the_output_intact() {
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig {
+        rng_seed: RngSeed::Fixed(0x5254_502d_3335_3530),
+        ..ProptestConfig::default()
+    })]
+
     #[test]
     fn any_decodable_packet_reencodes_exactly(bytes in prop::collection::vec(any::<u8>(), 0..1024)) {
         if let Ok(packet) = Packet::decode(&bytes) {
@@ -104,7 +110,11 @@ proptest! {
         packet.write(&mut out).unwrap();
         prop_assert_eq!(out.len(), packet.encoded_len().unwrap());
         let read = Packet::decode(&out).unwrap();
-        prop_assert_eq!(read.check_v2(), Ok(()));
+        let expected = match pt {
+            72 | 73 => Err(Error::ReservedPayloadType(pt)),
+            _ => Ok(()),
+        };
+        prop_assert_eq!(read.check_v2(), expected);
         prop_assert_eq!(read.header, header);
         prop_assert!(read.csrcs().eq(contributors.iter().copied()));
         prop_assert_eq!(read.extension, packet.extension);

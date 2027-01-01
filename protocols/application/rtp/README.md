@@ -44,7 +44,8 @@ writing. Invalid fields leave the previous contents of the buffer intact.
   header alone cannot tell you the codec or authenticate the sender.
 - Decode preserves unknown versions and padding contents. `check_v2()`
   checks field widths, version 2, zero filler and that padding leaves
-  some media. A session must also validate each payload.
+  some media. It rejects types 72 and 73, which conflict with RTCP
+  reports when marked. A session must also validate each payload.
 
 There are no transports, timers, reorder queues or RTCP reports here.
 Run `cargo test -p rtp` at the workspace root for the tested example,

@@ -161,11 +161,16 @@ impl<'a> Packet<'a> {
     ///
     /// # Errors
     /// Returns an error for an unrepresentable field, a version other
-    /// than 2, nonzero filler, or padding that leaves no media.
+    /// than 2, reserved payload types 72 and 73, nonzero filler, or
+    /// padding that leaves no media.
     pub fn check_v2(&self) -> Result<(), Error> {
         self.encoded_len()?;
         if self.header.version != 2 {
             return Err(Error::Version(self.header.version));
+        }
+        // RFC 3550 §12 reserves both types even when this packet is unmarked.
+        if matches!(self.header.payload_type, 72 | 73) {
+            return Err(Error::ReservedPayloadType(self.header.payload_type));
         }
         if let Some((_, fill)) = self.padding.split_last() {
             if self.payload.is_empty() || fill.iter().any(|&b| b != 0) {

@@ -24,6 +24,9 @@ pub enum Error {
     /// The payload type is wider than seven bits.
     PayloadType(u8),
 
+    /// This payload type conflicts with the RTCP report range when marked.
+    ReservedPayloadType(u8),
+
     /// The mixer supplied more than fifteen contributing sources.
     SourceCount(usize),
 
@@ -43,6 +46,10 @@ impl fmt::Display for Error {
             Self::Padding => f.write_str("invalid RTP padding"),
             Self::Version(value) => write!(f, "unexpected RTP version {value}"),
             Self::PayloadType(value) => write!(f, "RTP payload type {value} exceeds 127"),
+            Self::ReservedPayloadType(value) => write!(
+                f,
+                "RTP payload type {value} is reserved for control traffic"
+            ),
             Self::SourceCount(n) => {
                 write!(f, "{n} RTP contributing sources exceed the limit of 15")
             }

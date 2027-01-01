@@ -23,7 +23,7 @@ media and control traffic and supply packet boundaries.
 - [Wire layout](src/wire.rs) uses bnb for the fixed header, flags and
   extension prefix. The source list stays in network order until iterated.
 - Use `stds show rfc3550 5` for the packet layout, `4` for padding, and
-  Appendix A.1 for initial validity checks. The standard is pinned in
+  §12 for reserved payload types and Appendix A.1 for initial validity checks. The standard is pinned in
   the workspace catalog. Keep downloaded copies outside the checkout.
 
 ## Tests
