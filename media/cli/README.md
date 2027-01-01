@@ -2,7 +2,7 @@
 
 Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC,
 WAV, JPEG and PNG files, makes new files from parts of them without coding anything anew, turns FLAC, Opus and WAV into
-WAV, FLAC and Ogg Opus, encodes H.264 or AV1 video, packages HLS and DASH, sends RTP and makes thumbnails.
+WAV, FLAC and Ogg Opus, encodes H.264 or AV1 video, packages HLS and DASH, sends RTP, serves RTSP and makes thumbnails.
 
 ```sh
 cargo install --path media/cli
@@ -23,6 +23,7 @@ destination. Some plans encode or copy to temporary storage to get the exact res
 | [Compress audio](#make-a-small-ogg-opus-file) | `rmedia convert talk.flac voice.opus` |
 | [Package HLS](#serve-a-video-on-demand-with-hls) | `rmedia hls talk.mp4 stream --segment-duration 1` |
 | [Package DASH](#serve-a-video-on-demand-with-dash) | `rmedia dash talk.mp4 show --segment-duration 1` |
+| [Serve a track over RTSP](#serve-a-track-over-rtsp) | `rmedia rtsp talk.mp4 --video --plan` |
 | [Send video over RTP](#send-video-over-rtp) | `rmedia rtp talk.mp4 127.0.0.1:5004 --video --plan` |
 | [Send AAC over RTP](#send-aac-over-rtp) | `rmedia rtp talk.mp4 127.0.0.1:5004 --aac --plan` |
 | [Send Opus over RTP](#send-opus-over-rtp) | `rmedia rtp talk.opus 127.0.0.1:5004 --opus --plan` |
@@ -812,6 +813,67 @@ test clips over loopback. Allow about 8 seconds per address family.
 `--gstreamer` also passes each captured stream through `gst-launch-1.0` with
 `rtpstreamdepay` and the matching `rtpmp2tdepay`, `rtph264depay`, `rtpmp4gdepay`
 or `rtpopusdepay`. `--ipv6` repeats the runs on IPv6 loopback. Omit either option if that component is unavailable.
+
+## Serve a track over RTSP
+
+Use this for a player that connects when it is ready. Preview the track
+and address first. This reads the input and prepares the packets on disk
+without opening a socket.
+
+```console
+$ rmedia rtsp talk.mp4 --video --plan
+RTSP  rtsp://127.0.0.1:8554/media/
+one TCP client  H264/90000  payload type 96
+single NAL units and FU-A fragments (1328-byte limit)
+copies H.264 track 0 of talk.mp4 directly, 60 pictures in 180180/90000 s
+not copied: pasp (1)
+not copied: ©nam (1)
+track 0 starts decoding at 0/90000 s (was 0/30000 s) and playing at 6006/90000 s
+```
+
+Start the server in one terminal. Port zero asks the operating system
+for a free port. Copy the URL printed on standard output.
+
+```sh
+rmedia rtsp talk.mp4 127.0.0.1:0 --video
+```
+
+In another terminal, use the printed URL in place of the example below.
+Ask the player to use TCP so control, media and timing reports share one
+connection. With no address on the server command, the example URL works as written.
+
+```sh
+ffplay -rtsp_transport tcp rtsp://127.0.0.1:8554/media/
+```
+
+The first client gets one track. Playback starts with PLAY. PAUSE holds the
+next packet and the playback clock. PLAY without a range resumes at that point.
+A seek, a second client, UDP transport and RTSP recording are unsupported.
+The server exits at the end of the track, on TEARDOWN or when the player leaves.
+It waits up to 60 seconds for the next request before playback or while paused.
+
+**The stream is public to anyone who can connect.** The default address
+`127.0.0.1:8554` stays on this machine. Supply a specific local unicast address
+only on a trusted link. RTSP and the media travel in the clear without authentication.
+Use the exact URL printed by the server, including the numeric address and port.
+
+Choose H.264 directly from MP4 or MOV with `--video` or `--track 0`.
+For AAC-LC in MP4 or MOV, use `--aac`. For Ogg Opus, use `--opus`.
+Add `--track NUMBER` to either audio command to choose a track by number.
+Check the preview before sharing audio. As with [AAC over RTP](#send-aac-over-rtp)
+and [Opus over RTP](#send-opus-over-rtp), sending samples hidden by a file's
+trims requires `--include-trimmed`.
+
+```sh
+rmedia rtsp talk.mp4 --aac --plan
+rmedia rtsp talk.opus --opus --plan
+rmedia rtsp talk.mp4 --video --plan --sdp
+```
+
+The SDP describes the media. The client chooses the interleaved channels
+in SETUP. `--packet-bytes` limits an RTP packet, excluding the four bytes of
+RTSP framing. H.264 can be fragmented. Each audio packet must fit whole.
+This one-shot command does not save or replay a file job.
 
 ## Read from a pipe, or write into one
 

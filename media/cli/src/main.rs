@@ -29,7 +29,7 @@ use crate::dash::Dash;
 use crate::document::{Output, Run};
 use crate::hls::Hls;
 use crate::inspect::Inspect;
-use crate::rtp::Rtp;
+use crate::rtp::{Rtp, Rtsp};
 use crate::thumbnail::Thumbnail;
 
 /// Works with media files.
@@ -50,6 +50,7 @@ enum Command {
     Hls(Hls),
     Dash(Dash),
     Rtp(Rtp),
+    Rtsp(Rtsp),
     Convert(Convert),
     Thumbnail(Thumbnail),
     Run(Run),
@@ -73,6 +74,7 @@ impl Command {
             Self::Inspect(inspect) => return inspect.run(out).map(|()| ExitCode::SUCCESS),
             Self::Run(run) => return run.run(out),
             Self::Rtp(rtp) => return rtp.run(out),
+            Self::Rtsp(rtsp) => return rtsp.run(out),
             Self::Cut(cut) => cut.request(),
             Self::Remux(remux) => remux.request(),
             Self::Extract(extract) => extract.request(),
@@ -87,7 +89,7 @@ impl Command {
 
     fn execute(&self, out: &mut Output<'_>) -> Result<(), Box<dyn Error>> {
         match self {
-            Self::Inspect(_) | Self::Run(_) | Self::Rtp(_) => {
+            Self::Inspect(_) | Self::Run(_) | Self::Rtp(_) | Self::Rtsp(_) => {
                 Err("a saved plan must make a file or directory".into())
             }
             Self::Cut(cut) => cut.run(out),

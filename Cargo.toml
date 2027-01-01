@@ -183,6 +183,7 @@ cookie = { path = "protocols/application/cookie", version = "0.1.0" }
 dash = { path = "protocols/application/dash", version = "0.1.0" }
 hls = { path = "protocols/application/hls", version = "0.1.0" }
 rtp = { path = "protocols/application/rtp", version = "0.1.0" }
+rtsp = { path = "protocols/application/rtsp", version = "0.1.0" }
 http1 = { path = "protocols/application/http1", version = "0.1.0" }
 netlink = { path = "protocols/system/netlink", version = "0.1.0", default-features = false }
 sangfor-atrust-sig = { path = "protocols/application/sangfor/atrust-sig", version = "0.1.0" }

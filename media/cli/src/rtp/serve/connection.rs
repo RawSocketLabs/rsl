@@ -1,0 +1,294 @@
+//! One reader and one writer on the same thread. Keep a pending packet
+//! borrowed until the socket has accepted its entire interleaved frame.
+
+use std::error::Error;
+use std::io::{self, ErrorKind, IoSlice, Read, Write};
+use std::net::TcpStream;
+use std::time::{Duration, Instant, SystemTime};
+
+use media::rtp::{Packet, Prepared, Sender};
+use rtsp::{Channels, Decoder, Frame, Item, Playback, State};
+
+use super::super::report::{Control, jitter};
+use super::super::schedule::{Action, Schedule};
+use super::clock::Clock;
+use super::{Stream, random};
+
+const IDLE: Duration = Duration::from_secs(60);
+const WRITE_LIMIT: Duration = Duration::from_secs(5);
+
+pub(super) fn serve(
+    socket: TcpStream,
+    base: &str,
+    sdp: &str,
+    duration: Duration,
+    stream: &Stream,
+    budget: u16,
+) -> Result<(), Box<dyn Error>> {
+    socket.set_nodelay(true)?;
+    let mut sender = Sender::new(u32::from_be_bytes(random()?), u16::from_be_bytes(random()?));
+    let initial = u32::from_be_bytes(random()?);
+    let id = u128::from_be_bytes(random()?);
+    let rate = stream.mapping().2;
+    let mut connection = Connection {
+        socket,
+        decoder: Decoder::new(),
+        playback: Playback::new(base, sdp.as_bytes(), duration, id, sender.ssrc())?,
+        reports: Control::new(initial, rate)?,
+        schedule: Schedule::new(jitter()?),
+        clock: Clock::default(),
+        origin: Instant::now(),
+        idle: Duration::ZERO,
+        partial: None,
+        rate,
+        first: None,
+        stopped: false,
+    };
+    let result = stream.send(&mut sender, initial, budget, |due, packet| {
+        connection.transmit(due, packet)
+    });
+
+    // A clean disconnect or a completed TEARDOWN unwinds the callback
+    // without confirming the unsent packet.
+    if !connection.stopped {
+        result?;
+        if connection.ready(duration, &sender)? {
+            connection.report(&sender, true)?;
+        }
+    }
+    Ok(())
+}
+
+/// One presentation, control session and RTP source.
+struct Connection<'a> {
+    /// Both replies and binary frames go to this connection.
+    socket: TcpStream,
+
+    /// Partial control requests and client reports.
+    decoder: Decoder,
+
+    /// Pure RTSP playback state.
+    playback: Playback<'a>,
+
+    /// RTCP clock and compound packet buffer.
+    reports: Control,
+
+    /// Media and periodic report deadlines on the running clock.
+    schedule: Schedule,
+
+    /// Counts only time spent playing.
+    clock: Clock,
+
+    /// Monotonic origin for all connection deadlines.
+    origin: Instant,
+
+    /// Last complete request before playback or while paused.
+    idle: Duration,
+
+    /// Start of an unfinished request, even during playback.
+    partial: Option<Duration>,
+
+    /// Ticks per second in the attached track.
+    rate: u32,
+
+    /// RTP timestamp of the first presentation instant.
+    first: Option<u32>,
+
+    /// The client explicitly ended playback or closed between messages.
+    stopped: bool,
+}
+
+impl Connection<'_> {
+    fn transmit(&mut self, due: Duration, packet: &Prepared<'_>) -> io::Result<()> {
+        if self.first.is_none() {
+            self.first = Some(
+                Packet::decode(packet.bytes())
+                    .map_err(io::Error::other)?
+                    .header
+                    .timestamp,
+            );
+        }
+        if !self.ready(due, packet.sender())? {
+            return Err(io::Error::new(ErrorKind::ConnectionAborted, "player left"));
+        }
+        let channel = self.channels()?.media;
+        frame(&mut self.socket, channel, packet.bytes())?;
+        self.schedule.sent(self.elapsed());
+        Ok(())
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.clock.elapsed(self.origin.elapsed())
+    }
+
+    fn channels(&self) -> io::Result<Channels> {
+        self.playback
+            .channels()
+            .ok_or_else(|| io::Error::other("missing RTSP transport"))
+    }
+
+    fn report(&mut self, sender: &Sender, last: bool) -> io::Result<()> {
+        let channel = self.channels()?.control;
+        let unix = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let elapsed = self.elapsed();
+        let data = self
+            .reports
+            .encode(sender, unix, elapsed, last)
+            .map_err(io::Error::other)?;
+        frame(&mut self.socket, channel, data)
+    }
+
+    /// While waiting for a deadline, use the socket as the wakeup source.
+    /// When due, service at most one queued chunk before the next packet.
+    fn ready(&mut self, due: Duration, sender: &Sender) -> io::Result<bool> {
+        let mut checked = false;
+        while !self.stopped {
+            let playing = self.playback.state() == State::Playing;
+            let now = self.origin.elapsed();
+            let mut wait = if playing {
+                match self.schedule.action(self.clock.elapsed(now), due) {
+                    Action::Wait(delay) => delay,
+                    Action::Report => {
+                        self.report(sender, false)?;
+                        self.schedule.reported(self.elapsed(), jitter()?);
+                        continue;
+                    }
+                    Action::Media if checked => return Ok(true),
+                    Action::Media => Duration::ZERO,
+                    Action::Late => {
+                        return Err(io::Error::new(
+                            ErrorKind::TimedOut,
+                            "RTSP delivery fell more than 100 ms behind schedule",
+                        ));
+                    }
+                }
+            } else {
+                remaining(self.idle, now)?
+            };
+            if let Some(start) = self.partial {
+                wait = wait.min(remaining(start, now)?);
+            }
+            self.requests(wait, sender.next_sequence())?;
+            checked = true;
+        }
+        Ok(false)
+    }
+
+    fn requests(&mut self, wait: Duration, sequence: u16) -> io::Result<()> {
+        let mut bytes = [0; 4096];
+        let result = if wait.is_zero() {
+            self.socket.set_nonblocking(true)?;
+            let result = self.socket.read(&mut bytes);
+            self.socket.set_nonblocking(false)?;
+            result
+        } else {
+            self.socket.set_read_timeout(Some(wait))?;
+            self.socket.read(&mut bytes)
+        };
+        let mut input = match result {
+            Ok(0) if !self.decoder.is_empty() => {
+                return Err(io::Error::new(
+                    ErrorKind::UnexpectedEof,
+                    "incomplete RTSP item",
+                ));
+            }
+            Ok(0) => {
+                self.stopped = true;
+                return Ok(());
+            }
+            Ok(n) => &bytes[..n],
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) =>
+            {
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        let received = self.origin.elapsed();
+        while !input.is_empty() {
+            let Some(item) = self.decoder.feed(&mut input).map_err(io::Error::other)? else {
+                if !self.decoder.is_empty() {
+                    self.partial.get_or_insert(received);
+                }
+                break;
+            };
+            self.partial = None;
+            match item {
+                Item::Message(message) => {
+                    let first = self
+                        .first
+                        .ok_or_else(|| io::Error::other("missing first RTP timestamp"))?;
+                    let position = self.clock.position(received, sequence, first, self.rate);
+                    let reply = self
+                        .playback
+                        .respond(message, position)
+                        .map_err(io::Error::other)?;
+                    write(&mut self.socket, &mut [IoSlice::new(&reply)])?;
+                    self.idle = self.origin.elapsed();
+                    let state = self.playback.state();
+                    self.clock
+                        .replied(state == State::Playing, received, self.idle);
+                    if state == State::Closed {
+                        self.stopped = true;
+                        break;
+                    }
+                }
+                Item::Frame(frame) => {
+                    // This fixed session does not act on receiver reports.
+                    if self
+                        .playback
+                        .channels()
+                        .is_none_or(|pair| pair.control != frame.channel)
+                    {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            "unexpected interleaved channel",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn remaining(start: Duration, now: Duration) -> io::Result<Duration> {
+    let left = IDLE.saturating_sub(now.saturating_sub(start));
+    if left.is_zero() {
+        Err(io::Error::new(
+            ErrorKind::TimedOut,
+            "RTSP request timed out",
+        ))
+    } else {
+        Ok(left)
+    }
+}
+
+fn frame(socket: &mut TcpStream, channel: u8, data: &[u8]) -> io::Result<()> {
+    let prefix = Frame { channel, data }.prefix().map_err(io::Error::other)?;
+    write(socket, &mut [IoSlice::new(&prefix), IoSlice::new(data)])
+}
+
+/// Write an entire reply or frame with a single deadline across short writes.
+fn write(socket: &mut TcpStream, mut bytes: &mut [IoSlice<'_>]) -> io::Result<()> {
+    let start = Instant::now();
+    while !bytes.is_empty() {
+        let left = WRITE_LIMIT.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Err(io::Error::new(ErrorKind::TimedOut, "RTSP write timed out"));
+        }
+        socket.set_write_timeout(Some(left))?;
+        match socket.write_vectored(bytes) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(sent) => IoSlice::advance_slices(&mut bytes, sent),
+            Err(e) if e.kind() == ErrorKind::Interrupted => (),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}

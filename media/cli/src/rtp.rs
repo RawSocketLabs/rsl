@@ -1,24 +1,30 @@
-//! One audio or video track over one-way RTP/AVP.
+//! One audio or video track over RTP/AVP, on UDP or interleaved with RTSP.
 
+mod report;
 mod schedule;
+mod serve;
 mod udp;
+
+pub(crate) use serve::Rtsp;
 
 use std::error::Error;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::Args;
 use crypto::RandomSource;
-use media::rtp::{AacHbr, H264, Mp2t};
-use media::{AacStream, AvcStream, Container, Kind, OpusStream, Plain, Plan};
+use media::rtp::{AacHbr, H264, Mp2t, Prepared, Sender};
+use media::{AacStream, AvcStream, Container, Kind, OpusStream, Plain, Plan, Selection, Source};
 use os_random::OsRandom;
 
 use crate::files::{Files, Place};
 
 /// Send H.264 video, AAC-LC or Opus over RTP and UDP
 ///
+/// Video uses MPEG-TS unless --h264 is given.
 /// For loopback or a provisioned one-way unicast link. RTP is sent in
 /// the clear, with sender reports on the next port and no feedback or
 /// congestion control. The receiver must already be listening. Preparing
@@ -36,11 +42,11 @@ pub(crate) struct Rtp {
     tracks: Tracks,
 
     #[command(flatten)]
-    payload: Payload,
+    audio: Audio,
 
-    /// Allow --opus or --aac to send audio hidden by the file's start and end trims
-    #[arg(long, requires = "rtp_audio", conflicts_with_all = ["video", "h264"])]
-    include_trimmed: bool,
+    /// Send H.264 directly in packetization mode 1 with payload type 96
+    #[arg(long, conflicts_with_all = ["rtp_audio", "include_trimmed"])]
+    h264: bool,
 
     /// Maximum RTP bytes per datagram, including the RTP header but excluding UDP and IP
     #[arg(long, default_value_t = 1328, value_name = "BYTES")]
@@ -57,24 +63,24 @@ pub(crate) struct Rtp {
 
 /// Choose the RTP encoding and the audio samples eligible to be sent.
 #[derive(Args)]
-struct Payload {
-    /// Send H.264 directly in packetization mode 1 with payload type 96
-    #[arg(long)]
-    h264: bool,
-
+struct Audio {
     /// Send one Ogg Opus audio track directly with payload type 111
-    #[arg(long, group = "rtp_audio", conflicts_with_all = ["video", "h264"])]
+    #[arg(long, group = "rtp_audio", conflicts_with = "video")]
     opus: bool,
 
     /// Send one MP4 or MOV AAC-LC audio track directly with payload type 97
-    #[arg(long, group = "rtp_audio", conflicts_with_all = ["video", "h264"])]
+    #[arg(long, group = "rtp_audio", conflicts_with = "video")]
     aac: bool,
+
+    /// Allow --opus or --aac to send audio hidden by the file's start and end trims
+    #[arg(long, requires = "rtp_audio", conflicts_with = "video")]
+    include_trimmed: bool,
 }
 
 /// Exactly one source track, chosen by kind or index.
 #[derive(Args)]
 struct Tracks {
-    /// Use the only video track, in MPEG-TS unless --h264 is given
+    /// Use the only video track
     #[arg(long, conflicts_with = "track", required_unless_present_any = ["track", "opus", "aac", "include_trimmed"])]
     video: bool,
 
@@ -112,6 +118,23 @@ impl Stream {
             Self::H264(_) => ("H264", 96, H264::CLOCK_RATE),
             Self::Aac(audio) => ("MPEG4-GENERIC", 97, audio.sample_rate()),
             Self::Opus(_) => ("opus", 111, OpusStream::CLOCK_RATE),
+        }
+    }
+
+    /// The callback owns delivery. Only a successful return confirms the packet.
+    fn send(
+        &self,
+        sender: &mut Sender,
+        initial: u32,
+        budget: u16,
+        transmit: impl FnMut(Duration, &Prepared<'_>) -> io::Result<()>,
+    ) -> Result<(), media::Error> {
+        let (_, payload, _) = self.mapping();
+        match self {
+            Stream::Transport { plan, .. } => plan.send_mp2t(sender, initial, budget, transmit),
+            Stream::H264(video) => video.send_h264(sender, payload, initial, budget, transmit),
+            Stream::Aac(audio) => audio.send_aac(sender, payload, initial, budget, transmit),
+            Stream::Opus(audio) => audio.send_opus(sender, payload, initial, budget, transmit),
         }
     }
 
@@ -171,93 +194,20 @@ impl Pair {
         };
         let ip = self.media.ip();
         let port = self.media.port();
-        let (encoding, payload, rate) = stream.mapping();
-        let (medium, channels, parameters) = match stream {
-            Stream::Transport { .. } => ("video", "", String::new()),
-            Stream::H264(video) => {
-                let [profile, constraints, level] = video.profile_level_id();
-                let parameters = format!(
-                    "a=fmtp:{payload} packetization-mode=1;profile-level-id={profile:02x}{constraints:02x}{level:02x}\r\n"
-                );
-                ("video", "", parameters)
-            }
-
-            // MPEG-4 Systems audio profile indication 0x29 (AAC Profile
-            // Level 2) for mono/stereo AAC-LC at 44.1 or 48 kHz. The SDP
-            // profile-level-id field uses decimal, unlike config.
-            //~ models rfc3640#4.1
-            //~ models rfc3640#3.3.6
-            Stream::Aac(audio) => {
-                let mut config = String::new();
-                for byte in audio.audio_specific_config() {
-                    write!(config, "{byte:02X}").expect("writing to a string");
-                }
-                let parameters = format!(
-                    "a=fmtp:{payload} streamtype=5;profile-level-id=41;mode=AAC-hbr;config={config};\
-                     sizeLength=13;indexLength=3;indexDeltaLength=3;constantDuration={}\r\n",
-                    AacStream::FRAME_SAMPLES,
-                );
-                let channels = if audio.channels() == 1 { "/1" } else { "/2" };
-                ("audio", channels, parameters)
-            }
-
-            // Even a mono stream uses a two-channel rtpmap. Describe
-            // the actual signal separately for this fixed session.
-            //~ models rfc7587#7
-            Stream::Opus(audio) => {
-                let stereo = u8::from(audio.has_stereo());
-                let parameters =
-                    format!("a=fmtp:{payload} sprop-stereo={stereo};stereo={stereo}\r\n");
-                ("audio", "/2", parameters)
-            }
-        };
-        let bandwidth = schedule::SENDER_BPS;
+        let encoding = stream.mapping().0;
+        let media = stream.media_description(port);
         format!(
             "v=0\r\n\
              o=- {id} 0 IN {family} {origin}\r\n\
              s=rmedia {encoding}\r\n\
              c=IN {family} {ip}\r\n\
              t=0 0\r\n\
-             m={medium} {port} RTP/AVP {payload}\r\n\
-             b=RS:{bandwidth}\r\n\
-             b=RR:0\r\n\
-             a=rtpmap:{payload} {encoding}/{rate}{channels}\r\n\
-             {parameters}a=recvonly\r\n"
+             {media}a=recvonly\r\n"
         )
     }
 }
 
 impl Rtp {
-    /// Check the largest packet even for a preview. A preview never needs
-    /// permission to transmit, and the sender must check it before binding.
-    fn audio(&self, stream: Stream) -> Result<Stream, Box<dyn Error>> {
-        let (codec, needed) = match &stream {
-            Stream::Aac(audio) => ("AAC", audio.minimum_datagram_bytes()),
-            Stream::Opus(audio) => ("Opus", audio.minimum_datagram_bytes()),
-            _ => return Ok(stream),
-        };
-        if self.datagram_bytes < needed {
-            return Err(Files::wrong(&format!(
-                "an {codec} packet must fit in one datagram. Use --datagram-bytes {needed} or larger"
-            )));
-        }
-        if self.include_trimmed {
-            return Ok(match stream {
-                Stream::Aac(audio) => Stream::Aac(audio.include_trimmed()),
-                Stream::Opus(audio) => Stream::Opus(audio.include_trimmed()),
-                _ => stream,
-            });
-        }
-        if !self.plan
-            && let Some(warning) = stream.trims()
-        {
-            return Err(Files::wrong(&format!(
-                "{warning}. Use --include-trimmed only if the receiver may hear them"
-            )));
-        }
-        Ok(stream)
-    }
-
     pub(crate) fn run(&self, out: &mut impl Write) -> Result<ExitCode, Box<dyn Error>> {
         if self.file.is_stderr() {
             return Ok(ExitCode::FAILURE);
@@ -266,12 +216,9 @@ impl Rtp {
             return Err(Files::wrong("SDP cannot carry an IPv6 zone identifier"));
         }
         let pair = Pair::new(self.destination)?;
-        let minimum = if self.payload.opus {
-            // Fixed header, TOC byte and at least one byte of frame data.
-            14
-        } else if self.payload.aac {
-            u16::try_from(AacHbr::datagram_len(1)?)?
-        } else if self.payload.h264 {
+        let minimum = if let Some(minimum) = self.audio.minimum()? {
+            minimum
+        } else if self.h264 {
             H264::MIN_DATAGRAM_BYTES
         } else {
             200
@@ -283,18 +230,16 @@ impl Rtp {
         }
 
         let source = self.file.open_tracks(None)?;
-        let selected = if self.tracks.video {
-            source.only(Kind::Video)
-        } else if (self.payload.opus || self.payload.aac) && self.tracks.track.is_none() {
-            source.only(Kind::Audio)
-        } else {
-            source.keep(self.tracks.track)
-        };
-        let stream = if self.payload.opus {
-            self.audio(Stream::Opus(selected.prepare_opus()?))?
-        } else if self.payload.aac {
-            self.audio(Stream::Aac(selected.prepare_aac()?))?
-        } else if self.payload.h264 {
+        let audio = self.audio.opus || self.audio.aac;
+        let selected = self.tracks.select(&source, audio);
+        let stream = if audio {
+            self.audio.prepare(
+                &selected,
+                self.datagram_bytes,
+                "--datagram-bytes",
+                self.plan,
+            )?
+        } else if self.h264 {
             Stream::H264(selected.prepare_h264()?)
         } else {
             let plan = selected.plan_as(Container::MpegTs)?;
@@ -343,8 +288,135 @@ impl Rtp {
             pair.control,
             schedule::SENDER_BPS
         )?;
-        let limit = self.datagram_bytes;
-        let caveats = match stream {
+        stream.describe(out, name, self.datagram_bytes, self.audio.include_trimmed)
+    }
+}
+
+impl Tracks {
+    fn select<'a>(&self, source: &'a Source, audio: bool) -> Selection<'a> {
+        if self.video {
+            source.only(Kind::Video)
+        } else if audio && self.track.is_none() {
+            source.only(Kind::Audio)
+        } else {
+            source.keep(self.track)
+        }
+    }
+}
+
+impl Audio {
+    fn minimum(&self) -> Result<Option<u16>, Box<dyn Error>> {
+        if self.opus {
+            // Fixed header, TOC byte and at least one byte of frame data.
+            Ok(Some(14))
+        } else if self.aac {
+            Ok(Some(u16::try_from(AacHbr::datagram_len(1)?)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Check the largest packet even for a preview. A preview never needs
+    /// permission to transmit, and the sender must check it before binding.
+    fn prepare(
+        &self,
+        selected: &Selection<'_>,
+        bytes: u16,
+        option: &str,
+        plan: bool,
+    ) -> Result<Stream, Box<dyn Error>> {
+        let stream = if self.opus {
+            Stream::Opus(selected.prepare_opus()?)
+        } else {
+            Stream::Aac(selected.prepare_aac()?)
+        };
+        let (codec, needed) = match &stream {
+            Stream::Aac(audio) => ("AAC", audio.minimum_datagram_bytes()),
+            Stream::Opus(audio) => ("Opus", audio.minimum_datagram_bytes()),
+            _ => return Ok(stream),
+        };
+        if bytes < needed {
+            return Err(Files::wrong(&format!(
+                "an {codec} packet must fit in one datagram. Use {option} {needed} or larger"
+            )));
+        }
+        if self.include_trimmed {
+            return Ok(match stream {
+                Stream::Aac(audio) => Stream::Aac(audio.include_trimmed()),
+                Stream::Opus(audio) => Stream::Opus(audio.include_trimmed()),
+                _ => stream,
+            });
+        }
+        if !plan && let Some(warning) = stream.trims() {
+            return Err(Files::wrong(&format!(
+                "{warning}. Use --include-trimmed only if the receiver may hear them"
+            )));
+        }
+        Ok(stream)
+    }
+}
+
+impl Stream {
+    fn media_description(&self, port: u16) -> String {
+        let (encoding, payload, rate) = self.mapping();
+        let (medium, channels, parameters) = match self {
+            Self::Transport { .. } => ("video", "", String::new()),
+            Self::H264(video) => {
+                let [profile, constraints, level] = video.profile_level_id();
+                let parameters = format!(
+                    "a=fmtp:{payload} packetization-mode=1;profile-level-id={profile:02x}{constraints:02x}{level:02x}\r\n"
+                );
+                ("video", "", parameters)
+            }
+
+            // MPEG-4 Systems audio profile indication 0x29 (AAC Profile
+            // Level 2) for mono/stereo AAC-LC at 44.1 or 48 kHz. The SDP
+            // profile-level-id field uses decimal, unlike config.
+            //~ models rfc3640#4.1
+            //~ models rfc3640#3.3.6
+            Self::Aac(audio) => {
+                let mut config = String::new();
+                for byte in audio.audio_specific_config() {
+                    write!(config, "{byte:02X}").expect("writing to a string");
+                }
+                let parameters = format!(
+                    "a=fmtp:{payload} streamtype=5;profile-level-id=41;mode=AAC-hbr;config={config};\
+                     sizeLength=13;indexLength=3;indexDeltaLength=3;constantDuration={}\r\n",
+                    AacStream::FRAME_SAMPLES,
+                );
+                let channels = if audio.channels() == 1 { "/1" } else { "/2" };
+                ("audio", channels, parameters)
+            }
+
+            // Even a mono stream uses a two-channel rtpmap. Describe
+            // the actual signal separately for this fixed session.
+            //~ models rfc7587#7
+            Self::Opus(audio) => {
+                let stereo = u8::from(audio.has_stereo());
+                let parameters =
+                    format!("a=fmtp:{payload} sprop-stereo={stereo};stereo={stereo}\r\n");
+                ("audio", "/2", parameters)
+            }
+        };
+        let bandwidth = schedule::SENDER_BPS;
+        format!(
+            "m={medium} {port} RTP/AVP {payload}\r\n\
+             b=RS:{bandwidth}\r\n\
+             b=RR:0\r\n\
+             a=rtpmap:{payload} {encoding}/{rate}{channels}\r\n\
+             {parameters}"
+        )
+    }
+
+    fn describe(
+        &self,
+        out: &mut impl Write,
+        name: &str,
+        limit: u16,
+        include_trimmed: bool,
+    ) -> io::Result<()> {
+        let rate = self.mapping().2;
+        let caveats = match self {
             Stream::Transport { plan, track } => {
                 let packets = Mp2t::capacity(usize::from(limit));
                 let unit = if packets == 1 { "packet" } else { "packets" };
@@ -408,9 +480,9 @@ impl Rtp {
                 &[]
             }
         };
-        if let Some(warning) = stream.trims() {
+        if let Some(warning) = self.trims() {
             writeln!(out, "{warning}")?;
-            if self.include_trimmed {
+            if include_trimmed {
                 writeln!(out, "sends those samples too (--include-trimmed)")?;
             } else {
                 writeln!(out, "sending requires --include-trimmed")?;

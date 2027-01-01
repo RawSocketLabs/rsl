@@ -350,6 +350,12 @@ and makes thumbnails of video and images.
   in `cli/src/rtp/schedule.rs` drives nonblocking sends in `udp.rs`. The odd port carries
   RTCP sender reports and the final BYE. Preview opens no sockets. `--plan --sdp` writes
   a receiver description in place of the human summary, with CRLF line endings (RFC 8866).
+  `rtsp` prepares one direct track with the same payload descriptions, packet limits
+  and audio trim permission. `cli/src/rtp/serve.rs` prints the URL after binding,
+  then accepts one interleaved TCP client. `serve/connection.rs` writes each reply or
+  frame completely and handles control requests while waiting for the next deadline.
+  `serve/clock.rs` excludes time before PLAY and during PAUSE. Only a complete RTP
+  write confirms a prepared packet. Keep RTSP parsing and control in the protocol crate.
   For named paths, `--plan --json` in `document.rs` records the request and planned outcome,
   with a SHA-256 digest of every original byte from `Source::write_original`. `run` takes a saved
   request through the same parser in process. It checks the digest, outcome and warnings before
