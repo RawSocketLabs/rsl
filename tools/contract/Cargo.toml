@@ -12,14 +12,22 @@ publish = false
 name = "contract"
 path = "src/main.rs"
 
+[features]
+default = ["publisher"]
+publisher = ["dep:contract-fixture", "dep:published"]
+
 [dependencies]
-published.workspace = true
-contract-fixture.workspace = true
+syn = { workspace = true, features = ["full"] }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+macro-support.workspace = true
+published = { workspace = true, optional = true }
+contract-fixture = { workspace = true, optional = true }
 wire = { workspace = true, features = ["json", "derive"] }
 toml_edit.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
+published.workspace = true
 
 [lints]
 workspace = true

@@ -7,6 +7,9 @@ pub use logical_schema as schema;
 
 /// A published name and version with its compiled logical schema.
 pub struct Descriptor {
+    /// An alias publishes a separately named definition.
+    pub alias: bool,
+
     /// Stable published name.
     pub name: &'static str,
 

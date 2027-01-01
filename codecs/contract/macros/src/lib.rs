@@ -9,13 +9,12 @@ use syn::{DeriveInput, Error, LitInt, LitStr, Result, ext::IdentExt, parse::Pars
 /// Publish a named struct. Place above the codec and omit the schema derive.
 #[proc_macro_attribute]
 pub fn contract(args: TokenStream, input: TokenStream) -> TokenStream {
-    expand(args, syn::parse(input))
+    expand(args, input)
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }
 
-fn expand(args: TokenStream, item: Result<DeriveInput>) -> Result<Tokens> {
-    let mut input = item?;
+fn options(args: TokenStream) -> Result<(u32, Option<String>, bool)> {
     let mut version = None;
     let mut published = None;
     let mut exclude = false;
@@ -49,40 +48,76 @@ fn expand(args: TokenStream, item: Result<DeriveInput>) -> Result<Tokens> {
         Ok(())
     })
     .parse(args)?;
-    let version = version
-        .ok_or_else(|| Error::new_spanned(&input.ident, "supply #[contract(version = 1)]"))?;
-    if input
-        .attrs
-        .iter()
-        .any(|a| a.path().is_ident("__schema_json"))
-    {
-        return Err(Error::new_spanned(
-            &input.ident,
-            "place #[contract(...)] above #[codec(json)]",
-        ));
-    }
-    if macro_support::derives_schema(&input.attrs) {
-        return Err(Error::new_spanned(
-            &input.ident,
-            "#[contract] already derives Schema",
-        ));
-    }
+
+    let version = version.ok_or_else(|| {
+        Error::new(
+            proc_macro2::Span::call_site(),
+            "supply #[contract(version = 1)]",
+        )
+    })?;
+
+    Ok((version, published, exclude))
+}
+
+fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
+    let (version, published, exclude) = options(args)?;
     let rt = macro_support::runtime("contract")?;
-    let mut checks = Tokens::new();
-    for field in &macro_support::fields(&mut input)?.named {
-        if macro_support::field_options(&field.attrs)?.id.is_none() {
+    let (declaration, vis, ty, alias) = if let Ok(alias) = syn::parse::<syn::ItemType>(item.clone())
+    {
+        if !alias.generics.params.is_empty() {
             return Err(Error::new_spanned(
-                field,
-                "published fields require #[field(id = ...)]",
+                alias.generics,
+                "publish a concrete type alias",
             ));
         }
-        let field_ty = &field.ty;
-        checks.extend(quote!{
-            const _:()=::core::assert!(::core::matches!(<#field_ty as #rt::schema::Schema>::KIND,#rt::schema::Kind::Unsigned(_)), "published fields currently require unsigned scalar schemas");
-        });
-    }
-    let vis = &input.vis;
-    let ty = &input.ident;
+        (quote!(#alias), alias.vis, alias.ident, true)
+    } else {
+        let mut input: DeriveInput = syn::parse(item)?;
+        if !input.generics.params.is_empty() {
+            return Err(Error::new_spanned(
+                input.generics,
+                "publish concrete uses with a type alias",
+            ));
+        }
+        if input
+            .attrs
+            .iter()
+            .any(|a| a.path().is_ident("__schema_json"))
+        {
+            return Err(Error::new_spanned(
+                &input.ident,
+                "place #[contract(...)] above #[codec(json)]",
+            ));
+        }
+        if macro_support::derives_schema(&input.attrs) {
+            return Err(Error::new_spanned(
+                &input.ident,
+                "#[contract] already derives Schema",
+            ));
+        }
+
+        for field in &macro_support::fields(&mut input)?.named {
+            if macro_support::field_options(&field.attrs)?.id.is_none() {
+                return Err(Error::new_spanned(
+                    field,
+                    "published fields require #[field(id = ...)]",
+                ));
+            }
+        }
+        input
+            .attrs
+            .push(syn::parse_quote!(#[derive(#rt::schema::Schema)]));
+        input
+            .attrs
+            .push(syn::parse_quote!(#[__schema_path(#rt::schema)]));
+        if !input.attrs.iter().any(|a| a.path().is_ident("schema")) {
+            let owner = published
+                .clone()
+                .unwrap_or_else(|| input.ident.unraw().to_string());
+            input.attrs.push(syn::parse_quote!(#[schema(owner=#owner)]));
+        }
+        (quote!(#input), input.vis, input.ident, false)
+    };
     let name = published.unwrap_or_else(|| ty.unraw().to_string());
     let marker = format_ident!("{}Contract", ty.unraw());
     let coverage = if exclude {
@@ -90,22 +125,15 @@ fn expand(args: TokenStream, item: Result<DeriveInput>) -> Result<Tokens> {
     } else {
         quote!(<#ty as #rt::schema::Schema>::REPRESENTATIONS)
     };
-    input
-        .attrs
-        .push(syn::parse_quote!(#[derive(#rt::schema::Schema)]));
-    input
-        .attrs
-        .push(syn::parse_quote!(#[__schema_path(#rt::schema)]));
     Ok(quote! {
-        #input
-        #checks
+        #declaration
         #[doc="Typed publication marker for the annotated struct."]
         #vis struct #marker;
         impl #marker{
             #[doc="Export the compiled schema and the wire promises of this release."]
             #[must_use]
             #vis fn descriptor()->#rt::Descriptor{
-                #rt::Descriptor{name:#name,version:#version,graph:<#ty as #rt::schema::Schema>::schema(),covered:#coverage}
+                #rt::Descriptor{alias:#alias,name:#name,version:#version,graph:<#ty as #rt::schema::Schema>::schema(),covered:#coverage}
             }
         }
     })

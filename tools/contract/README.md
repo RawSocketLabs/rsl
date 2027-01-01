@@ -31,5 +31,40 @@ keeping its number and wire key leaves the snapshot unchanged.
 
 The checker verifies declared semantics. It cannot infer a change of business
 meaning under an identical ID and mapping. Review such edits explicitly.
-Local byte limits are uncovered. Recursive graphs, custom conversion evidence
-and published resource guarantees require later snapshot formats.
+Local byte limits are uncovered. Custom conversion evidence and published
+resource guarantees require later snapshot formats.
+
+## Shared declarations
+
+Format 2 stores a root-first list of concrete nodes. Each record has an owner
+key, ordered argument references and fields sorted by ID. A sequence references
+its element through its sole argument. References are local to one snapshot.
+The checker follows pairs of writer and reader nodes, including recursive edges.
+It rejects graphs above 1,024 nodes or comparisons above 100,000 node and field
+visits per direction. Existing flat publications retain format 1 bytes.
+
+Use `#[contract(version = 2)] pub type BatchEvent = Envelope<Batch>;` to publish a
+concrete use. Different aliases keep separate histories. Put field IDs on the
+underlying declaration once. Use `#[schema(owner = "OriginalName")]` after the
+schema derive to preserve an owner across renames or disambiguate declarations.
+When removing a member from a shared declaration, append a line such as
+`Source 3` to `contracts/retired.txt` in the same review. Never remove previous
+lines. Dropping an entire parent reference does not retire a child's IDs.
+
+## Assign IDs
+
+From the root with an up-to-date base, select one top-level owner explicitly.
+
+```sh
+cargo run -p contract-cli --no-default-features -- assign codecs/contract/fixture/src/lib.rs Source --base origin/main
+```
+
+This builds without the publisher so incomplete declarations can be repaired.
+The command reads the same source path at the base and all historical IDs.
+It adds missing field or variant annotations above the highest known ID.
+A disappearance alongside an unnumbered member requires manual resolution.
+Keep the old ID for a rename or set a fresh ID for a replacement. For unpublished
+enums the base source and explicit ledger are the available evidence. Moving
+a declaration between files requires extra review. Conditional members, files
+with a BOM or shebang, and ambiguous selections require manual assignment.
+Enum publication remains outside the current snapshot grammar.

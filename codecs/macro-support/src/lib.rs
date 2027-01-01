@@ -24,10 +24,15 @@ pub fn runtime(package: &str) -> Result<TokenStream> {
 /// # Errors
 /// Rejects unsupported shapes before code generation.
 pub fn fields(input: &mut DeriveInput) -> Result<&mut FieldsNamed> {
-    if !input.generics.params.is_empty() {
+    if input
+        .generics
+        .params
+        .iter()
+        .any(|p| !matches!(p, syn::GenericParam::Type(_)))
+    {
         return Err(Error::new_spanned(
             &input.generics,
-            "generic declarations are not supported yet",
+            "only type parameters are supported",
         ));
     }
     if let Data::Struct(data) = &mut input.data {

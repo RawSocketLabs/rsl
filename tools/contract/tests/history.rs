@@ -1,4 +1,5 @@
 //! Drive the real CLI against disposable repositories, without touching the checkout.
+#![cfg(feature = "publisher")]
 use std::{fs, path::Path, process::Command};
 use tempfile::tempdir;
 
@@ -153,4 +154,52 @@ fn incompatible_base_and_explicit_retirement() {
     )
     .unwrap();
     cli(root, CHECK, 0);
+}
+
+#[test]
+fn assignment_consults_unpublished_base_and_preserves_ambiguous_input() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    init(root);
+    let path = root.join("types.rs");
+    fs::write(&path, "enum State { #[variant(id = 3)] Count(u32) }").unwrap();
+    git(root, &["add", "types.rs"]);
+    git(root, &["commit", "-qm", "test: previous state"]);
+    let args = ["assign", "types.rs", "State", "--base", "HEAD"];
+    for source in [
+        "enum State { Paused(u32) }",
+        "\u{feff}enum State { Paused(u32) }",
+        "#!/bin/rust\nenum State { Paused(u32) }",
+    ] {
+        fs::write(&path, source).unwrap();
+        cli(root, &args, 2);
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    }
+    fs::write(
+        &path,
+        "enum State { #[variant(id = 3)] Count(u32), Paused }",
+    )
+    .unwrap();
+    cli(root, &args, 0);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "enum State { #[variant(id = 3)] Count(u32), #[variant(id = 4)] Paused }"
+    );
+}
+
+#[test]
+fn reservations_are_shared_and_append_only() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    init(root);
+    fs::create_dir(root.join("contracts")).unwrap();
+    let path = root.join("contracts/retired.txt");
+    fs::write(&path, "Source 9\n").unwrap();
+    commit(root);
+    let check = ["check", "--base", "HEAD"];
+    cli(root, &check, 0);
+    fs::write(&path, "Source 9\nSource 1\n").unwrap();
+    assert!(cli(root, &check, 1).contains("Source field 1: permanently reserved"));
+    fs::write(&path, "Source 3\n").unwrap();
+    assert!(cli(root, &check, 2).contains("append-only"));
 }

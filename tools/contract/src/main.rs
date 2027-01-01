@@ -1,6 +1,7 @@
 //! Host driver for compiled publication snapshots and compatibility checks.
 #![forbid(unsafe_code)]
 
+mod assign;
 mod compare;
 mod history;
 mod model;
@@ -13,15 +14,39 @@ use wire::{codec, json};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Collect explicit roots, rejecting collisions before accessing history.
+#[cfg(feature = "publisher")]
 fn catalog() -> Result<BTreeMap<String, Snapshot>> {
     let mut roots = BTreeMap::new();
+    let mut owners = BTreeMap::new();
     for d in contract_fixture::catalog() {
+        for ty in d
+            .graph
+            .types()
+            .filter(|ty| ty.kind() == published::schema::Kind::Struct)
+        {
+            let definition = ty.definition();
+            if owners
+                .insert(definition.owner(), definition.id())
+                .is_some_and(|old| old != definition.id())
+            {
+                return Err(format!(
+                    "ambiguous owner {}, set #[schema(owner = ...)]",
+                    definition.owner()
+                )
+                .into());
+            }
+        }
         let s = Snapshot::export(&d)?;
         if roots.insert(s.name.clone(), s).is_some() {
             return Err("duplicate published name".into());
         }
     }
     Ok(roots)
+}
+
+#[cfg(not(feature = "publisher"))]
+fn catalog() -> Result<BTreeMap<String, Snapshot>> {
+    Err("enable publisher for check and snapshot".into())
 }
 
 /// Create a snapshot exclusively. Policy remains an explicit review action.
@@ -53,6 +78,11 @@ fn snapshot(s: &Snapshot) -> Result<Report> {
 /// Parse the small command surface. Never infer a review base.
 fn run(args: &[String]) -> Result<Report> {
     history::require_root()?;
+    if let [cmd, file, owner, flag, base] = args {
+        if cmd == "assign" && flag == "--base" {
+            return assign::run(Path::new(file), owner, base);
+        }
+    }
     let roots = catalog()?;
     match args {
         [cmd, name] if cmd == "snapshot" => snapshot(roots.get(name).ok_or("unknown publication")?),
@@ -62,7 +92,7 @@ fn run(args: &[String]) -> Result<Report> {
             history::check(base, &roots, !rest.is_empty())
         }
         _ => Err(
-            "usage: contract check --base REV [--publish] [--json] | contract snapshot NAME".into(),
+            "usage: contract check --base REV [--publish] [--json] | contract snapshot NAME | contract assign FILE OWNER --base REV".into(),
         ),
     }
 }

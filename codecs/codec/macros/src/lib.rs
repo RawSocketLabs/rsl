@@ -51,7 +51,7 @@ fn policy(field: &mut syn::Field) -> Result<Policy> {
     })
 }
 
-fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
+fn declaration(args: TokenStream, input: TokenStream) -> Result<DeriveInput> {
     let format: syn::Ident = syn::parse(args)?;
     if format != "json" {
         return Err(Error::new_spanned(
@@ -59,7 +59,7 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
             "only #[codec(json)] is supported",
         ));
     }
-    let mut item: DeriveInput = syn::parse(input)?;
+    let item: DeriveInput = syn::parse(input)?;
     if let Some(attr) = item.attrs.iter().find(|a| {
         a.path()
             .segments
@@ -74,6 +74,10 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
     if let Some(attr) = item.attrs.iter().find(|a| a.path().is_ident("json")) {
         return Err(Error::new_spanned(attr, "place #[json(...)] on a field"));
     }
+    Ok(item)
+}
+fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
+    let mut item = declaration(args, input)?;
     let rt = macro_support::runtime("codec")?;
     // Register metadata even when Schema is imported under an alias or absent.
     item.attrs
@@ -129,16 +133,27 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
         };
         init.extend(quote!(#ident:#resolved,));
     }
+    let mut write = item.generics.clone();
+    for p in write.type_params_mut() {
+        p.bounds.push(syn::parse_quote!(#json::Encode));
+    }
+    let mut read = item.generics.clone();
+    for p in read.type_params_mut() {
+        p.bounds.push(syn::parse_quote!(#json::Decode<'de>));
+    }
+    read.params.insert(0, syn::parse_quote!('de));
+    let (encode, types, clause) = write.split_for_impl();
+    let (decode, _, _) = read.split_for_impl();
     let ty = &item.ident;
     Ok(quote! {
         #item
         #checks
-        impl #json::Encode for #ty {
+        impl #encode #json::Encode for #ty #types #clause {
             fn encode(&self,out:#json::Encoder<'_>)->::core::result::Result<(),#json::EncodeError>{
                 out.object(|object|{#writes ::core::result::Result::Ok(())})
             }
         }
-        impl<'de> #json::Decode<'de> for #ty {
+        impl #decode #json::Decode<'de> for #ty #types #clause {
             fn decode(input:#json::Decoder<'de,'_>)->::core::result::Result<Self,#json::DecodeError>{
                 input.object(|object|{
                     #declarations

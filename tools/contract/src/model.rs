@@ -1,8 +1,9 @@
-//! Snapshot format 1 covers one flat definition per published root.
+//! Preserve format 1 bytes and normalize both formats to indexed type graphs.
 use crate::Result;
+#[cfg(any(test, feature = "publisher"))]
 use published::{
     Descriptor,
-    schema::{Kind, Representation},
+    schema::{Kind, Representation, Type},
 };
 use std::collections::BTreeSet;
 use wire::{codec, json};
@@ -34,7 +35,7 @@ impl<'de, T: json::Decode<'de>> json::Decode<'de> for Nullable<T> {
 /// The published name identifies both the contract and its sole definition.
 #[codec(json)]
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Snapshot {
+struct Flat {
     /// Version of the snapshot grammar.
     pub format: u32,
 
@@ -87,104 +88,299 @@ pub(crate) fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+/// A concrete use. All references index the owning snapshot, root first.
+#[codec(json)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Node {
+    /// Stable declaration key for records, empty for primitives and sequences.
+    pub owner: String,
+
+    /// Nonzero for scalar leaves.
+    pub unsigned: u32,
+
+    /// Sequences have exactly one argument, the element.
+    pub sequence: bool,
+
+    /// Concrete generic arguments in parameter order.
+    pub arguments: Vec<u32>,
+
+    /// Field uses in ID order.
+    pub fields: Vec<Edge>,
+
+    /// Resolved mapping in wire order.
+    pub json: Nullable<Vec<Member>>,
+}
+
+/// A scoped field reference.
+#[codec(json)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Edge {
+    /// Owner-local identity.
+    pub id: u32,
+
+    /// Index of the concrete field type.
+    pub target: u32,
+
+    /// Unit on this use.
+    pub unit: Nullable<String>,
+}
+
+/// One publication graph. Graph-local compiler IDs never enter this file.
+#[codec(json)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Snapshot {
+    /// Original snapshot grammar.
+    pub format: u32,
+
+    /// Published root identity.
+    pub name: String,
+
+    /// Release number.
+    pub version: u32,
+
+    /// Reachable types in stable discovery order.
+    pub nodes: Vec<Node>,
+}
+
+impl Node {
+    pub(crate) fn scalar(unsigned: u32) -> Self {
+        Self {
+            owner: String::new(),
+            unsigned,
+            sequence: false,
+            arguments: vec![],
+            fields: vec![],
+            json: Nullable(None),
+        }
+    }
+
+    pub(crate) fn field(&self, id: u32) -> Option<&Edge> {
+        self.fields
+            .binary_search_by_key(&id, |f| f.id)
+            .ok()
+            .map(|i| &self.fields[i])
+    }
+}
+
+/// Intern a reference before expanding children so cycles terminate.
+#[cfg(any(test, feature = "publisher"))]
+fn reference<'a>(queue: &mut Vec<Type<'a>>, ty: Type<'a>) -> Result<u32> {
+    let index = queue
+        .iter()
+        .position(|n| n.id() == ty.id())
+        .unwrap_or_else(|| {
+            queue.push(ty);
+            queue.len() - 1
+        });
+    if index >= 1024 {
+        return Err("schema node budget exceeded".into());
+    }
+    Ok(index.try_into()?)
+}
+
+#[cfg(any(test, feature = "publisher"))]
+fn mapping(ty: Type<'_>) -> Result<Vec<Member>> {
+    let [Representation::Json(fields)] = ty.representations() else {
+        return Err(format!("{} needs a JSON mapping", ty.name()).into());
+    };
+    fields
+        .iter()
+        .map(|m| {
+            Ok(Member {
+                id: ty
+                    .field(m.field)
+                    .and_then(published::schema::Field::id)
+                    .ok_or("missing JSON field ID")?,
+                key: m.key.into(),
+                default: Nullable(m.default),
+            })
+        })
+        .collect()
+}
+
 impl Snapshot {
-    /// Resolve the actual compiled metadata. Never serialize graph-local indices.
+    #[cfg(any(test, feature = "publisher"))]
     pub(crate) fn export(d: &Descriptor) -> Result<Self> {
         let root = d.graph.root();
-        let mut fields = Vec::new();
-        for f in root.fields() {
-            let Kind::Unsigned(unsigned) = f.ty().kind() else {
-                return Err("unsupported logical type".into());
-            };
-            fields.push(Field {
-                id: f.id().ok_or("missing field ID")?,
-                unsigned,
-                unit: Nullable(f.unit().map(str::to_owned)),
-            });
-        }
-        fields.sort_by_key(|f| f.id);
-        let json = match d.covered {
-            [] => None,
-            [Representation::Json(mapping)] => {
-                let mut members = Vec::new();
-                for m in *mapping {
-                    let id = root
-                        .field(m.field)
-                        .and_then(published::schema::Field::id)
-                        .ok_or("unresolved JSON field")?;
-                    members.push(Member {
-                        id,
-                        key: m.key.into(),
-                        default: Nullable(m.default),
-                    });
-                }
-                Some(members)
+        let legacy = !d.alias
+            && root.definition().owner() == d.name
+            && root.arguments().len() == 0
+            && root
+                .fields()
+                .all(|f| matches!(f.ty().kind(), Kind::Unsigned(_)));
+        let mut queue = vec![root];
+        let mut nodes = Vec::new();
+        while let Some(ty) = queue.get(nodes.len()).copied() {
+            let mut node = Node::scalar(0);
+            for arg in ty.arguments() {
+                node.arguments.push(reference(&mut queue, arg)?);
             }
-            _ => return Err("unsupported representation".into()),
-        };
+            match ty.kind() {
+                Kind::Unsigned(bits) => node.unsigned = bits,
+                Kind::Sequence => node.sequence = true,
+                Kind::Struct => {
+                    node.owner = if legacy {
+                        d.name
+                    } else {
+                        ty.definition().owner()
+                    }
+                    .into();
+                    let mut fields: Vec<_> = ty.fields().collect();
+                    fields.sort_by_key(|f| f.id());
+                    for f in fields {
+                        node.fields.push(Edge {
+                            id: f.id().ok_or_else(|| {
+                                format!("{}.{} requires a stable field ID", node.owner, f.name())
+                            })?,
+                            target: reference(&mut queue, f.ty())?,
+                            unit: Nullable(f.unit().map(str::to_owned)),
+                        });
+                    }
+                    if !d.covered.is_empty() {
+                        node.json = Nullable(Some(mapping(ty)?));
+                    }
+                }
+                _ => return Err("unsupported schema kind".into()),
+            }
+            nodes.push(node);
+        }
         let snapshot = Self {
-            format: 1,
+            format: if legacy { 1 } else { 2 },
             name: d.name.into(),
             version: d.version,
-            fields,
-            json: Nullable(json),
+            nodes,
         };
         snapshot.validate()?;
         Ok(snapshot)
     }
 
-    /// Fail closed on unknown formats, dangling IDs and impossible mappings.
+    /// Validate every index before compatibility traversal.
     pub(crate) fn validate(&self) -> Result<()> {
-        if self.format != 1 || self.version == 0 || !valid_name(&self.name) {
-            return Err("invalid name, version or snapshot format".into());
-        }
-        if !self.fields.windows(2).all(|p| p[0].id < p[1].id)
-            || self
-                .fields
-                .iter()
-                .any(|f| !matches!(f.unsigned, 8 | 16 | 32 | 64 | 128))
+        if !matches!(self.format, 1 | 2)
+            || self.version == 0
+            || !valid_name(&self.name)
+            || self.nodes.len() > 1024
+            || self.nodes.first().is_none_or(|n| n.owner.is_empty())
         {
-            return Err("invalid unsigned width or unordered/duplicate IDs".into());
+            return Err("invalid publication root".into());
         }
-        if let Some(json) = &self.json.0 {
-            let mut ids = BTreeSet::new();
-            let mut keys = BTreeSet::new();
-            if json.len() != self.fields.len() {
-                return Err("incomplete JSON mapping".into());
+        let mut reached = BTreeSet::from([0]);
+        for (index, node) in self.nodes.iter().enumerate() {
+            if !reached.contains(&index) {
+                return Err("unreachable snapshot node".into());
             }
-            for m in json {
-                let field = self.field(m.id).ok_or("unknown JSON field ID")?;
-                if !ids.insert(m.id)
-                    || !keys.insert(&m.key)
-                    || m.default
-                        .0
-                        .is_some_and(|n| field.unsigned < 128 && n >= 1u128 << field.unsigned)
-                {
-                    return Err("duplicate JSON binding or out-of-range default".into());
+            for target in node
+                .arguments
+                .iter()
+                .chain(node.fields.iter().map(|f| &f.target))
+            {
+                if *target as usize >= self.nodes.len() {
+                    return Err("dangling type reference".into());
+                }
+                reached.insert(*target as usize);
+            }
+            if node.owner.is_empty() {
+                let shape = if node.sequence {
+                    node.arguments.len() == 1 && node.unsigned == 0
+                } else {
+                    node.arguments.is_empty() && matches!(node.unsigned, 8 | 16 | 32 | 64 | 128)
+                };
+                if !shape || !node.fields.is_empty() || node.json.0.is_some() {
+                    return Err("invalid leaf or sequence".into());
+                }
+                continue;
+            }
+            if !valid_name(&node.owner)
+                || node.sequence
+                || node.unsigned != 0
+                || !node.fields.windows(2).all(|p| p[0].id < p[1].id)
+                || node.json.0.is_some() != self.nodes[0].json.0.is_some()
+            {
+                return Err("invalid record or incomplete mapping".into());
+            }
+            if let Some(json) = &node.json.0 {
+                let mut ids = BTreeSet::new();
+                let mut keys = BTreeSet::new();
+                if json.len() != node.fields.len() {
+                    return Err("incomplete JSON mapping".into());
+                }
+                for m in json {
+                    let f = node.field(m.id).ok_or("unknown JSON field ID")?;
+                    let width = self.nodes[f.target as usize].unsigned;
+                    if !ids.insert(m.id)
+                        || !keys.insert(&m.key)
+                        || m.default
+                            .0
+                            .is_some_and(|n| width == 0 || (width < 128 && n >= 1u128 << width))
+                    {
+                        return Err("invalid JSON binding".into());
+                    }
                 }
             }
         }
         Ok(())
     }
 
-    /// Find a field by stable ID.
-    pub(crate) fn field(&self, id: u32) -> Option<&Field> {
-        self.fields
-            .binary_search_by_key(&id, |f| f.id)
-            .ok()
-            .map(|i| &self.fields[i])
-    }
-
-    /// Canonical bytes include one final newline.
     pub(crate) fn bytes(&self) -> Result<Vec<u8>> {
-        let mut bytes = json::encode(self)?;
+        let mut bytes = if self.format == 1 {
+            let root = &self.nodes[0];
+            let fields = root
+                .fields
+                .iter()
+                .map(|f| Field {
+                    id: f.id,
+                    unit: f.unit.clone(),
+                    unsigned: self.nodes[f.target as usize].unsigned,
+                })
+                .collect();
+            json::encode(&Flat {
+                format: 1,
+                name: self.name.clone(),
+                version: self.version,
+                fields,
+                json: root.json.clone(),
+            })?
+        } else {
+            json::encode(self)?
+        };
         bytes.push(b'\n');
         Ok(bytes)
     }
 
-    /// Reject unknown keys and noncanonical representations by exact re-encoding.
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
-        let s: Self = json::decode(bytes)?;
+        let s = if bytes.starts_with(br#"{"format":1,"#) {
+            let old: Flat = json::decode(bytes)?;
+            let mut root = Node::scalar(0);
+            root.owner.clone_from(&old.name);
+            root.json = old.json;
+            let mut nodes = vec![root];
+            for f in old.fields {
+                if !matches!(f.unsigned, 8 | 16 | 32 | 64 | 128) {
+                    return Err("invalid legacy integer width".into());
+                }
+                let target = nodes
+                    .iter()
+                    .position(|n| n.unsigned == f.unsigned)
+                    .unwrap_or_else(|| {
+                        nodes.push(Node::scalar(f.unsigned));
+                        nodes.len() - 1
+                    })
+                    .try_into()?;
+                nodes[0].fields.push(Edge {
+                    id: f.id,
+                    target,
+                    unit: f.unit,
+                });
+            }
+            Self {
+                format: 1,
+                name: old.name,
+                version: old.version,
+                nodes,
+            }
+        } else {
+            json::decode(bytes)?
+        };
         s.validate()?;
         if s.bytes()? != bytes {
             return Err("noncanonical or unsupported snapshot".into());
@@ -232,6 +428,7 @@ mod tests {
             data.replace("\"format\":1", "\"format\":2"),
             data.replace("\"format\":1", "\"format\":1,\"unknown\":0"),
             data.replace("\"id\":2", "\"id\":1"),
+            data.replace("\"unsigned\":32", "\"unsigned\":0"),
             data.replace("\"unsigned\":32", "\"unsigned\":30"),
             data.replace("\"default\":3", "\"default\":4294967296"),
         ] {

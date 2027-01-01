@@ -1,5 +1,5 @@
 //! Directional compatibility rules, independent of Git and the filesystem.
-use crate::model::Snapshot;
+use crate::model::{Node, Snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 use wire::json;
 
@@ -12,8 +12,8 @@ pub(crate) fn compare(
     let mut errors = Vec::new();
     let mut seen = BTreeSet::new();
     let mut previous = BTreeSet::new();
-    for release in history.values().chain([draft]) {
-        let ids: BTreeSet<_> = release.fields.iter().map(|f| f.id).collect();
+    for release in history.values().chain([draft]).filter(|s| s.format == 1) {
+        let ids: BTreeSet<_> = release.nodes[0].fields.iter().map(|f| f.id).collect();
         for id in ids.difference(&previous) {
             if !seen.insert(*id) {
                 errors.push(format!(
@@ -25,7 +25,7 @@ pub(crate) fn compare(
         previous = ids;
     }
     for old in history.values().filter(|s| supported.contains(&s.version)) {
-        if old.json.0.is_some() && draft.json.0.is_none() {
+        if old.nodes[0].json.0.is_some() && draft.nodes[0].json.0.is_none() {
             errors.push(format!(
                 "{} v{} -> v{}: JSON coverage removed",
                 draft.name, old.version, draft.version
@@ -37,79 +37,127 @@ pub(crate) fn compare(
     errors
 }
 
+fn indices(node: &Node) -> BTreeMap<u32, usize> {
+    node.json
+        .0
+        .iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, m)| (m.id, i))
+        .collect()
+}
+
+fn check_keys(
+    out: &[crate::model::Member],
+    input: &[crate::model::Member],
+    pair: &str,
+    errors: &mut Vec<String>,
+) {
+    let emitted: BTreeMap<_, _> = out.iter().map(|m| (&m.key, m.id)).collect();
+    for m in input {
+        if emitted.get(&m.key).is_some_and(|id| *id != m.id) {
+            errors.push(format!(
+                "{pair} JSON field {} ({}): key assigned to another ID",
+                m.id, m.key
+            ));
+        }
+    }
+}
+
 /// Match by ID before comparing accepted and emitted keys.
 fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
     let pair = format!(
         "{} writer v{} -> reader v{}",
         writer.name, writer.version, reader.version
     );
-    let mappings = writer.json.0.as_ref().zip(reader.json.0.as_ref());
-    let by_id = |s: &Snapshot| {
-        s.json
-            .0
-            .iter()
-            .flatten()
-            .enumerate()
-            .map(|(i, m)| (m.id, i))
-            .collect::<BTreeMap<_, _>>()
-    };
-    let emitted_indices = by_id(writer);
-    let reads = by_id(reader);
-    if let Some((out, input)) = mappings {
-        let emitted: BTreeMap<_, _> = out.iter().map(|m| (&m.key, m.id)).collect();
-        for m in input {
-            if emitted.get(&m.key).is_some_and(|id| *id != m.id) {
-                errors.push(format!(
-                    "{pair} JSON field {} ({}): key assigned to another ID",
-                    m.id, m.key
-                ));
-            }
-        }
-    }
-    for field in &reader.fields {
-        let id = field.id;
-        let json = mappings.map(|(out, input)| {
-            (
-                emitted_indices.get(&id).map(|i| &out[*i]),
-                &input[reads[&id]],
-            )
-        });
-        let Some(source) = writer.field(id) else {
-            if let Some((_, member)) = json {
-                if member.default.0.is_none() {
-                    errors.push(format!(
-                        "{pair} JSON field {id} ({}): required key missing",
-                        member.key
-                    ));
-                }
-            } else {
-                errors.push(format!("{pair} logical field {id}: missing"));
-            }
+    let older = writer.version < reader.version;
+    let flat = writer.format == 1;
+    let mut queue = std::collections::VecDeque::from([(0u32, 0u32, String::new())]);
+    let mut visited = BTreeSet::new();
+    let mut remaining = 100_000usize;
+    while let Some((w, r, path)) = queue.pop_front() {
+        if !visited.insert((w, r)) {
             continue;
+        }
+        let writer = &writer.nodes[w as usize];
+        let reader = &reader.nodes[r as usize];
+        let Some(left) = remaining.checked_sub(reader.fields.len() + writer.fields.len() + 1)
+        else {
+            errors.push(format!("{pair}: comparison budget exhausted"));
+            return;
         };
-        if source.unsigned > field.unsigned {
+        remaining = left;
+        let pair = format!("{pair}{path}");
+        if writer.owner != reader.owner
+            || writer.sequence != reader.sequence
+            || (writer.unsigned == 0) != (reader.unsigned == 0)
+        {
+            errors.push(format!("{pair}: incompatible logical types"));
+            continue;
+        }
+        if writer.unsigned > reader.unsigned {
             errors.push(format!(
-                "{pair} logical field {id}: u{} exceeds u{}",
-                source.unsigned, field.unsigned
+                "{pair}: u{} exceeds u{}",
+                writer.unsigned, reader.unsigned
             ));
         }
-        if source.unit != field.unit {
-            errors.push(format!("{pair} logical field {id}: unit changed"));
+        if writer.sequence {
+            queue.push_back((
+                writer.arguments[0],
+                reader.arguments[0],
+                format!("{path}[]"),
+            ));
         }
-        if let Some((Some(a), b)) = json {
-            if a.key != b.key {
-                errors.push(format!(
-                    "{pair} JSON field {id}: wrote {:?}, expected {:?}",
-                    a.key, b.key
-                ));
+        let mappings = writer.json.0.as_ref().zip(reader.json.0.as_ref());
+        let emitted_indices = indices(writer);
+        let reads = indices(reader);
+        if let Some((out, input)) = mappings {
+            check_keys(out, input, &pair, errors);
+        }
+        for field in &reader.fields {
+            let id = field.id;
+            let json = mappings.map(|(out, input)| {
+                (
+                    emitted_indices.get(&id).map(|i| &out[*i]),
+                    &input[reads[&id]],
+                )
+            });
+            let Some(source) = writer.field(id) else {
+                if let Some((_, member)) = json {
+                    if member.default.0.is_none() {
+                        errors.push(format!(
+                            "{pair} JSON field {id} ({}): required key missing",
+                            member.key
+                        ));
+                    }
+                } else {
+                    errors.push(format!("{pair} logical field {id}: missing"));
+                }
+                continue;
+            };
+            queue.push_back((source.target, field.target, format!("{path}.{id}")));
+            if source.unit != field.unit {
+                errors.push(format!("{pair} logical field {id}: unit changed"));
             }
-            if let (Some(old), Some(new)) = (a.default.0, b.default.0) {
-                if old != new && writer.version < reader.version {
-                    let witness = example(writer, id).unwrap_or_default();
+            if let Some((Some(a), b)) = json {
+                if a.key != b.key {
                     errors.push(format!(
-                        "{pair} JSON field {id} ({}): missing key changes meaning from {old} to {new}. Witness {witness}",
+                        "{pair} JSON field {id}: wrote {:?}, expected {:?}",
+                        a.key, b.key
+                    ));
+                }
+                if let (Some(old), Some(new)) = (a.default.0, b.default.0) {
+                    if old != new && older {
+                        let witness = if flat {
+                            format!(". Witness {}", example(writer, id).unwrap_or_default())
+                        } else {
+                            String::new()
+                        };
+                        errors.push(format!(
+                        "{pair} JSON field {id} ({}): missing key changes meaning from {old} to {new}{witness}",
                         b.key
                     ));
+                    }
                 }
             }
         }
@@ -117,7 +165,7 @@ fn direction(writer: &Snapshot, reader: &Snapshot, errors: &mut Vec<String>) {
 }
 
 /// Construct an input accepted by the old reader with the changed key absent.
-fn example(snapshot: &Snapshot, omit: u32) -> Option<String> {
+fn example(snapshot: &Node, omit: u32) -> Option<String> {
     let mut out = Vec::new();
     let mut members = Vec::new();
     for m in snapshot.json.0.as_ref()?.iter().filter(|m| m.id != omit) {
@@ -131,7 +179,7 @@ fn example(snapshot: &Snapshot, omit: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Field, Member, Nullable};
+    use crate::model::{Edge, Member, Nullable};
 
     fn event() -> Snapshot {
         Snapshot::parse(include_bytes!("../../../contracts/Event/v1.json")).unwrap()
@@ -142,7 +190,7 @@ mod tests {
         let old = event();
         let mut next = old.clone();
         next.version = 2;
-        next.json.0.as_mut().unwrap()[1].default = Nullable(Some(5));
+        next.nodes[0].json.0.as_mut().unwrap()[1].default = Nullable(Some(5));
         let errors = compare(&BTreeMap::from([(1, old)]), &BTreeSet::from([1]), &next);
         assert_eq!(
             errors,
@@ -157,12 +205,13 @@ mod tests {
         let v1 = event();
         let mut v2 = v1.clone();
         v2.version = 2;
-        v2.fields.push(Field {
+        v2.nodes.push(Node::scalar(8));
+        v2.nodes[0].fields.push(Edge {
             id: 3,
-            unsigned: 8,
+            target: 3,
             unit: Nullable(None),
         });
-        v2.json.0.as_mut().unwrap().push(Member {
+        v2.nodes[0].json.0.as_mut().unwrap().push(Member {
             id: 3,
             key: "source".into(),
             default: Nullable(Some(0)),
@@ -174,7 +223,7 @@ mod tests {
         );
         let mut v3 = v2.clone();
         v3.version = 3;
-        v3.json.0.as_mut().unwrap()[2].default = Nullable(None);
+        v3.nodes[0].json.0.as_mut().unwrap()[2].default = Nullable(None);
         history.insert(2, v2);
         assert_eq!(
             compare(&history, &BTreeSet::from([1, 2]), &v3),
@@ -191,8 +240,8 @@ mod tests {
         let mut next = event();
         let mut removed = next.clone();
         removed.version = 2;
-        removed.fields.remove(0);
-        removed.json.0.as_mut().unwrap().remove(0);
+        removed.nodes[0].fields.remove(0);
+        removed.nodes[0].json.0.as_mut().unwrap().remove(0);
         let mut history = BTreeMap::from([(1, event())]);
         assert_eq!(
             compare(&history, &BTreeSet::from([1]), &removed),
@@ -212,18 +261,70 @@ mod tests {
         let history = BTreeMap::from([(1, event())]);
         let supported = BTreeSet::from([1]);
         next.version = 2;
-        next.fields[0].unsigned = 128;
-        next.fields[1].unit = Nullable(Some("ms".into()));
-        next.json.0.as_mut().unwrap()[0].key = "other".into();
+        next.nodes[1].unsigned = 128;
+        next.nodes[0].fields[1].unit = Nullable(Some("ms".into()));
+        next.nodes[0].json.0.as_mut().unwrap()[0].key = "other".into();
         let errors = compare(&history, &supported, &next).join("\n");
         for rule in ["u128 exceeds u64", "unit changed", "wrote"] {
             assert!(errors.contains(rule));
         }
-        next.json = Nullable(None);
+        next.nodes[0].json = Nullable(None);
         assert!(
             compare(&history, &supported, &next)
                 .join("")
                 .contains("coverage removed")
+        );
+    }
+}
+
+#[cfg(test)]
+mod graph_tests {
+    use super::*;
+
+    #[test]
+    fn wider_shared_source_breaks_each_old_reader() {
+        for bytes in [
+            include_bytes!("../../../contracts/BatchEvent/v2.json").as_slice(),
+            include_bytes!("../../../contracts/AlertEvent/v1.json").as_slice(),
+            include_bytes!("../../../contracts/ArchivedBatch/v1.json").as_slice(),
+        ] {
+            let old = Snapshot::parse(bytes).unwrap();
+            let mut draft = old.clone();
+            draft.version += 1;
+            let source = draft.nodes.iter().find(|n| n.owner == "Source").unwrap();
+            let index = source.field(1).unwrap().target as usize;
+            draft.nodes[index].unsigned = 64;
+            let v = old.version;
+            let errors = compare(&BTreeMap::from([(v, old)]), &BTreeSet::from([v]), &draft);
+            assert_eq!(
+                errors,
+                [format!(
+                    "{} writer v{} -> reader v{v}.1.1: u64 exceeds u32",
+                    draft.name, draft.version
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn sibling_after_back_edge_is_still_checked() {
+        let old = Snapshot::parse(include_bytes!("../../../contracts/BatchEvent/v2.json")).unwrap();
+        let mut draft = old.clone();
+        draft.version += 1;
+        let batch = draft.nodes.iter_mut().find(|n| n.owner == "Batch").unwrap();
+        let mut extra = batch.fields[1].clone();
+        extra.id = 3;
+        batch.fields.push(extra);
+        batch.json.0.as_mut().unwrap().push(crate::model::Member {
+            id: 3,
+            key: "required".into(),
+            default: crate::model::Nullable(None),
+        });
+        draft.validate().unwrap();
+        let errors = compare(&BTreeMap::from([(2, old)]), &BTreeSet::from([2]), &draft);
+        assert_eq!(
+            errors,
+            ["BatchEvent writer v2 -> reader v3.2 JSON field 3 (required): required key missing"]
         );
     }
 }

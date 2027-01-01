@@ -5,7 +5,7 @@ use wire::json::{self, ErrorKind};
 
 #[test]
 fn exported_event_matches_wire_behavior() {
-    let [event, delay, local] = catalog();
+    let [event, delay, local, ..] = catalog();
     assert_eq!((event.name, event.version), ("Event", 1));
     let root = event.graph.root();
     let [Representation::Json(fields)] = event.covered else {
@@ -50,4 +50,43 @@ fn exported_event_matches_wire_behavior() {
 #[test]
 fn invalid_publications() {
     trybuild::TestCases::new().compile_fail("tests/ui/*.rs");
+}
+
+#[test]
+fn concrete_uses_and_recursion() {
+    use contract_fixture::{AlertEvent, ArchivedBatch, BatchEvent};
+    #[derive(Schema)]
+    struct Uses {
+        first: BatchEvent,
+        second: AlertEvent,
+        archived: ArchivedBatch,
+    }
+    let data = br#"{"source":{"id":7},"payload":{"children":[],"count":0}}"#;
+    let uses = Uses {
+        first: json::decode(data).unwrap(),
+        second: json::decode(br#"{"source":{"id":1},"payload":9}"#).unwrap(),
+        archived: json::decode(data).unwrap(),
+    };
+    assert_eq!(json::encode(&uses.first).unwrap(), data);
+    assert_eq!(uses.second.payload, 9);
+    assert_eq!(uses.archived.payload.count, 0);
+    let graph = Uses::schema();
+    let root = graph.root();
+    let batch = root.field("first").unwrap().ty();
+    let alert = root.field("second").unwrap().ty();
+    assert_ne!(batch.id(), alert.id());
+    assert_eq!(batch.definition().id(), alert.definition().id());
+    assert_eq!(root.field("archived").unwrap().ty().id(), batch.id());
+    let payload = batch.arguments().next().unwrap();
+    assert_eq!(payload.id(), batch.field("payload").unwrap().ty().id());
+    assert_eq!(
+        payload.id(),
+        payload
+            .field("children")
+            .unwrap()
+            .ty()
+            .element()
+            .unwrap()
+            .id()
+    );
 }

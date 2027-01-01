@@ -47,8 +47,7 @@ pub(crate) fn require_root() -> Result<()> {
     Ok(())
 }
 
-/// Read the base even if the entire working directory was deleted.
-fn baseline(base: &str) -> Result<Catalog> {
+pub(crate) fn resolve(base: &str) -> Result<String> {
     if base.trim().is_empty() {
         return Err("missing comparison base".into());
     }
@@ -58,6 +57,30 @@ fn baseline(base: &str) -> Result<Catalog> {
         "--end-of-options",
         &format!("{base}^{{commit}}"),
     ])?)?;
+    Ok(sha.trim().to_owned())
+}
+
+pub(crate) fn original(file: &Path, sha: &str) -> Result<Option<String>> {
+    let absolute = file.canonicalize()?;
+    let path = absolute
+        .strip_prefix(std::env::current_dir()?)?
+        .to_str()
+        .ok_or("invalid source path")?;
+    let entry = git(&["--literal-pathspecs", "ls-tree", "-z", sha, "--", path])?;
+    if entry.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8(git(&[
+        "cat-file",
+        "blob",
+        &format!("{sha}:{path}"),
+    ])?)?))
+}
+
+/// Read the base even if the entire working directory was deleted.
+fn baseline(base: &str) -> Result<(Catalog, String)> {
+    let sha = resolve(base)?;
+    let mut ledger = String::new();
     let entries = git(&["ls-tree", "-rz", sha.trim(), "--", "contracts"])?;
     let mut catalog = Catalog::new();
     for line in entries.split(|b| *b == 0).filter(|l| !l.is_empty()) {
@@ -71,7 +94,12 @@ fn baseline(base: &str) -> Result<Catalog> {
         let path = path
             .strip_prefix("contracts/")
             .ok_or("invalid history path")?;
-        insert(&mut catalog, path, &git(&["cat-file", "blob", object])?)?;
+        let bytes = git(&["cat-file", "blob", object])?;
+        if path == "retired.txt" {
+            ledger = String::from_utf8(bytes)?;
+        } else {
+            insert(&mut catalog, path, &bytes)?;
+        }
     }
     for (name, h) in &catalog {
         if !h.has_policy
@@ -81,7 +109,7 @@ fn baseline(base: &str) -> Result<Catalog> {
             return Err(format!("{name}: incomplete base history or invalid policy").into());
         }
     }
-    Ok(catalog)
+    Ok((catalog, ledger))
 }
 
 /// Only directories and ordinary files are evidence.
@@ -96,6 +124,9 @@ fn candidate() -> Result<Catalog> {
     }
     for dir in fs::read_dir(root)? {
         let dir = dir?;
+        if dir.file_name() == "retired.txt" && dir.file_type()?.is_file() {
+            continue;
+        }
         if !dir.file_type()?.is_dir() {
             return Err("unexpected contract root file".into());
         }
@@ -171,9 +202,40 @@ pub(crate) fn check(
     drafts: &BTreeMap<String, Snapshot>,
     publish: bool,
 ) -> Result<Report> {
-    let old = baseline(base)?;
+    let (old, ledger) = baseline(base)?;
     let new = candidate()?;
-    reconcile(&old, &new, drafts, publish)
+    let mut report = reconcile(&old, &new, drafts, publish)?;
+    let retired = reservations(&ledger)?;
+    let past = historical(&old);
+    let mut live = BTreeMap::new();
+    for node in drafts
+        .values()
+        .flat_map(|s| &s.nodes)
+        .filter(|n| !n.owner.is_empty())
+    {
+        let ids: BTreeSet<_> = node.fields.iter().map(|f| f.id).collect();
+        if let Some(previous) = live.insert(&node.owner, ids.clone()) {
+            if previous != ids {
+                return Err(format!("{}: inconsistent owner declarations", node.owner).into());
+            }
+            continue;
+        }
+        let reserved = retired.get(&node.owner).cloned().unwrap_or_default();
+        for id in ids.intersection(&reserved) {
+            report
+                .errors
+                .push(format!("{} field {id}: permanently reserved", node.owner));
+        }
+        if let Some(known) = past.get(&node.owner) {
+            for id in known.difference(&ids).filter(|id| !reserved.contains(id)) {
+                report.errors.push(format!(
+                    "{} field {id}: record explicit retirement in contracts/retired.txt",
+                    node.owner
+                ));
+            }
+        }
+    }
+    Ok(report)
 }
 
 /// Validate evidence before allowing support changes to take effect.
@@ -241,7 +303,7 @@ fn reconcile(
         } else if !after.has_policy || (fresh && !after.supported.contains(&draft.version)) {
             return Err(format!("{name}: current version missing from support list").into());
         }
-        if draft.json.0.is_none() {
+        if draft.nodes[0].json.0.is_none() {
             report
                 .notices
                 .push(format!("{name}: logical only, no wire formats covered"));
@@ -260,6 +322,61 @@ fn reconcile(
     Ok(report)
 }
 
+/// IDs remain scoped to a declaration even when a parent stops referring to it.
+type Owners = BTreeMap<String, BTreeSet<u32>>;
+
+fn historical(old: &Catalog) -> Owners {
+    let mut past = Owners::new();
+    for node in old
+        .values()
+        .flat_map(|h| h.releases.values())
+        .flat_map(|s| &s.nodes)
+        .filter(|n| !n.owner.is_empty())
+    {
+        past.entry(node.owner.clone())
+            .or_default()
+            .extend(node.fields.iter().map(|f| f.id));
+    }
+    past
+}
+
+/// Append-only, one owner and decimal ID per line.
+fn reservations(frozen: &str) -> Result<Owners> {
+    let path = Path::new("contracts/retired.txt");
+    let text = if path.try_exists()? {
+        if !path.symlink_metadata()?.is_file() {
+            return Err("expected ordinary retirement ledger".into());
+        }
+        fs::read_to_string(path)?
+    } else {
+        String::new()
+    };
+    if !text.starts_with(frozen) || (!text.is_empty() && !text.ends_with('\n')) {
+        return Err("retirement ledger must be append-only with complete lines".into());
+    }
+    let mut result = Owners::new();
+    for line in text.lines() {
+        let (owner, id) = line.split_once(' ').ok_or("expected OWNER ID")?;
+        if !valid_name(owner)
+            || !result
+                .entry(owner.to_owned())
+                .or_default()
+                .insert(id.parse()?)
+        {
+            return Err("invalid or repeated retirement".into());
+        }
+    }
+    Ok(result)
+}
+
+/// Return all historically allocated IDs and the permanently reserved subset.
+pub(crate) fn assignment(base: &str, owner: &str) -> Result<(BTreeSet<u32>, BTreeSet<u32>)> {
+    let (old, ledger) = baseline(base)?;
+    Ok((
+        historical(&old).remove(owner).unwrap_or_default(),
+        reservations(&ledger)?.remove(owner).unwrap_or_default(),
+    ))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,7 +399,7 @@ mod tests {
                 .contains("missing compiled export")
         );
         let mut changed = frozen["Event"].releases[&1].clone();
-        changed.fields[0].unsigned = 32;
+        changed.nodes[1].unsigned = 32;
         let drafts = BTreeMap::from([("Event".into(), changed)]);
         assert!(
             reconcile(&frozen, &frozen, &drafts, true)

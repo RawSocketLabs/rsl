@@ -43,10 +43,64 @@ pub struct Local {
 
 /// Explicit list of typed publication roots for a host exporter.
 #[must_use]
-pub fn catalog() -> [published::Descriptor; 3] {
+pub fn catalog() -> [published::Descriptor; 6] {
     [
         EventContract::descriptor(),
         DelayContract::descriptor(),
         LocalContract::descriptor(),
+        BatchEventContract::descriptor(),
+        AlertEventContract::descriptor(),
+        ArchivedBatchContract::descriptor(),
     ]
 }
+
+extern crate alloc;
+use alloc::vec::Vec;
+use published::schema::Schema;
+
+/// Shared, unversioned nested definition.
+#[codec(json)]
+#[derive(Schema)]
+pub struct Source {
+    /// Originating device.
+    #[field(id = 1)]
+    pub id: u32,
+}
+
+/// Shared generic declaration.
+#[codec(json)]
+#[derive(Schema)]
+pub struct Envelope<T> {
+    /// Origin shared by all payload types.
+    #[field(id = 1)]
+    pub source: Source,
+
+    /// Resolved per concrete use.
+    #[field(id = 2)]
+    pub payload: T,
+}
+
+/// Recursive batch with a sibling after the cycle.
+#[codec(json)]
+#[derive(Schema)]
+pub struct Batch {
+    /// Nested batches, possibly empty.
+    #[field(id = 1)]
+    pub children: Vec<Self>,
+
+    /// Declared count.
+    #[field(id = 2)]
+    pub count: u16,
+}
+
+/// Independently versioned JSON batch.
+#[contract(version = 2)]
+pub type BatchEvent = Envelope<Batch>;
+
+/// Independently versioned scalar alert.
+#[contract(version = 1)]
+pub type AlertEvent = Envelope<u8>;
+
+/// Same concrete type with a logical-only guarantee.
+#[contract(version = 1, exclude(json))]
+pub type ArchivedBatch = Envelope<Batch>;

@@ -759,6 +759,9 @@ dependencies = [
  "codec",
  "contract",
  "contract-fixture",
+ "macro-support",
+ "proc-macro2",
+ "syn 3.0.9",
  "tempfile",
  "toml_edit",
 ]

@@ -9,7 +9,7 @@ use syn::ext::IdentExt;
 use syn::{DeriveInput, Error, LitInt, LitStr, Result};
 
 /// Describe a named struct. Fields accept optional IDs and units.
-#[proc_macro_derive(Schema, attributes(field, __schema_path))]
+#[proc_macro_derive(Schema, attributes(field, schema, __schema_path))]
 pub fn derive(input: TokenStream) -> TokenStream {
     syn::parse(input)
         .and_then(expand)
@@ -20,7 +20,17 @@ pub fn derive(input: TokenStream) -> TokenStream {
 fn expand(mut input: DeriveInput) -> Result<Tokens> {
     let mut path = None;
     let mut json = false;
+    let mut owner = None;
     for attr in &input.attrs {
+        if attr.path().is_ident("schema") {
+            attr.parse_nested_meta(|m| {
+                if !m.path.is_ident("owner") || owner.is_some() {
+                    return Err(m.error("expected one owner"));
+                }
+                owner = Some(m.value()?.parse::<LitStr>()?);
+                Ok(())
+            })?;
+        }
         if attr.path().is_ident("field") {
             return Err(Error::new_spanned(attr, "place #[field(...)] on a field"));
         }
@@ -45,7 +55,8 @@ fn expand(mut input: DeriveInput) -> Result<Tokens> {
     let runtime = if let Some(path) = path {
         quote!(#path)
     } else {
-        macro_support::runtime("schema")?
+        macro_support::runtime("schema")
+            .or_else(|_| macro_support::runtime("contract").map(|p| quote!(#p::schema)))?
     };
     let mut ids = BTreeMap::new();
     let mut registrations = Tokens::new();
@@ -66,33 +77,32 @@ fn expand(mut input: DeriveInput) -> Result<Tokens> {
         let unit = optional(unit);
         registrations.extend(quote! {fields.field::<#ty>(#label,#id,#unit);});
         if json {
-            let attr = field
-                .attrs
-                .iter()
-                .find(|a| a.path().is_ident("__schema_json"))
-                .ok_or_else(|| Error::new_spanned(field, "missing resolved JSON mapping"))?;
-            let (key, default) = attr.parse_args_with(|s: syn::parse::ParseStream<'_>| {
-                let key = s.parse::<LitStr>()?;
-                let default = if s.is_empty() {
-                    None
-                } else {
-                    s.parse::<syn::Token![,]>()?;
-                    Some(s.parse::<LitInt>()?.base10_parse::<u128>()?)
-                };
-                Ok((key, default))
-            })?;
+            let (key, default) = mapping(field)?;
             let default = optional(default);
             mappings.extend(quote! {#runtime::JsonField{field:#label,key:#key,default:#default},});
         }
     }
     let reps=json.then(||quote!{const REPRESENTATIONS:&'static [#runtime::Representation]=&[#runtime::Representation::Json(&[#mappings])];});
+    let mut arguments = Tokens::new();
+    for p in input.generics.type_params_mut() {
+        p.bounds.push(syn::parse_quote!(#runtime::Schema));
+        let ty = &p.ident;
+        arguments.extend(quote!(fields.argument::<#ty>();));
+    }
+    let (params, types, clause) = input.generics.split_for_impl();
+    let owner = owner.map(|s| quote!(const OWNER:&'static str=#s;));
     let name = input.ident;
     let label = name.unraw().to_string();
     Ok(quote! {
-        impl #runtime::Schema for #name{
+        impl #params #runtime::Schema for #name #types #clause {
+            #owner
+            fn declaration()->::core::any::TypeId{
+                struct Declaration;
+                ::core::any::TypeId::of::<Declaration>()
+            }
             const NAME:&'static str=#label;
             #reps
-            fn describe(fields:&mut #runtime::Fields<'_>){#registrations}
+            fn describe(fields:&mut #runtime::Fields<'_>){#arguments #registrations}
         }
     })
 }
@@ -103,4 +113,22 @@ fn optional<T: quote::ToTokens>(value: Option<T>) -> Tokens {
     } else {
         quote!(::core::option::Option::None)
     }
+}
+
+fn mapping(field: &syn::Field) -> Result<(LitStr, Option<u128>)> {
+    let attr = field
+        .attrs
+        .iter()
+        .find(|a| a.path().is_ident("__schema_json"))
+        .ok_or_else(|| Error::new_spanned(field, "missing resolved JSON mapping"))?;
+    attr.parse_args_with(|s: syn::parse::ParseStream<'_>| {
+        let key = s.parse::<LitStr>()?;
+        let default = if s.is_empty() {
+            None
+        } else {
+            s.parse::<syn::Token![,]>()?;
+            Some(s.parse::<LitInt>()?.base10_parse::<u128>()?)
+        };
+        Ok((key, default))
+    })
 }

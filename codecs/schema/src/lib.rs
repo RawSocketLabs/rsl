@@ -44,6 +44,16 @@ pub trait Schema: Sized + 'static {
     /// Unqualified display name, independent of graph identity.
     const NAME: &'static str;
 
+    /// Stable owner for field numbering.
+    const OWNER: &'static str = Self::NAME;
+
+    /// Declaration identity, shared by every concrete instantiation.
+    #[doc(hidden)]
+    #[must_use]
+    fn declaration() -> TypeId {
+        TypeId::of::<Self>()
+    }
+
     /// Logical category.
     const KIND: Kind = Kind::Struct;
 
@@ -71,6 +81,9 @@ pub enum Kind {
 
     /// An unsigned integer of the given width in bits.
     Unsigned(u32),
+
+    /// Variable-length sequence.
+    Sequence,
 }
 
 macro_rules! unsigned {
@@ -84,6 +97,17 @@ macro_rules! unsigned {
 }
 
 unsigned!(u8, u16, u32, u64, u128);
+
+impl<T: Schema> Schema for Vec<T> {
+    const NAME: &'static str = "Vec";
+    const KIND: Kind = Kind::Sequence;
+    fn declaration() -> TypeId {
+        TypeId::of::<Vec<()>>()
+    }
+    fn describe(fields: &mut Fields<'_>) {
+        fields.argument::<T>();
+    }
+}
 
 /// An opt-in wire mapping. Logical-only schemas have none.
 #[derive(Debug)]
@@ -114,6 +138,12 @@ pub struct NodeId(usize);
 struct Node {
     /// Used only during graph construction.
     identity: TypeId,
+
+    /// Declaration shared across generic arguments.
+    definition: Definition,
+
+    /// Concrete type arguments in parameter order.
+    arguments: Vec<NodeId>,
 
     /// Rust name for display.
     name: &'static str,
@@ -160,6 +190,11 @@ impl Graph {
         let owner = NodeId(self.nodes.len());
         self.nodes.push(Node {
             identity,
+            definition: Definition {
+                identity: T::declaration(),
+                owner: T::OWNER,
+            },
+            arguments: Vec::new(),
             name: T::NAME,
             kind: T::KIND,
             representations: T::REPRESENTATIONS,
@@ -167,6 +202,14 @@ impl Graph {
         });
         T::describe(&mut Fields { graph: self, owner });
         owner
+    }
+
+    /// Reachable concrete uses, with each recursive node visited once.
+    pub fn types(&self) -> impl ExactSizeIterator<Item = Type<'_>> {
+        (0..self.nodes.len()).map(|index| Type {
+            graph: self,
+            id: NodeId(index),
+        })
     }
 
     /// Inspect the type that requested this graph.
@@ -189,6 +232,12 @@ pub struct Fields<'a> {
 }
 
 impl Fields<'_> {
+    /// Register one concrete generic argument in declaration order.
+    pub fn argument<T: Schema>(&mut self) {
+        let id = self.graph.intern::<T>();
+        self.graph.nodes[self.owner.0].arguments.push(id);
+    }
+
     /// Append a field. Manual implementations must keep names and IDs unique
     /// within their struct. The derive checks IDs at compile time.
     pub fn field<T: Schema>(
@@ -207,6 +256,30 @@ impl Fields<'_> {
     }
 }
 
+/// A declaration shared by concrete uses. Its identity is never persisted.
+#[derive(Clone, Copy)]
+pub struct Definition {
+    /// Compiler-local declaration identity.
+    identity: TypeId,
+
+    /// Stable owner key used by publication tools.
+    owner: &'static str,
+}
+
+impl Definition {
+    /// Compare declarations within a schema.
+    #[must_use]
+    pub fn id(self) -> TypeId {
+        self.identity
+    }
+
+    /// Owner of field IDs across published uses.
+    #[must_use]
+    pub fn owner(self) -> &'static str {
+        self.owner
+    }
+}
+
 /// A type handle valid for the lifetime of its graph.
 #[derive(Clone, Copy)]
 pub struct Type<'g> {
@@ -218,6 +291,33 @@ pub struct Type<'g> {
 }
 
 impl<'g> Type<'g> {
+    /// Declaration before substitution.
+    #[must_use]
+    pub fn definition(self) -> Definition {
+        self.graph.nodes[self.id.0].definition
+    }
+
+    /// Concrete arguments in declaration order.
+    pub fn arguments(self) -> impl ExactSizeIterator<Item = Self> {
+        self.graph.nodes[self.id.0]
+            .arguments
+            .iter()
+            .map(move |&id| Self {
+                graph: self.graph,
+                id,
+            })
+    }
+
+    /// Follow a sequence edge without expanding recursive types.
+    #[must_use]
+    pub fn element(self) -> Option<Self> {
+        if self.kind() == Kind::Sequence {
+            self.arguments().next()
+        } else {
+            None
+        }
+    }
+
     /// Graph-local identity of this type.
     #[must_use]
     pub fn id(self) -> NodeId {
