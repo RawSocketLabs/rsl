@@ -177,7 +177,7 @@ fn the_planned_copy_still_checks_source_and_destination() {
 }
 
 /// Two real access units whose timing and framing can be varied independently.
-fn video() -> Strip {
+pub(crate) fn video() -> Strip {
     with_record(|_| {})
 }
 

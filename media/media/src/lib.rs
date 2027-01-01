@@ -123,6 +123,11 @@
 //! segment's exact end time and byte range, and the underlying copy plan.
 //! Serve both files together with byte-range support.
 //!
+//! For whole files per segment, select one H.264 video track from MP4
+//! and use [`Selection::dash`]. Its [`DashPlan`] describes `index.mpd`,
+//! `init.mp4` and `1.m4s`, `2.m4s` and so on. Use [`DashPlan::run`] for a
+//! new directory or [`DashPlan::write`] to supply storage for each file.
+//!
 //! # Convert
 //!
 //! Sound that is stored without loss can become a WAV file, which has the samples as they are, or a FLAC file, which
@@ -300,7 +305,7 @@ mod wav;
 pub use codec::Codec;
 pub use container::Container;
 pub use conversion::Conversion;
-pub use delivery::{Hls, HlsPlan};
+pub use delivery::{Dash, DashPlan, Hls, HlsPlan};
 pub use error::{Action, Error, ErrorKind, Refusal};
 pub use flac::Flac;
 pub use hls;

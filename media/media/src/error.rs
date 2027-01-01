@@ -375,6 +375,14 @@ pub enum ErrorKind {
     )]
     HlsVideos(Vec<u32>),
 
+    /// The source is outside the current single-representation DASH writer.
+    #[error("for DASH select one complete H.264 (avc1) video track from MP4")]
+    DashInput,
+
+    /// The fragment layout cannot be described in a DASH manifest.
+    #[error(transparent)]
+    Manifest(#[from] dash::Error),
+
     /// The segment layout cannot be stated in the media playlist.
     #[error(transparent)]
     Playlist(#[from] hls::Error),
@@ -454,6 +462,14 @@ pub enum Refusal {
     /// The track does not store one supported picture per sample.
     #[error("H.264 delivery needs one progressive picture per sample with fixed parameter sets")]
     TransportPicture,
+
+    /// MP4 samples must cover the segment timeline once in both orders.
+    #[error("DASH needs one constant frame duration with no gaps, cuts or overlapping pictures")]
+    DashTiming,
+
+    /// A segment must begin with a real IDR that also comes first in display order.
+    #[error("DASH needs an IDR picture at each sync sample and no leading pictures in a segment")]
+    DashAccess,
 
     /// Missing, overlapping or damaged packets cannot be copied in sync.
     #[error("the sound cannot be copied with its original timing")]

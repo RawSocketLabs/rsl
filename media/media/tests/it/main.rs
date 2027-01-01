@@ -8,6 +8,7 @@ mod codings;
 mod convert;
 mod cut;
 mod damage;
+mod dash;
 mod describe;
 mod flac;
 mod flac_file;

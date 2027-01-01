@@ -179,6 +179,7 @@ rsl-ebpf-macros = { path = "observability/ebpf-macros", version = "=0.3.0" }
 rawsock = { path = "transports/rawsock", version = "0.1.2", default-features = false }
 deps = { path = "deps", version = "0.1.0", default-features = false }
 cookie = { path = "protocols/application/cookie", version = "0.1.0" }
+dash = { path = "protocols/application/dash", version = "0.1.0" }
 hls = { path = "protocols/application/hls", version = "0.1.0" }
 rtp = { path = "protocols/application/rtp", version = "0.1.0" }
 http1 = { path = "protocols/application/http1", version = "0.1.0" }

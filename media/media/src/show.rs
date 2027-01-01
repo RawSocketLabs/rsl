@@ -59,16 +59,16 @@ impl fmt::Display for Still {
 impl Source {
     /// One line about the whole file.
     fn write_summary(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_summary_as(f, &self.origin().name().to_string_lossy())
+    }
+
+    fn write_summary_as(&self, f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
         let format = self.format();
         let size = Size {
             length: self.length(),
             bytes: Some(self.size()),
         };
-        write!(
-            f,
-            "{}  {format}",
-            Plain(&self.origin().name().to_string_lossy())
-        )?;
+        write!(f, "{}  {format}", Plain(name))?;
         f.write_str(match (format, self.stored()) {
             (Format::Mp4 { fragmented } | Format::QuickTime { fragmented }, _) if fragmented => {
                 ", fragmented"
@@ -306,7 +306,14 @@ impl Origin {
 
 impl<To> fmt::Display for Plan<To> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.result().write_summary(f)?;
+        self.describe_as(f, &self.result().origin().name().to_string_lossy())
+    }
+}
+
+impl<To> Plan<To> {
+    /// A DASH package has a total byte count but no single media filename.
+    pub(crate) fn describe_as(&self, f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
+        self.result().write_summary_as(f, name)?;
         self.result().write_tracks(f)?;
         self.write_origin(f)?;
         // Without a cut, what is hidden is what the source hides too.

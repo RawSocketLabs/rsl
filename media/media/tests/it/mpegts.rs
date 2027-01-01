@@ -3,6 +3,8 @@
 mod elementary;
 mod transport;
 
+pub(crate) use transport::video as avc_track;
+
 use media::media_mpegts::{Error as PacketError, Packet, SectionError};
 use media::media_types::Packing;
 use media::{

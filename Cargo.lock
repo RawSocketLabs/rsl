@@ -2315,6 +2315,7 @@ name = "media"
 version = "0.1.0"
 dependencies = [
  "crypto-legacy",
+ "dash",
  "hls",
  "media-av1",
  "media-flac",

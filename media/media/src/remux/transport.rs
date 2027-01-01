@@ -2,6 +2,7 @@
 //! The prepared bytes live on disk so the plan can be inspected and replayed.
 
 mod avc;
+mod fragments;
 mod segments;
 mod stream;
 mod timing;
@@ -39,6 +40,20 @@ enum Target {
 
     /// Non-interleaved H.264, with one sampling time per access unit.
     Rtp,
+}
+
+/// Keep encrypted or otherwise packed video distinct from a codec mismatch.
+fn check_entry(entry: &Entry, track: u32) -> Result<(), ErrorKind> {
+    match entry.packing {
+        Packing::Whole => {}
+        Packing::Encrypted => return Err(ErrorKind::refused(Some(track), Refusal::Encrypted)),
+        _ => return Err(ErrorKind::refused(Some(track), Refusal::Packed)),
+    }
+    if entry.codec == Code(*b"avc1") {
+        Ok(())
+    } else {
+        Err(ErrorKind::TransportInput)
+    }
 }
 
 /// A checked track and the state needed to visit its pictures in decode order.
@@ -93,24 +108,8 @@ impl<'a> Video<'a> {
         }
         let times = Timing::of(&lane, target).map_err(refused)?;
         let (view, entry) = View::flat_mp4(stored, index, times.setup).map_err(refused)?;
-        match entry.packing {
-            Packing::Whole => {}
-            Packing::Encrypted => return Err(refused(Refusal::Encrypted)),
-            _ => return Err(refused(Refusal::Packed)),
-        }
-        if entry.codec != Code(*b"avc1") {
-            return Err(ErrorKind::TransportInput);
-        }
-        let config = entry.get(Code::AVCC).filter(|_| {
-            entry
-                .atoms
-                .iter()
-                .filter(|atom| atom.code == Code::AVCC)
-                .count()
-                == 1
-        });
-        let record = config.ok_or_else(|| refused(Refusal::Setup("H.264".into())))?;
-        let avc = Avc::new(record, &view, target).map_err(refused)?;
+        check_entry(entry, track)?;
+        let avc = Avc::from_entry(entry, &view, target == Target::Program).map_err(refused)?;
         let (file, moov) = Plan::moov(source, stored)?;
         let input = Input::new(file, source.size(), 1 << 18);
         let mut caveats = losses(source, stored, &moov, &lane, entry);

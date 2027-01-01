@@ -8,10 +8,23 @@ use media_h264::{
 use media_mpegts::AvcAccessUnit;
 use media_picture::Layout;
 
-use super::Target;
+use media_isobmff::{Code, Entry};
+
 use crate::Refusal;
 use crate::input::Input;
 use crate::thumbnail::View;
+
+/// The parts of one checked picture needed for delivery.
+pub(super) struct Picture<'a> {
+    /// Optional access unit delimiter.
+    delimiter: Option<&'a [u8]>,
+
+    /// SEI carrying the buffering period, if any.
+    period: Option<&'a [u8]>,
+
+    /// A complete IDR picture, independent of the file's sync flag.
+    pub(super) random_access: bool,
+}
 
 /// A fixed AVC configuration and one reusable Annex B access unit.
 pub(super) struct Avc<'a> {
@@ -32,7 +45,20 @@ pub(super) struct Avc<'a> {
 }
 
 impl<'a> Avc<'a> {
-    pub(super) fn new(record: &'a [u8], view: &View, target: Target) -> Result<Self, Refusal> {
+    pub(super) fn from_entry(
+        entry: &'a Entry,
+        view: &View,
+        program_clock: bool,
+    ) -> Result<Self, Refusal> {
+        let config = entry.get(Code::AVCC).filter(|_| {
+            entry
+                .atoms
+                .iter()
+                .filter(|atom| atom.code == Code::AVCC)
+                .count()
+                == 1
+        });
+        let record = config.ok_or_else(|| Refusal::Setup("H.264".into()))?;
         let setup = Setup::new(record)?;
         let profile = [record[1], record[2], record[3]];
         if !Self::profile_fields(profile) {
@@ -91,7 +117,7 @@ impl<'a> Avc<'a> {
 
             // The program clock requires timing for this low-delay case.
             //~ models itu-t-h222-0#2.14.1
-            if target == Target::Program
+            if program_clock
                 && vui.is_some_and(|v| v.low_delay_hrd == Some(true) && v.timing.is_none())
             {
                 return Err(Refusal::TransportTiming);
@@ -195,18 +221,12 @@ impl<'a> Avc<'a> {
     /// Check slice headers, including those of multi-slice pictures.
     /// No entropy decoding or motion compensation is needed.
     //~ models itu-t-h264#7.4.1.2
-    pub(super) fn picture(
-        &mut self,
-        sample: &[u8],
-        pts: u64,
-        dts: u64,
-    ) -> Result<AvcAccessUnit<'_>, Refusal> {
-        let units = || Units::sized(sample, self.setup.size_len);
+    pub(super) fn inspect<'s>(&mut self, sample: &'s [u8]) -> Result<Picture<'s>, Refusal> {
         let mut delimiter = None;
         let mut messages = Messages::default();
         let mut previous: Option<Slice> = None;
         let mut filler = false;
-        for unit in units() {
+        for unit in Units::sized(sample, self.setup.size_len) {
             let unit = unit?;
             Self::check(unit.bytes)?;
             match unit.kind {
@@ -271,7 +291,27 @@ impl<'a> Avc<'a> {
         let last = previous.ok_or(Refusal::EmptyFrame)?;
         let random_access = last.idr.is_some();
         let period = messages.check(&last)?;
-        if self.last.is_none() && !random_access {
+        self.last = Some(last);
+        Ok(Picture {
+            delimiter,
+            period,
+            random_access,
+        })
+    }
+
+    pub(super) fn picture(
+        &mut self,
+        sample: &[u8],
+        pts: u64,
+        dts: u64,
+    ) -> Result<AvcAccessUnit<'_>, Refusal> {
+        let first = self.last.is_none();
+        let Picture {
+            delimiter,
+            period,
+            random_access,
+        } = self.inspect(sample)?;
+        if first && !random_access {
             return Err(media_mpegts::MuxError::Start.into());
         }
 
@@ -287,13 +327,12 @@ impl<'a> Avc<'a> {
         if let Some(bytes) = period {
             Self::append(&mut self.bytes, bytes)?;
         }
-        for unit in units() {
+        for unit in Units::sized(sample, self.setup.size_len) {
             let Unit { kind, bytes, .. } = unit?;
             if kind != Kind::Delimiter && Some(bytes) != period {
                 Self::append(&mut self.bytes, bytes)?;
             }
         }
-        self.last = Some(last);
         Ok(AvcAccessUnit {
             bytes: &self.bytes,
             pts,

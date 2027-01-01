@@ -1,4 +1,8 @@
-//! On-demand delivery of one selection as byte ranges in a single media file.
+//! On-demand delivery of one selection as HLS or DASH.
+
+mod dash;
+
+pub use dash::{Dash, DashPlan};
 
 use std::fmt;
 use std::fs;
@@ -260,13 +264,7 @@ impl HlsPlan<Container> {
 impl HlsPlan {
     /// Whether this target has an exclusive directory rename. The output
     /// filesystem must also support it. [`Hls::prepare`] works on all targets.
-    pub const DIRECTORY_OUTPUT: bool = cfg!(any(
-        windows,
-        target_os = "linux",
-        target_os = "android",
-        target_vendor = "apple",
-        target_os = "redox"
-    ));
+    pub const DIRECTORY_OUTPUT: bool = CAN_PUBLISH;
 
     /// Check a destination before reading the input, for example from a pipe.
     /// This does not reserve the name or test write access.
@@ -275,21 +273,7 @@ impl HlsPlan {
     /// If the parent is missing, the path cannot be checked, or anything
     /// already exists at that path, including an empty directory.
     pub fn check_directory(directory: impl AsRef<Path>) -> Result<(), Error> {
-        // Do not follow a dangling symlink just because the path
-        // happened to end in a directory separator.
-        let directory = directory.as_ref().components().as_path();
-        let writing = |kind| Error::new(Action::Write, directory, kind);
-        if directory.as_os_str().is_empty() {
-            return Err(writing(io::Error::from(io::ErrorKind::InvalidInput).into()));
-        }
-        NewFile::check_free(directory).map_err(writing)?;
-        if let Some(parent) = directory
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-        {
-            parent.metadata().map_err(|error| writing(error.into()))?;
-        }
-        Ok(())
+        check_directory(directory.as_ref())
     }
 
     /// Write both files in a temporary directory next to the destination,
@@ -304,84 +288,118 @@ impl HlsPlan {
     pub fn run(&self) -> Result<(), Error> {
         let destination = self.media.result().origin().name();
         let directory = destination.parent().unwrap_or(Path::new("."));
-        Self::check_directory(directory)?;
-        let writing = |error: io::Error| Error::new(Action::Write, directory, error);
-        if !Self::DIRECTORY_OUTPUT {
-            return Err(writing(io::ErrorKind::Unsupported.into()));
-        }
-        let parent = directory.parent().filter(|p| !p.as_os_str().is_empty());
-        let mut builder = tempfile::Builder::new();
-        builder.prefix(".rmedia-").rand_bytes(16);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let staging = builder
-            .tempdir_in(parent.unwrap_or(Path::new(".")))
-            .map_err(writing)?;
-
-        // Keep the working directory private. Only the inner directory
-        // moves, with the usual permissions for a new directory.
-        let package = staging.path().join("package");
-        fs::create_dir(&package).map_err(writing)?;
-        let write_playlist = || {
-            let mut file = fs::File::create_new(package.join(PLAYLIST))?;
-            file.write_all(self.playlist.as_bytes())
-        };
-        write_playlist()
-            .map_err(|error| Error::new(Action::Write, &directory.join(PLAYLIST), error))?;
-        // Finish the copy last so its final source check runs just
-        // before publishing. Both files are closed before the rename.
-        let media = fs::File::create_new(package.join(self.media_name())).map_err(writing)?;
-        self.media.copy(media, destination)?;
-        Self::publish(&package, directory).map_err(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                Error::new(Action::Write, directory, ErrorKind::Exists)
-            } else {
-                writing(error)
-            }
+        stage(directory, |package| {
+            let write_playlist = || {
+                let mut file = fs::File::create_new(package.join(PLAYLIST))?;
+                file.write_all(self.playlist.as_bytes())
+            };
+            write_playlist()
+                .map_err(|error| Error::new(Action::Write, &directory.join(PLAYLIST), error))?;
+            // Finish the copy last so its final source check runs just
+            // before publishing. Both files are closed before the rename.
+            let media = fs::File::create_new(package.join(self.media_name()))
+                .map_err(|error| Error::new(Action::Write, destination, error))?;
+            self.media.copy(media, destination)
         })
     }
+}
 
-    /// The name can be taken at any point during the copy. A normal
-    /// rename would replace an existing empty directory on Unix.
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_vendor = "apple",
-        target_os = "redox"
-    ))]
-    fn publish(package: &Path, directory: &Path) -> io::Result<()> {
-        use rustix::fs::{CWD, RenameFlags, renameat_with};
-        use rustix::io::Errno;
+const CAN_PUBLISH: bool = cfg!(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "redox"
+));
 
-        renameat_with(CWD, package, CWD, directory, RenameFlags::NOREPLACE).map_err(|error| {
-            match error {
-                Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP => io::ErrorKind::Unsupported.into(),
-                _ => error.into(),
-            }
-        })
+fn check_directory(directory: &Path) -> Result<(), Error> {
+    // Do not follow a dangling symlink just because the path
+    // happened to end in a directory separator.
+    let directory = directory.components().as_path();
+    let writing = |kind| Error::new(Action::Write, directory, kind);
+    if directory.as_os_str().is_empty() {
+        return Err(writing(io::Error::from(io::ErrorKind::InvalidInput).into()));
     }
-
-    #[cfg(windows)]
-    fn publish(package: &Path, directory: &Path) -> io::Result<()> {
-        // MoveFileExW without MOVEFILE_REPLACE_EXISTING.
-        tempfile::TempPath::try_from_path(package)?
-            .persist_noclobber(directory)
-            .map_err(|failed| failed.error)
+    NewFile::check_free(directory).map_err(writing)?;
+    if let Some(parent) = directory
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        parent.metadata().map_err(|error| writing(error.into()))?;
     }
+    Ok(())
+}
 
-    #[cfg(not(any(
-        windows,
-        target_os = "linux",
-        target_os = "android",
-        target_vendor = "apple",
-        target_os = "redox"
-    )))]
-    fn publish(_package: &Path, _directory: &Path) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
+/// Fill a private directory next to the destination, then publish it
+/// in a single operation without replacing anything already there.
+fn stage(directory: &Path, fill: impl FnOnce(&Path) -> Result<(), Error>) -> Result<(), Error> {
+    check_directory(directory)?;
+    let writing = |error: io::Error| Error::new(Action::Write, directory, error);
+    if !CAN_PUBLISH {
+        return Err(writing(io::ErrorKind::Unsupported.into()));
     }
+    let parent = directory.parent().filter(|p| !p.as_os_str().is_empty());
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".rmedia-").rand_bytes(16);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let staging = builder
+        .tempdir_in(parent.unwrap_or(Path::new(".")))
+        .map_err(writing)?;
+
+    // Keep the working directory private. Only the inner directory
+    // moves, with the usual permissions for a new directory.
+    let package = staging.path().join("package");
+    fs::create_dir(&package).map_err(writing)?;
+    fill(&package)?;
+    publish(&package, directory).map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            Error::new(Action::Write, directory, ErrorKind::Exists)
+        } else {
+            writing(error)
+        }
+    })
+}
+
+/// The name can be taken at any point during the copy. A normal
+/// rename would replace an existing empty directory on Unix.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "redox"
+))]
+fn publish(package: &Path, directory: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use rustix::io::Errno;
+
+    renameat_with(CWD, package, CWD, directory, RenameFlags::NOREPLACE).map_err(|error| match error
+    {
+        Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP => io::ErrorKind::Unsupported.into(),
+        _ => error.into(),
+    })
+}
+
+#[cfg(windows)]
+fn publish(package: &Path, directory: &Path) -> io::Result<()> {
+    // MoveFileExW without MOVEFILE_REPLACE_EXISTING.
+    tempfile::TempPath::try_from_path(package)?
+        .persist_noclobber(directory)
+        .map_err(|failed| failed.error)
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "redox"
+)))]
+fn publish(_package: &Path, _directory: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 impl<To> fmt::Display for HlsPlan<To> {
@@ -422,7 +440,7 @@ mod tests {
         fs::create_dir(&directory).unwrap();
         symlink(&directory, &link).unwrap();
         for target in [&directory, &link] {
-            let error = HlsPlan::publish(&package, target).unwrap_err();
+            let error = publish(&package, target).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
             assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
             assert_eq!(fs::read(package.join(MP4)).unwrap(), b"complete");

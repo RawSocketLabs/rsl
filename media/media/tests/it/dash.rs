@@ -1,0 +1,260 @@
+//! MPD times and byte-for-byte verification of the numbered files.
+
+use std::fs;
+use std::time::Duration;
+
+use media::{DashPlan, ErrorKind, Kind};
+
+use crate::clip::Clip;
+use crate::movie::Movie;
+use crate::mpegts::avc_track;
+
+#[test]
+fn the_offset_accounts_for_the_output_edit_exactly_once() {
+    for (file, offset) in [("talk.mp4", 0), ("talk.frag.mp4", 2002)] {
+        let source = media::open(Clip::path(file)).unwrap();
+        let plan = source
+            .only(Kind::Video)
+            .dash()
+            .segment_duration(Duration::from_secs(1))
+            .prepare()
+            .unwrap();
+        assert_eq!(plan.presentation_time_offset(), offset);
+        assert_eq!(plan.media().tracks(), [0]);
+        assert_eq!(plan.bandwidth(), 25_887);
+        assert_eq!(plan.segments().media.len(), 2);
+        let text = plan.manifest();
+        for expected in [
+            r#"duration="PT2.002000000S""#.to_owned(),
+            r#"frameRate="30000/1001""#.to_owned(),
+            r#"codecs="avc1.640015""#.to_owned(),
+            format!(r#"timescale="30000" presentationTimeOffset="{offset}""#),
+            format!(r#"<S t="{offset}" d="30030" r="1"/>"#),
+        ] {
+            assert!(text.contains(&expected), "{expected}: {text}");
+        }
+        let mut whole = Vec::new();
+        plan.media().write(&mut whole).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let out = folder.path().join("program");
+        let plan = plan.named(&out).unwrap();
+        assert_eq!(plan.directory(), out);
+        assert!(!out.exists());
+        if !DashPlan::DIRECTORY_OUTPUT {
+            continue;
+        }
+        plan.run().unwrap();
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 4);
+        assert_eq!(
+            fs::read_to_string(out.join("index.mpd")).unwrap(),
+            plan.manifest()
+        );
+        let mut bytes = fs::read(out.join("init.mp4")).unwrap();
+        assert_eq!(plan.segments().initialization, 0..bytes.len() as u64);
+        for (i, part) in plan.segments().media.iter().enumerate() {
+            assert_eq!(part.bytes.start, bytes.len() as u64);
+            bytes.extend(fs::read(out.join(format!("{}.m4s", i + 1))).unwrap());
+            assert_eq!(part.bytes.end, bytes.len() as u64);
+            assert_eq!(part.end.clock.ticks_per_second(), 30_000);
+            assert_eq!(part.end.ticks, 30_030 * (i as u64 + 1));
+        }
+        assert_eq!(bytes, whole);
+        assert!(matches!(plan.run().unwrap_err().kind, ErrorKind::Exists));
+    }
+}
+
+#[test]
+fn original_clock_survives_when_90_khz_would_require_rounding() {
+    let mut track = avc_track();
+    track.clock = 24_000;
+    let source = media::spool(&Movie::new(24_000, [track]).clip().0[..]).unwrap();
+    let plan = source.dash().prepare().unwrap();
+    assert_eq!(plan.segments().media[0].end.ticks, 2002);
+    assert!(plan.manifest().contains(r#"frameRate="24000/1001""#));
+    assert!(plan.manifest().contains(r#"timescale="24000""#));
+}
+
+#[test]
+fn selection_must_be_one_complete_clear_primary_video() {
+    let movie = media::open(Clip::path("talk.mp4")).unwrap();
+    for selection in [
+        movie.keep([0, 1]),
+        movie.only(Kind::Audio),
+        movie.only(Kind::Video).range(..Duration::from_secs(1)),
+    ] {
+        assert!(matches!(
+            selection.dash().prepare().unwrap_err().kind,
+            ErrorKind::DashInput
+        ));
+    }
+    for name in ["talk.mkv", "talk.enc.mp4", "turn.mp4"] {
+        let movie = media::open(Clip::path(name)).unwrap();
+        assert!(movie.only(Kind::Video).dash().prepare().is_err(), "{name}");
+    }
+}
+
+#[test]
+fn a_false_sync_sample_cannot_start_an_independent_file() {
+    let track = avc_track().with_keys(&[0, 1]);
+    let source = media::spool(&Movie::new(30_000, [track]).clip().0[..]).unwrap();
+    let result = source.dash().segment_duration(Duration::ZERO).prepare();
+    assert!(matches!(
+        result.unwrap_err().kind,
+        ErrorKind::Refused {
+            track: Some(0),
+            reason: media::Refusal::DashAccess
+        }
+    ));
+}
+
+#[test]
+fn reject_gaps_variable_durations_duplicate_slots_and_trimming() {
+    let mut variable = avc_track();
+    variable.samples[1].duration = 1000;
+    for track in [
+        variable,
+        avc_track().shifted([0, 1]),
+        avc_track().shifted([1001, 0]),
+        avc_track().with_edits(&[[1001, 0, 1 << 16]]),
+    ] {
+        let source = media::spool(&Movie::new(30_000, [track]).clip().0[..]).unwrap();
+        assert!(source.dash().prepare().is_err());
+    }
+}
+
+#[test]
+fn an_existing_name_a_late_arrival_and_a_changed_source_are_safe() {
+    let folder = crate::plan::Folder::with_clip("talk.mp4");
+    let movie = folder.open("talk.mp4");
+    let out = folder.path("out");
+    let plan = movie.only(Kind::Video).dash().plan(&out).unwrap();
+    let other = folder.path("other");
+    let stale = movie.only(Kind::Video).dash().plan(&other).unwrap();
+    fs::create_dir(&out).unwrap();
+    assert!(matches!(
+        DashPlan::check_directory(&out).unwrap_err().kind,
+        ErrorKind::Exists
+    ));
+    assert!(matches!(plan.run().unwrap_err().kind, ErrorKind::Exists));
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+    if DashPlan::DIRECTORY_OUTPUT {
+        fs::write(folder.path("talk.mp4"), b"changed").unwrap();
+        assert!(matches!(stale.run().unwrap_err().kind, ErrorKind::Changed));
+        assert_eq!(folder.names(), ["out", "talk.mp4"]);
+    }
+}
+
+#[test]
+fn do_not_retry_a_failed_file_or_publish_the_manifest() {
+    let movie = media::open(Clip::path("talk.mp4")).unwrap();
+    let plan = movie
+        .only(Kind::Video)
+        .dash()
+        .segment_duration(Duration::ZERO)
+        .prepare()
+        .unwrap();
+    let mut names = Vec::new();
+    let error = plan
+        .write(|name| {
+            names.push(name.to_owned());
+            if names.len() == 2 {
+                return Err(std::io::Error::other("cannot open the first segment"));
+            }
+            Ok(std::io::sink())
+        })
+        .unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::Io(_)));
+    assert_eq!(error.path, std::path::Path::new("1.m4s"));
+    assert_eq!(names, ["init.mp4", "1.m4s"]);
+}
+
+#[test]
+fn each_output_accepts_short_writes_and_closes_before_the_next() {
+    use std::cell::{Cell, RefCell};
+    use std::io::{self, Write};
+
+    /// One open object in storage that consumes no more than 37 bytes at once.
+    struct Object<'a> {
+        open: &'a Cell<bool>,
+        bytes: &'a RefCell<Vec<u8>>,
+        flushed: bool,
+    }
+
+    impl Write for Object<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let count = bytes.len().min(37);
+            self.bytes.borrow_mut().extend_from_slice(&bytes[..count]);
+            self.flushed = false;
+            Ok(count)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushed = true;
+            Ok(())
+        }
+    }
+
+    impl Drop for Object<'_> {
+        fn drop(&mut self) {
+            assert!(self.flushed);
+            self.open.set(false);
+        }
+    }
+
+    let movie = media::spool(&Clip::load("talk.mp4").0[..]).unwrap();
+    let plan = movie
+        .only(Kind::Video)
+        .dash()
+        .segment_duration(Duration::from_secs(1))
+        .prepare()
+        .unwrap();
+    let mut expected = Vec::new();
+    plan.media().write(&mut expected).unwrap();
+    expected.extend_from_slice(plan.manifest().as_bytes());
+
+    let open = Cell::new(false);
+    let bytes = RefCell::new(Vec::new());
+    let mut names = Vec::new();
+    plan.write(|name| {
+        assert!(!open.replace(true));
+        names.push(name.to_owned());
+        Ok(Object {
+            open: &open,
+            bytes: &bytes,
+            flushed: false,
+        })
+    })
+    .unwrap();
+    assert!(!open.get());
+    assert_eq!(names, ["init.mp4", "1.m4s", "2.m4s", "index.mpd"]);
+    assert_eq!(bytes.into_inner(), expected);
+}
+
+#[test]
+fn failed_media_flush_never_opens_the_next_writer() {
+    use std::io::{self, Write};
+
+    /// A writer that reports storage failure only on flush.
+    struct Full;
+    impl Write for Full {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+    }
+
+    let movie = media::open(Clip::path("talk.mp4")).unwrap();
+    let plan = movie.only(Kind::Video).dash().prepare().unwrap();
+    let mut names = Vec::new();
+    let error = plan
+        .write(|name| {
+            names.push(name.to_owned());
+            Ok(Full)
+        })
+        .unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::Io(e) if e.kind() == io::ErrorKind::StorageFull));
+    assert_eq!(error.path, std::path::Path::new("init.mp4"));
+    assert_eq!(names, ["init.mp4"]);
+}

@@ -815,6 +815,24 @@ impl<To> Plan<To> {
         &self.caveats
     }
 
+    /// Inspect the planned bytes, keeping the original source check around
+    /// any reads, including a failed inspection.
+    pub(crate) fn inspect_output<T>(
+        &self,
+        inspect: impl FnOnce(&mut Input<'_>) -> Result<T, ErrorKind>,
+    ) -> Result<T, ErrorKind> {
+        let source = self.from.open()?;
+        let (data, original) = match &self.prepared {
+            Some(samples) => (samples.read(), Some(source)),
+            None => (source, None),
+        };
+        let mut input = Input::planned(&self.output, data)?;
+        let result = inspect(&mut input);
+        self.from
+            .check(original.as_ref().unwrap_or_else(|| input.reading()))?;
+        result
+    }
+
     /// Writes the whole file to `out`, which errors call `to`.
     pub(crate) fn copy(&self, out: impl Write, to: &Path) -> Result<(), Error> {
         self.output

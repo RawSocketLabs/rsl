@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 crypto-legacy = { workspace = true }
+dash = { workspace = true }
 hls = { workspace = true }
 media-av1 = { workspace = true }
 media-flac = { workspace = true }

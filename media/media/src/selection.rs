@@ -238,6 +238,12 @@ impl Source {
         self.all().convert_as(container)
     }
 
+    /// Package one complete AVC track as numbered DASH segments.
+    /// See [`Dash`](crate::Dash) for an example.
+    pub fn dash(&self) -> crate::Dash<'_> {
+        self.all().dash()
+    }
+
     /// Package the tracks as on-demand HLS without re-encoding.
     /// See [`Hls`](crate::Hls) for an example.
     pub fn hls(&self) -> crate::Hls<'_> {
@@ -336,6 +342,11 @@ impl<'a> Selection<'a> {
     /// As for [`convert`](Self::convert), except for what is about the name.
     pub fn convert_as(&self, container: Container) -> Result<Conversion<Container>, Error> {
         Conversion::new(self, container)
+    }
+
+    /// Package the selected AVC track as a static DASH presentation.
+    pub fn dash(&self) -> crate::Dash<'a> {
+        crate::Dash::new(self.clone())
     }
 
     /// Package the selected tracks and time range as on-demand HLS.
