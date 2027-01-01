@@ -639,8 +639,9 @@ it on the movie timeline. The sender refuses conflicting movie, fragment,
 track or media durations, encryption signals and auxiliary sample data. It
 also refuses metadata outside `moov` and any `iTunSMPB` marker inside it,
 even if unrelated to the selected track. Each frame must fit inside one media
-data box. The reader can verify up to 65,536 nonempty boxes. It checks the
-setup and timing without decoding audio.
+data box. The combined payload must fit in the file’s media data. The reader
+can verify up to 65,536 nonempty boxes. It checks the setup and timing
+without decoding audio.
 
 The payload contains one raw frame without ADTS. The 13-bit size field caps
 frames at 8191 bytes. Each must fit the datagram budget after 16 bytes of headers.
