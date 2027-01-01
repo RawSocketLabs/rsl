@@ -434,11 +434,20 @@ field IDs, generics and diagnostics where the rules match. Separate macro
 invocations still parse their inputs separately even if they share a library.
 Keep contract publication and alias identity outside the format parsers.
 
-**Open.** Compare automatic cooperation with an explicit codec option.
-Automatic detection must handle renamed derives and contract expansion.
-An explicit option adds a second place to request metadata. A missing
-mapping must be diagnosed when promised by a contract. Sharing a single
-macro package alone does not solve expansion order or name resolution.
+**Decision.** To inspect an existing XML type, add only `#[derive(Schema)]`
+below `#[xml]`. Keep `#[xml(attribute)]` on the field. The schema must report
+both `id: u32` and its attribute mapping without a second opt-in.
+
+**Import probe.** A scratch attribute immediately before the real XML macro
+saw `Schema`, `renamed::Schema` and `Describe` exactly as written. All three
+invoked the same diagnostic derive after XML expansion. Matching the final
+path segment alone misses `use …::Schema as Describe` and cannot establish
+the identity of an unrelated derive named `Schema`. This tested token
+visibility, not automatic mapping generation.
+
+**Open.** Explore `#[xml(schema)]` with `#[derive(Describe)]` as an explicit
+fallback for a renamed derive. Test contract expansion separately. Diagnose
+any missing mapping promised by a contract.
 
 ## Where the field walk happens
 
