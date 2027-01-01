@@ -188,7 +188,9 @@ impl<'a> AacTrack<'a> {
         }
         let (before, after) = Self::timing(stored, &lane, first.setup, audio.duration)?;
         let audible = packets * u64::from(AacStream::FRAME_SAMPLES) - before - after;
-        Self::presentation(stored, audio.presentation_duration, audible, setup.rate)?;
+        if !stored.covers_presentation(audio, audible) {
+            return Err(ErrorKind::AacPresentation);
+        }
         if stored.other_metadata {
             return Err(ErrorKind::AacGapless);
         }
@@ -247,34 +249,6 @@ impl<'a> AacTrack<'a> {
     pub(crate) fn audible(&self) -> Span {
         let ticks = self.packets * u64::from(AacStream::FRAME_SAMPLES) - self.before - self.after;
         Span::new(ticks, self.lane.clock())
-    }
-
-    /// Movie and track headers can independently limit playback. A longer
-    /// interval also indicates missing samples unless another track can
-    /// account for it. Permit rounding up to the next movie tick.
-    fn presentation(
-        stored: &Mp4,
-        track: Option<u64>,
-        audible: u64,
-        rate: u32,
-    ) -> Result<(), ErrorKind> {
-        let movie = &stored.movie;
-        let only = stored.tracks.len() == 1;
-        let span = u128::from(audible) * u128::from(movie.clock.ticks_per_second());
-        let rate = u128::from(rate);
-        for (duration, exact) in [
-            (movie.duration, only),
-            (movie.fragment_duration, only),
-            (track, true),
-        ] {
-            if let Some(ticks @ 1..) = duration {
-                let end = u128::from(ticks) * rate;
-                if end < span || (exact && end - span >= rate) {
-                    return Err(ErrorKind::AacPresentation);
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Keep decoding and playback extents separate. A short last sample

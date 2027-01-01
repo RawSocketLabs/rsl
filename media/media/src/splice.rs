@@ -54,6 +54,12 @@ pub(crate) struct Finish<T> {
 }
 
 impl<T> Finish<T> {
+    /// Ordinary fragment copies can snap boundaries to a leading video.
+    /// DASH already selected and checked one complete AVC or AAC track.
+    pub(crate) fn fit_fragments(&self, fragments: Option<Duration>) -> bool {
+        fragments.is_some() && self.manifest_shift.is_none()
+    }
+
     fn build(self, index: Index) -> Result<(Written, T), ErrorKind> {
         (self.write)(index).map_err(|why| ErrorKind::refused(None, why))
     }
@@ -352,7 +358,7 @@ impl<'a> Splice<'a> {
         finish: Finish<T>,
     ) -> Result<(Spliced, T), ErrorKind> {
         let mut caveats = Vec::new();
-        let fit_fragments = fragments.is_some() && finish.manifest_shift.is_none();
+        let fit_fragments = finish.fit_fragments(fragments);
         let (parts, origin, cut) = if fit_fragments {
             self.parts_in_fragments(indices, cut, &mut caveats)?
         } else {

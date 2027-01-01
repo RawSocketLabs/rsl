@@ -50,6 +50,28 @@ impl Mp4 {
     /// At most one MiB of byte ranges for checking packet destinations.
     const MAX_MEDIA_RANGES: usize = 65_536;
 
+    /// Check a complete track starting at movie time zero. Its duration
+    /// can round up to the next movie tick. Other tracks can extend the
+    /// movie, but neither header may shorten the presentation.
+    pub(crate) fn covers_presentation(&self, track: &Mp4Track, ticks: u64) -> bool {
+        let only = self.tracks.len() == 1;
+        let span = u128::from(ticks) * u128::from(self.movie.clock.ticks_per_second());
+        let rate = u128::from(track.timing.clock.ticks_per_second());
+        for (duration, exact) in [
+            (self.movie.duration, only),
+            (self.movie.fragment_duration, only),
+            (track.presentation_duration, true),
+        ] {
+            if let Some(ticks @ 1..) = duration {
+                let end = u128::from(ticks) * rate;
+                if end < span || (exact && end - span >= rate) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Count samples for clear delivery. The entry alone does not tell
     /// us about protection information on the track or its fragments.
     pub(crate) fn clear_sample_count(&self, track: u32) -> Result<u64, ErrorKind> {

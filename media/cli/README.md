@@ -481,7 +481,9 @@ samples, tick 3,208 falls at exactly the same instant as the first picture. The 
 maps that instant to zero. Original audio and video must already start together.
 Even with audio alone, the first coded timestamp can be nonzero. The packager chooses
 an origin that also clips to the intended sample on nanosecond player clocks.
-The shorter track sets the end of the Period. Both final frames must still overlap it.
+In a paired presentation, a declared video duration must agree with the pictures.
+The track header may round up to the next movie tick. The shorter track sets the
+end of the Period. Both final frames must still overlap it.
 
 The two audio files cover 97,024 ticks. Only 96,000 samples per channel play in the
 two-second Period. The files contain the whole compressed frames, including priming

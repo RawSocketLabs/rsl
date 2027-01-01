@@ -130,6 +130,11 @@ impl Selection<'_> {
             if times.offset != 0 || times.present < times.decode || !track.enabled {
                 return Err(ErrorKind::DashStart);
             }
+            if track.duration.is_some_and(|n| n != 0 && n != times.total)
+                || !movie.covers_presentation(track, times.total)
+            {
+                return Err(refused(Refusal::DashTiming));
+            }
             let lead = Span::new(times.present.abs_diff(times.decode), timing.clock);
             let (picture, first) = common_start(lead, priming)?;
             (

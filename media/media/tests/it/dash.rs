@@ -461,6 +461,46 @@ fn audio_alone_keeps_priming_and_exposes_the_audible_interval() {
 }
 
 #[test]
+fn paired_video_headers_must_cover_the_pictures_on_their_own_clocks() {
+    let prepare = |presentation: u32, media: u32| {
+        let audio = aac(&[1024, 1024, 1024, 131]);
+        let clip = Movie::new(1000, [avc_track(), audio])
+            .clip()
+            .rewrite(&[b"moov", b"trak", b"tkhd"], |body| {
+                body[20..24].copy_from_slice(&presentation.to_be_bytes());
+            })
+            .rewrite(&[b"moov", b"trak", b"mdia", b"mdhd"], |body| {
+                body[16..20].copy_from_slice(&media.to_be_bytes());
+            });
+        media::spool(&clip.0[..]).unwrap().dash().prepare()
+    };
+
+    // The two pictures cover 2002 ticks at 30 kHz, rounded up to 67 ms.
+    for (track, media) in [(67, 2002), (0, 0), (u32::MAX, u32::MAX)] {
+        let plan = prepare(track, media).unwrap();
+        assert_eq!(plan.video().unwrap().playback_span().ticks, 2002);
+    }
+    for (track, media) in [(66, 2002), (68, 2002), (67, 2001), (67, 2003)] {
+        assert!(matches!(
+            prepare(track, media).unwrap_err().kind,
+            ErrorKind::Refused {
+                track: Some(0),
+                reason: media::Refusal::DashTiming
+            }
+        ));
+    }
+
+    // A movie that covers the entire audio but clips two milliseconds of video.
+    let clip = Clip::load("talk.mp4").rewrite(&[b"moov", b"mvhd"], |body| {
+        let rate = u32::from_be_bytes(body[12..16].try_into().unwrap());
+        body[16..20].copy_from_slice(&(2 * rate).to_be_bytes());
+    });
+    let source = media::spool(&clip.0[..]).unwrap();
+    assert!(source.only(Kind::Audio).dash().prepare().is_ok());
+    assert!(source.dash().prepare().is_err());
+}
+
+#[test]
 fn a_shorter_video_can_clip_only_part_of_the_last_audio_frame() {
     let audio = aac(&[1024; 5]).with_edits(&[[16_500, 1024, 1 << 16]]);
     let source = sound_movie(vec![audio, avc_track()]);
