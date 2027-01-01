@@ -883,6 +883,51 @@ fn many_silences_are_summed_up() {
     assert_eq!(caveats[1000], Caveat::More { count: 3 });
 }
 
+/// Two changes in the same frame can leave its CRC unchanged. Rebuild
+/// the frame independently to verify that this is valid verbatim PCM.
+#[test]
+fn two_changed_samples_can_still_make_a_valid_frame() {
+    let file = FlacFile::new();
+    let original = file.counting(1);
+    let mut frames = original.clone();
+    frames[0][37] = 6;
+    frames[0][67] = 18;
+    let mut expected = count(0, 100);
+    expected[13] = 1550;
+    expected[28] = 4637;
+    assert_eq!(frames[0], file.frame(Number::Frame(0), &[&expected]));
+    assert_eq!(
+        &counting_samples(&file, &original, &frames[0])[..100],
+        expected
+    );
+    let (actual, _) = of_clip(&file.of(&frames));
+    assert_eq!(actual, expected);
+}
+
+/// The fixture contains verbatim frames, each with 100 big-endian
+/// samples followed by a two-byte CRC. If the changed bytes encode a
+/// different valid frame at that position, those are now its samples.
+fn counting_samples(file: &FlacFile, frames: &[Vec<u8>], changed: &[u8]) -> Vec<i32> {
+    let mut expected = count(0, file.samples);
+    let altered = changed.chunks_exact(frames[0].len());
+    for (i, (original, frame)) in frames.iter().zip(altered).enumerate() {
+        if original == frame {
+            continue;
+        }
+        let end = frame.len() - 2;
+        let values = frame[end - 200..end].as_chunks::<2>().0;
+        let values: Vec<_> = values
+            .iter()
+            .map(|&v| i32::from(i16::from_be_bytes(v)))
+            .collect();
+        let number = Number::Frame(u32::try_from(i).expect("ten frames"));
+        if frame == file.frame(number, &[&values]) {
+            expected[i * 100..(i + 1) * 100].copy_from_slice(&values);
+        }
+    }
+    expected
+}
+
 proptest! {
     /// Whatever is wrong, there is an answer, and what is written is what was promised. Samples that are there are in
     /// their place.
@@ -893,12 +938,14 @@ proptest! {
         from in 0..1000_u64,
     ) {
         let file = FlacFile::new();
-        let Clip(mut bytes) = file.of(&file.counting(10));
+        let frames = file.counting(10);
+        let Clip(mut bytes) = file.of(&frames);
         for (at, change) in changes {
             // Only frames, and the numbers in their checked headers.
             let at = 42 + at % (bytes.len() - 42);
             bytes[at] = change;
         }
+        let expected = counting_samples(&file, &frames, &bytes[42..]);
         bytes.truncate(cut);
         let folder = Folder::with("clip.flac", &Clip(bytes));
         let source = folder.open("clip.flac");
@@ -912,8 +959,9 @@ proptest! {
         let start = u32::try_from(late.unwrap_or_default().as_millis()).expect("small");
         let start = start + u32::try_from(from).expect("small");
         let samples = written(&conversion).samples();
-        let expected = count(start, u32::try_from(samples.len()).expect("small"));
-        for (sample, expected) in samples.iter().zip(expected) {
+        let start = usize::try_from(start).expect("small");
+        prop_assert!(start + samples.len() <= expected.len());
+        for (sample, &expected) in samples.iter().zip(&expected[start..]) {
             prop_assert!(*sample == expected || *sample == 0);
         }
     }
