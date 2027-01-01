@@ -25,7 +25,7 @@ pub enum SubtitleFormat {
     /// `SubRip`, with numbered cues and commas before milliseconds.
     SubRip,
 
-    /// `WebVTT` with plain cue text. Markup characters are escaped.
+    /// `WebVTT` preserves native markup and escapes literal `S_TEXT/UTF8` text.
     WebVtt,
 }
 

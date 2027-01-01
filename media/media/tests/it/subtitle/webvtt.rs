@@ -122,6 +122,8 @@ fn malformed_globals_and_additions_are_never_silently_discarded() {
         addition(1, b"\n"),
         addition(1, b"\nname"),
         addition(1, b"\nid --> more\n"),
+        addition(1, b"\nid\rNOTE hidden\n"),
+        addition(1, b"size:10%\rname\nNOTE hidden\n"),
         addition(1, b"\nid\nunknown"),
         addition(1, b"align:start align:end\n\n"),
         addition(1, b"line\n\n"),
@@ -140,11 +142,34 @@ fn malformed_globals_and_additions_are_never_silently_discarded() {
 
 #[test]
 fn cue_identifiers_cannot_be_confused_with_block_types() {
-    for id in ["NOTE x", "STYLED", "REGION", "WEBVTT-id", "  "] {
+    for id in [
+        "NOTE x",
+        "STYLED",
+        "REGION",
+        "WEBVTT-id",
+        "\u{feff}WEBVTT-id",
+        "  ",
+    ] {
         let extra = addition(1, format!("\n{id}\n").as_bytes());
         let clip = native(b"WEBVTT", &[with(0, b"words", &extra)]);
         assert_eq!(refused(&clip), Fault::CueId);
     }
+}
+
+#[test]
+fn native_text_keeps_permitted_whitespace_and_annotation_characters() {
+    let clip = native(
+        b"WEBVTT source --> destination\n\nSTYLE\n \t",
+        &[cue(0, 10, b"<v A < B>first\n  \nthird</v>")],
+    );
+    let export = plan(&clip, SubtitleFormat::WebVtt).unwrap();
+    assert_eq!(
+        text(&export),
+        concat!(
+            "WEBVTT source --> destination\n\nSTYLE\n \t\n\n",
+            "00:00:00.000 --> 00:00:00.010\n<v A < B>first\n  \nthird</v>\n\n",
+        )
+    );
 }
 
 #[test]

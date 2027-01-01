@@ -195,10 +195,9 @@ impl Cues {
         let data = self.packing.unpack(stored).ok_or(Fault::Track)?;
         let text = normalized(&data)?;
         let text = text.strip_suffix('\n').unwrap_or(&text);
-        if text
-            .split('\n')
-            .any(|s| s.trim_matches([' ', '\t']).is_empty())
-        {
+        if text.split('\n').any(|s| {
+            s.is_empty() || self.native.is_none() && s.trim_matches([' ', '\t']).is_empty()
+        }) {
             return Err(Fault::Text);
         }
 

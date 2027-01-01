@@ -3,6 +3,7 @@
 
 mod settings;
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use self::settings::Regions;
@@ -34,18 +35,21 @@ impl WebVtt {
         let header = header.trim_end_matches('\n');
         let mut blocks = header.split("\n\n");
         let signature = blocks.next().ok_or(Fault::Header)?;
-        if !keyword(signature, "WEBVTT") || signature.contains('\n') || header.contains("-->") {
+        if !keyword(signature, "WEBVTT") || signature.contains('\n') {
             return Err(Fault::Header);
         }
         let mut regions = Regions::default();
         for block in blocks {
             let block = block.trim_start_matches('\n');
+            if block.contains("-->") {
+                return Err(Fault::Header);
+            }
             if block.is_empty() || note(block) {
                 continue;
             }
             let (kind, body) = block.split_once('\n').ok_or(Fault::Header)?;
             match kind.trim_end_matches([' ', '\t']) {
-                "STYLE" if !body.trim().is_empty() => (),
+                "STYLE" if !body.is_empty() => (),
                 "REGION" if regions.insert(body) => (),
                 _ => return Err(Fault::Header),
             }
@@ -81,11 +85,7 @@ impl WebVtt {
         extra: Option<&[u8]>,
         text: &str,
     ) -> Result<(), Fault> {
-        let data = extra
-            .map(normalized)
-            .transpose()
-            .map_err(|_| Fault::Addition)?;
-        let fields = Fields::read(data.as_deref())?;
+        let fields = Fields::read(extra)?;
         if !self.regions.accepts(fields.settings) {
             return Err(Fault::Addition);
         }
@@ -97,7 +97,7 @@ impl WebVtt {
                 self.header.clear();
             }
             if !fields.comments.is_empty() {
-                out.push_str(fields.comments);
+                out.push_str(&fields.comments);
                 out.push_str("\n\n");
             }
             if !fields.id.is_empty() {
@@ -129,26 +129,39 @@ struct Fields<'a> {
     id: &'a str,
 
     /// NOTE blocks belong to the following cue.
-    comments: &'a str,
+    comments: Cow<'a, str>,
 }
 
 impl<'a> Fields<'a> {
-    fn read(data: Option<&'a str>) -> Result<Self, Fault> {
+    fn read(data: Option<&'a [u8]>) -> Result<Self, Fault> {
         let Some(data) = data else {
             return Ok(Self::default());
         };
+        // Only LF separates the two fields. Keep a CRLF pair together,
+        // but a bare CR cannot move part of an ID into a NOTE block.
+        let data = std::str::from_utf8(data).map_err(|_| Fault::Addition)?;
         let (settings, rest) = data.split_once('\n').ok_or(Fault::Addition)?;
         let (id, comments) = rest.split_once('\n').ok_or(Fault::Addition)?;
-        let comments = comments.trim_end_matches('\n');
-        if data.contains("-->") || !comments.is_empty() && !comments.split("\n\n").all(note) {
+        let settings = settings.strip_suffix('\r').unwrap_or(settings);
+        let id = id.strip_suffix('\r').unwrap_or(id);
+        let comments = normalized(comments.trim_end_matches(['\r', '\n']).as_bytes())
+            .map_err(|_| Fault::Addition)?;
+        if data.contains("-->")
+            || data.contains('\0')
+            || settings.contains('\r')
+            || id.contains('\r')
+            || !comments.is_empty() && !comments.split("\n\n").all(note)
+        {
             return Err(Fault::Addition);
         }
+
         // Some demuxers skip entire blocks whose ID begins with a keyword.
+        let prefix = id.trim_start_matches('\u{feff}');
         if !id.is_empty()
-            && (id.trim().is_empty()
+            && (prefix.trim().is_empty()
                 || ["NOTE", "STYLE", "REGION", "WEBVTT"]
                     .iter()
-                    .any(|prefix| id.starts_with(prefix)))
+                    .any(|name| prefix.starts_with(name)))
         {
             return Err(Fault::CueId);
         }
@@ -181,7 +194,10 @@ fn payload(out: &mut String, timing: &Timing, mut text: &str) -> Result<(), Faul
     let mut previous = timing.source.start;
     while let Some((before, rest)) = text.split_once('<') {
         let (tag, after) = rest.split_once('>').ok_or(Fault::WebVttText)?;
-        if tag.is_empty() || tag.contains('<') {
+        // A voice annotation may itself contain '<'. It does not start
+        // another tag until the current annotation has ended.
+        let name = tag.split([' ', '\t', '\n']).next().unwrap_or_default();
+        if name.is_empty() || name.contains('<') {
             return Err(Fault::WebVttText);
         }
         if timing.output.is_some() {
