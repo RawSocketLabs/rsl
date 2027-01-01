@@ -76,8 +76,9 @@ pub(crate) struct TrackHeader {
 
     pub(crate) id: u32,
 
-    #[br(temp, pad_before = 4u32.bytes(), ctx { version })]
-    _duration: Word,
+    /// Presentation duration in the movie clock.
+    #[br(pad_before = 4u32.bytes(), ctx { version })]
+    pub(crate) duration: Word,
 
     /// After layer, group and volume.
     #[br(pad_before = 16u32.bytes())]

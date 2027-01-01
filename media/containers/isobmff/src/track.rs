@@ -53,6 +53,10 @@ pub struct Track {
     /// counted.
     pub duration: Option<u64>,
 
+    /// Duration after edits in ticks of the [movie clock](Movie::clock),
+    /// as stored in `tkhd`. Zero is retained. All bits set gives `None`.
+    pub presentation_duration: Option<u64>,
+
     /// Clock, edits and packing. The packing is `Unknown` if entries differ in it.
     pub timing: Timing,
 
@@ -266,6 +270,7 @@ impl Track {
             matrix: matrix(&header.matrix),
             entries,
             duration: media.duration.known(),
+            presentation_duration: header.duration.known(),
             timing,
             atom: trak.atom.clone(),
             other: notes.take_other(),
