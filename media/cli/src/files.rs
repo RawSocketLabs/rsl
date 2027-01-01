@@ -199,15 +199,16 @@ impl Place {
         self.same_file(Files::out())
     }
 
-    /// Only a regular file can be the destination of an accidental append.
-    pub(crate) fn stderr_is_file() -> bool {
+    /// A regular file, or a descriptor we cannot identify, cannot safely
+    /// receive diagnostics when the request paths are unknown.
+    pub(crate) fn stderr_may_be_file() -> bool {
         #[cfg(unix)]
         {
             io::stderr()
                 .as_fd()
                 .try_clone_to_owned()
                 .and_then(|fd| File::from(fd).metadata())
-                .is_ok_and(|metadata| metadata.is_file())
+                .map_or(true, |metadata| metadata.is_file())
         }
         #[cfg(not(unix))]
         false

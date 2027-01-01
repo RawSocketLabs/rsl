@@ -555,6 +555,13 @@ fn diagnostics_to_files_require_identifiable_independent_paths() {
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(output.stdout, b"");
     };
+    // If the plan itself cannot be read, neither request path is known.
+    run_with_errors(&destination);
+    assert_eq!(fs::read(&destination).unwrap(), b"keep");
+    let (_, error, status) = run_in(&folder, &["run", "job.json"]);
+    assert_eq!(status, Some(1));
+    assert_ne!(error, "");
+
     let name = &plan["request"]["destination"];
     fs::write(
         &path,

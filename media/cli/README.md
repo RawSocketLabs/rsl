@@ -61,8 +61,8 @@ paths in the plan, so you can run them from another directory.
 
 Keep both output streams separate from the plan, source and destination.
 On Unix, replay exits with status 1 without writing to standard error if
-it points at one of those files. If a broken plan leaves either path
-unclear, replay also withholds the diagnostic from any regular file.
+it points at one of those files. If replay cannot read the plan or either
+path is unclear, it also withholds the diagnostic from any regular file.
 Use a terminal or pipe to see it. Shell truncation cannot be undone.
 
 Only run plans you trust. Read `request.input`, `request.destination` and

@@ -52,7 +52,11 @@ impl Run {
         if plan.is_stderr() {
             return Ok(ExitCode::FAILURE);
         }
-        let bytes = read_plan(&self.file)?;
+        let bytes = match read_plan(&self.file) {
+            Ok(bytes) => bytes,
+            Err(_) if Place::stderr_may_be_file() => return Ok(ExitCode::FAILURE),
+            Err(error) => return Err(error),
+        };
         let document = match Document::parse(&bytes) {
             Ok(document) => document,
             Err(_) if redirects_error(&bytes) => return Ok(ExitCode::FAILURE),
@@ -106,7 +110,7 @@ fn redirects_error(bytes: &[u8]) -> bool {
         destination: PathBuf,
     }
 
-    if !Place::stderr_is_file() {
+    if !Place::stderr_may_be_file() {
         return false;
     }
     let Ok(Envelope { request }) = serde_json::from_slice(bytes) else {
