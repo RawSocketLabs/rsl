@@ -28,7 +28,9 @@ fn catalog() -> Result<BTreeMap<String, Snapshot>> {
         for ty in d.graph.types().filter(|ty| {
             matches!(
                 ty.kind(),
-                published::schema::Kind::Struct | published::schema::Kind::Enum(_)
+                published::schema::Kind::Struct
+                    | published::schema::Kind::Enum(_)
+                    | published::schema::Kind::Newtype { .. }
             )
         }) {
             let definition = ty.definition();

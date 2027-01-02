@@ -142,11 +142,18 @@ pub struct Update {
 }
 
 /// Stable domain identity with a checked integer conversion.
-#[contract(version = 1)]
+#[contract(version = 2, examples = USER_ID_EXAMPLES)]
 #[codec(via = u64)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, published::schema::TryFrom)]
 #[schema(min = 1)]
 pub struct UserId(u64);
+
+/// Pin the boundary, a normal conversion and the maximum wire value.
+const USER_ID_EXAMPLES: Examples<UserId> = Examples::new()
+    .reject("0")
+    .accept("1", UserId(1))
+    .accept_canonical("7", UserId(7), "7")
+    .accept("18446744073709551615", UserId(u64::MAX));
 
 impl From<UserId> for u64 {
     fn from(value: UserId) -> Self {

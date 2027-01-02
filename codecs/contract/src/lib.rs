@@ -62,13 +62,13 @@ pub enum Example<T> {
     Canonical(&'static str, &'static str),
 }
 
-/// Require the parser to accept these string contents as `expected`.
+/// Require the reader to accept this input as `expected`.
 #[must_use]
 pub const fn accept<T>(input: &'static str, expected: T) -> Example<T> {
     Example::Accept(input, expected)
 }
 
-/// Require the parser to reject these string contents with a conversion error.
+/// Require the reader to reject this input with a conversion error.
 #[must_use]
 pub const fn reject<T>(input: &'static str) -> Example<T> {
     Example::Reject(input)
@@ -83,6 +83,8 @@ pub const fn canonical<T>(input: &'static str, output: &'static str) -> Example<
 
 /// A fixed-capacity list of parser checks, ready to use in `#[contract]`.
 ///
+/// For unsigned conversions, inputs are JSON integer tokens. For external
+/// enums they are unquoted string contents.
 /// Capacity counts checks. An accepted value and its canonical output use two.
 /// Exceeding capacity in a constant fails compilation.
 ///
@@ -184,7 +186,7 @@ impl<T, const N: usize> AsRef<[Example<T>]> for Examples<T, N> {
     }
 }
 
-/// A frozen example with the accepted value encoded as a JSON object.
+/// A frozen example with the expected logical integer or external JSON object.
 pub type ParserExample = Example<String>;
 
 /// Erased operations for a concrete parser. Only the examples enter history.

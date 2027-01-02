@@ -1,14 +1,14 @@
 //! Freeze independent typed expectations and exercise the compiled JSON reader.
-use crate::model::{Nullable, Snapshot};
+use crate::model::{Node, Nullable, Snapshot};
 use wire::codec;
 #[cfg(feature = "publisher")]
 use {crate::Result, published::schema::Type};
 
-/// Raw string contents and the expected external object, or null for rejection.
+/// A string or integer input and its expected meaning, output or rejection.
 #[codec(json)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Example {
-    /// Unescaped input to the parser.
+    /// Unescaped enum string contents or a complete unsigned JSON number.
     pub input: String,
 
     /// True only for byte-exact writer checks. Omitted for original cases.
@@ -18,22 +18,51 @@ pub(crate) struct Example {
     pub expected: Nullable<String>,
 }
 
-/// Each input can promise both a value and exact output. Rejection precludes either.
-pub(crate) fn valid(cases: &[Example]) -> bool {
-    let mut semantic = std::collections::BTreeSet::new();
-    let mut exact = std::collections::BTreeSet::new();
-    !cases.is_empty()
-        && cases
-            .iter()
-            .all(|case| match (case.canonical, case.expected.0.as_deref()) {
-                (None, None) => semantic.insert(&case.input) && exact.insert(&case.input),
-                (None, Some(object)) => object.starts_with('{') && semantic.insert(&case.input),
-                (Some(true), Some(object)) => object.starts_with('{') && exact.insert(&case.input),
-                _ => false,
-            })
+/// The node determines whether the input is a quoted string or a raw integer.
+fn reader(node: &Node) -> Option<&'static str> {
+    node.json.0.as_ref()?;
+    if node.kind.as_deref() == Some("newtype") {
+        Some("TryFrom")
+    } else if node.external.is_some_and(|e| e.from_str) {
+        Some("FromStr")
+    } else {
+        None
+    }
 }
 
-/// Use the declaring enum's examples wherever that owner occurs in the graph.
+/// Each input can promise both a value and exact output. Rejection precludes either.
+pub(crate) fn valid(node: &Node, cases: &[Example]) -> bool {
+    if reader(node).is_none() || cases.is_empty() {
+        return false;
+    }
+    let scalar = node.kind.as_deref() == Some("newtype");
+    let integer = |text: &str, minimum: u128| {
+        wire::json::decode::<u128>(text.as_bytes())
+            .is_ok_and(|n| n >= minimum && (node.unsigned >= 128 || n < 1u128 << node.unsigned))
+    };
+    let mut semantic = std::collections::BTreeSet::new();
+    let mut exact = std::collections::BTreeSet::new();
+    cases.iter().all(|case| {
+        if scalar && !integer(&case.input, 0) {
+            return false;
+        }
+        if let Some(value) = &case.expected.0 {
+            if scalar && !integer(value, node.minimum.unwrap_or(0))
+                || !scalar && !value.starts_with('{')
+            {
+                return false;
+            }
+        }
+        match (case.canonical, case.expected.0.is_some()) {
+            (None, false) => semantic.insert(&case.input) && exact.insert(&case.input),
+            (None, true) => semantic.insert(&case.input),
+            (Some(true), true) => exact.insert(&case.input),
+            _ => false,
+        }
+    })
+}
+
+/// Use the declaring type's examples wherever that owner occurs in the graph.
 #[cfg(feature = "publisher")]
 fn suite(owner: &str) -> Option<(&'static published::ParserExamples, std::any::TypeId)> {
     crate::PUBLISHER.iter().find_map(|d| {
@@ -90,13 +119,18 @@ pub(crate) fn replay(source: &Snapshot, draft: &Snapshot) -> Vec<String> {
         let Some(cases) = &node.examples else {
             continue;
         };
-        let label = format!("{} FromStr", label(source, &node.owner));
+        let kind = reader(node);
+        let label = format!(
+            "{} {}",
+            label(source, &node.owner),
+            kind.unwrap_or("unknown")
+        );
         #[cfg(feature = "publisher")]
         if let Some((suite, _)) = suite(&node.owner).filter(|_| {
             draft
                 .nodes
                 .iter()
-                .any(|n| n.owner == node.owner && n.external.is_some_and(|e| e.from_str))
+                .any(|n| n.owner == node.owner && kind.is_some() && reader(n) == kind)
         }) {
             for case in cases {
                 let result = match (case.canonical, case.expected.0.as_deref()) {
@@ -126,6 +160,87 @@ mod tests {
 
     fn target() -> Snapshot {
         Snapshot::export(&TargetContract::descriptor()).unwrap()
+    }
+
+    #[test]
+    fn scalar_examples_replay_across_supported_releases() {
+        let bytes = include_bytes!("../../../contracts/UserId/v2.json");
+        let actual = Snapshot::export(&contract_fixture::UserIdContract::descriptor()).unwrap();
+        assert_eq!(crate::checked_bytes(&actual).unwrap(), bytes);
+        let mut old = Snapshot::parse(bytes).unwrap();
+        let mut draft = old.clone();
+        draft.version = 3;
+        draft.nodes[0].examples = None;
+        let cases = old.nodes[0].examples.as_mut().unwrap();
+        cases[0].expected.0 = Some("1".into());
+        cases[1].expected.0 = None;
+        cases[2].expected.0 = Some("8".into());
+        cases[3].expected.0 = Some("7 ".into());
+        old.validate().unwrap();
+        let history = BTreeMap::from([(2, old)]);
+        let check = |supported| crate::compare::check(&history, &supported, &draft, &mut vec![]);
+        assert_eq!(
+            check(BTreeSet::from([2])),
+            [
+                r#"UserId v2 TryFrom "0": expected acceptance"#,
+                r#"UserId v2 TryFrom "1": expected rejection"#,
+                r#"UserId v2 TryFrom "7": meaning changed"#,
+                r#"UserId v2 TryFrom "7": canonical output bytes changed"#,
+            ]
+        );
+        assert_eq!(check(BTreeSet::new()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn scalar_examples_require_covered_in_range_json() {
+        let mut d = contract_fixture::UserIdContract::descriptor();
+        let mut graph = Snapshot::export(&d).unwrap();
+        d.covered = &[];
+        let mut logical = Snapshot::export(&d).unwrap();
+        assert!(logical.nodes[0].examples.is_none());
+        logical.nodes[0]
+            .examples
+            .clone_from(&graph.nodes[0].examples);
+        assert!(logical.validate().is_err());
+        assert!(replay(&graph, &logical)[0].contains("missing example reader"));
+        for invalid in ["0 1", "18446744073709551616", r#""0""#] {
+            graph.nodes[0].examples.as_mut().unwrap()[0].input = invalid.into();
+            assert!(graph.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn scalar_minimum_applies_to_meaning_and_output_but_allows_rejecting_zero() {
+        let graph = Snapshot::export(&contract_fixture::UserIdContract::descriptor()).unwrap();
+        let node = &graph.nodes[0];
+        let mut case = Example {
+            input: "0".into(),
+            canonical: None,
+            expected: Nullable(None),
+        };
+        assert!(valid(node, std::slice::from_ref(&case)));
+        case.input = "7".into();
+        case.expected.0 = Some("0".into());
+        assert!(!valid(node, std::slice::from_ref(&case)));
+        case.canonical = Some(true);
+        assert!(!valid(node, &[case]));
+    }
+
+    /// A parent inherits the registered scalar checks.
+    #[published::contract(version = 1)]
+    #[wire::codec(json)]
+    struct Actor {
+        /// Published domain in a nested position.
+        #[field(id = 1)]
+        id: contract_fixture::UserId,
+    }
+
+    #[test]
+    fn nested_scalar_examples_follow_the_owner() {
+        let mut graph = Snapshot::export(&ActorContract::descriptor()).unwrap();
+        assert_eq!(graph.nodes[1].examples.as_ref().unwrap().len(), 5);
+        graph.nodes[1].examples.as_mut().unwrap()[1].expected.0 = Some("2".into());
+        assert!(replay(&graph, &graph)[0].contains("Actor v1 UserId TryFrom"));
     }
 
     /// Only the nested declaration supplies examples.
@@ -199,6 +314,8 @@ mod tests {
 
     #[test]
     fn canonical_can_share_an_input_only_with_acceptance() {
+        let graph = target();
+        let valid = |cases: &[Example]| valid(&graph.nodes[0], cases);
         let mut exact = Example {
             input: "7".into(),
             expected: Nullable(Some(r#"{"frequency":7}"#.into())),

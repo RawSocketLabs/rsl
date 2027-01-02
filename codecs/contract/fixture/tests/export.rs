@@ -328,3 +328,54 @@ fn empty_slice_retains_the_typed_reader() {
             .is_none()
     );
 }
+
+/// A deliberately non-identity conversion with an inverse writer.
+#[published::contract(version = 1, examples = SHIFTED_CASES)]
+#[wire::codec(via = u8)]
+#[derive(Clone, Copy)]
+struct Shifted(u8);
+
+impl TryFrom<u8> for Shifted {
+    type Error = core::num::TryFromIntError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        u8::try_from(u16::from(value) + 1).map(Self)
+    }
+}
+
+impl From<Shifted> for u8 {
+    fn from(value: Shifted) -> Self {
+        value.0 - 1
+    }
+}
+
+const SHIFTED_CASES: published::Examples<Shifted> = published::Examples::new()
+    .accept_canonical("7", Shifted(8), "7")
+    .reject("255");
+
+#[test]
+fn scalar_meaning_is_independent_of_reader_and_writer() {
+    let suite = ShiftedContract::descriptor().examples.unwrap();
+    assert_eq!(
+        (suite.freeze)().unwrap(),
+        [
+            published::accept("7", "8".to_owned()),
+            published::canonical("7", "7"),
+            published::reject("255"),
+        ]
+    );
+    assert_eq!((suite.verify)("7", Some("8")), Ok(()));
+    assert_eq!((suite.verify)("7", Some("7")), Err("meaning changed"));
+    assert_eq!((suite.canonical)("7", "7"), Ok(()));
+    assert_eq!(
+        (suite.canonical)("7", "8"),
+        Err("canonical output bytes changed")
+    );
+    assert_eq!((suite.verify)("255", None), Ok(()));
+    for invalid in ["255 1", "256", "-1", "null", r#""255""#] {
+        assert_eq!(
+            (suite.verify)(invalid, None),
+            Err("expected one unsigned JSON integer in range")
+        );
+    }
+}

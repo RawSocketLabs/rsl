@@ -32,7 +32,7 @@ keeping its number and wire key leaves the snapshot unchanged.
 The checker verifies declared semantics. It cannot infer a change of business
 meaning under an identical ID and mapping. Review such edits explicitly.
 Local byte limits are uncovered unless the contract publishes a capacity.
-The checker reports conversion behavior outside the declared bounds.
+The checker reports how many conversion examples it checked and leaves other behavior unverified.
 
 ## JSON presence
 
@@ -72,16 +72,36 @@ The Payload fixture exercises numeric, hex and Base64 fields together.
 A copyable tuple struct can publish its own identity and JSON integer mapping.
 
 ```rust
-#[contract(version = 1)]
+use contract::{Examples, contract};
+
+#[contract(version = 2, examples = USER_ID_EXAMPLES)]
 #[codec(via = u64)]
 #[derive(Clone, Copy, contract::schema::TryFrom)]
 #[schema(min = 1)]
 pub struct UserId(u64);
 
+const USER_ID_EXAMPLES: Examples<UserId> = Examples::new()
+    .reject("0")
+    .accept("1", UserId(1))
+    .accept_canonical("7", UserId(7), "7")
+    .accept("18446744073709551615", UserId(u64::MAX));
+
 impl From<UserId> for u64 {
     fn from(id: UserId) -> Self { id.0 }
 }
 ```
+
+For `#[codec(via = u64)]`, each input is the text of one JSON integer.
+The Rust literal `"7"` feeds the number 7 to the reader. A rejection must
+come from `TryFrom`. Malformed JSON, trailing values and overflow make the
+example invalid. Expected inner values and canonical outputs must respect
+the declared minimum. The same rules apply to other unsigned widths.
+
+Acceptance freezes the expected newtype's inner integer. Replay compares
+it directly with the decoded inner value, so changing the reader cannot
+reinterpret both sides of the comparison. Canonical checks independently
+run the writer and compare its exact bytes. Both checks travel with nested
+uses and remain obligations while their release is supported.
 
 The codec calls the same constructor as direct callers. Omit the `TryFrom`
 derive for handwritten validation and test its boundaries against the declared
@@ -152,7 +172,7 @@ is compatible. Removing it fails while any supported release promises it.
 ## Handwritten parser examples
 
 Point `examples` at a constant list or a typed slice. Include the
-enum's descriptor in the publisher catalog as usual. The CLI discovers
+declaring type's descriptor in the publisher catalog as usual. The CLI discovers
 its examples for both root and nested uses, regardless of catalog order.
 
 ```rust
@@ -183,7 +203,7 @@ constant fails compilation. The paired call uses two slots and produces
 the same snapshot as separate `accept` and `canonical` calls in that order.
 Existing `&[Example<Target>]` slices still work.
 
-Inputs are string contents. The snapshot stores the independently supplied
+For external enums, inputs are string contents. The snapshot stores the independently supplied
 value as an encoded JSON object or null for rejection. The checker quotes
 each input and calls the actual JSON decoder. Accepted inputs must equal
 the decoded expected object. Rejections require a conversion error, so a
@@ -204,8 +224,8 @@ checks replay the draft and every supported release, including examples
 removed from the draft. Update examples in a new version. A missing replay
 reader fails the check while its examples remain supported. These cases
 cover specific inputs only. CI leaves the rest of the grammar unverified.
-Declare examples on a closed, owned, non-generic enum with `PartialEq` and
-JSON coverage. An empty slice retains the reader for historical checks
+String examples require a closed, owned, non-generic enum with `PartialEq`
+and JSON coverage. An empty slice retains the reader for historical checks
 without publishing new cases. Removing the attribute also removes that
 reader, so wait until all releases with examples have retired.
 

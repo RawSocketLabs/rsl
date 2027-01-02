@@ -1,10 +1,10 @@
-error: examples require a covered closed JSON enum
+error: examples require a closed external enum or unsigned newtype
  --> tests/ui/examples.rs:4:36
   |
 4 | #[contract(version = 1, examples = CASES)]
   |                                    ^^^^^
 
-error: examples require a covered closed JSON enum
+error: examples require JSON coverage
  --> tests/ui/examples.rs:7:59
   |
 7 | #[contract(version = 1, closed, exclude(json), examples = CASES)]

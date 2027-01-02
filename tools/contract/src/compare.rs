@@ -21,6 +21,13 @@ pub(crate) fn check(
 ) -> Vec<String> {
     let mut errors = crate::examples::replay(draft, draft);
     for node in &draft.nodes {
+        if node.kind.as_deref() == Some("newtype") && node.json.0.is_some() {
+            let count = node.examples.as_ref().map_or(0, Vec::len);
+            notices.push(format!(
+                "{}: TryFrom {count} examples checked, remaining conversion behavior unverified",
+                crate::examples::label(draft, &node.owner)
+            ));
+        }
         if node.external.is_some_and(|layout| layout.from_str) {
             let coverage = node.examples.as_ref().map_or_else(
                 || "grammar and meaning unverified".to_owned(),

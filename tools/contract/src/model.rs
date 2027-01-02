@@ -225,6 +225,10 @@ impl Node {
                 return Err(format!("{} needs an unsigned JSON conversion", self.owner).into());
             }
             self.json = Nullable(Some(Vec::new()));
+            #[cfg(feature = "publisher")]
+            {
+                self.examples = crate::examples::export(ty)?;
+            }
         }
         Ok(())
     }
@@ -531,8 +535,8 @@ impl Snapshot {
                 return Err("external tags require a closed JSON enum".into());
             }
             if let Some(cases) = &n.examples {
-                if !n.external.is_some_and(|e| e.from_str) || !crate::examples::valid(cases) {
-                    return Err("invalid FromStr examples".into());
+                if !crate::examples::valid(n, cases) {
+                    return Err("invalid JSON conversion examples".into());
                 }
             }
             if let Some(policy) = n.unknown.as_deref() {
