@@ -18,7 +18,7 @@ mod cases;
 #[proc_macro_attribute]
 pub fn cases(args: TokenStream, input: TokenStream) -> TokenStream {
     cases::expand(
-        &syn::parse_macro_input!(args as syn::Path),
+        &syn::parse_macro_input!(args as syn::ExprPath),
         syn::parse_macro_input!(input),
     )
     .unwrap_or_else(Error::into_compile_error)

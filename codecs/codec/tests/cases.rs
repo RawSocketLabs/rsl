@@ -45,3 +45,19 @@ fn literal_cases_match_the_explicit_builder() {
         ]
     );
 }
+
+#[test]
+fn accepts_a_generic_constructor_path() {
+    #[derive(Debug, PartialEq)]
+    struct Value<T>(T);
+
+    impl<T> Value<T> {
+        const fn new(value: T) -> Self {
+            Self(value)
+        }
+    }
+
+    #[codec::cases(Value::<u8>::new)]
+    const CASES: Cases<Value<u8>> = Cases::new().accept(7, 8);
+    assert_eq!(CASES.as_slice(), &[Case::Accept(Number("7"), Value(8))]);
+}

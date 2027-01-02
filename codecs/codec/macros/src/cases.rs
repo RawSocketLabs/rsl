@@ -1,9 +1,9 @@
 //! Expand literal shorthand into the ordinary const builder.
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, Expr, ItemConst, Lit, LitStr, Path, Result, parse_quote};
+use syn::{Error, Expr, ExprPath, ItemConst, Lit, LitStr, Result, parse_quote};
 
-pub(super) fn expand(constructor: &Path, mut item: ItemConst) -> Result<TokenStream> {
+pub(super) fn expand(constructor: &ExprPath, mut item: ItemConst) -> Result<TokenStream> {
     let wire = macro_support::runtime("codec")?;
     let mut expr = &mut *item.expr;
     while let Expr::MethodCall(call) = expr {
@@ -44,7 +44,7 @@ pub(super) fn expand(constructor: &Path, mut item: ItemConst) -> Result<TokenStr
         }
         if construct {
             let expected = &mut call.args[1];
-            *expected = parse_quote!(#constructor(#expected));
+            *expected = syn::parse2(quote!(#constructor(#expected)))?;
         }
         expr = &mut call.receiver;
     }
