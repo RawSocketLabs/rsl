@@ -1,7 +1,4 @@
 //! JSON for RF scalars and ranges, with unit strings accepted on input.
-use std::borrow::Cow;
-use std::str::FromStr;
-
 use wire::json::{Decode, DecodeError, Decoder, Encode, EncodeError, Encoder};
 
 use crate::{FrequencyHz, FrequencyRange, FrequencyRanges, Hertz, ParseUnitError, SampleRateSps};
@@ -18,9 +15,7 @@ macro_rules! scalar {
         impl<'de> Decode<'de> for $unit {
             fn decode(input: Decoder<'de, '_>) -> Result<Self, DecodeError> {
                 if input.starts_string() {
-                    input
-                        .convert::<Cow<'de, str>, Parsed<Self>>()
-                        .map(|parsed| parsed.0)
+                    input.parse()
                 } else {
                     <$raw>::decode(input).map(Self::new)
                 }
@@ -32,17 +27,6 @@ macro_rules! scalar {
 scalar!(Hertz, u64, hz);
 scalar!(FrequencyHz, u64, hz);
 scalar!(SampleRateSps, u32, sps);
-
-/// Keep JSON conversions private while retaining the parser error and offset.
-struct Parsed<T>(T);
-
-impl<T: FromStr<Err = ParseUnitError>> TryFrom<Cow<'_, str>> for Parsed<T> {
-    type Error = ParseUnitError;
-
-    fn try_from(value: Cow<'_, str>) -> Result<Self, Self::Error> {
-        value.parse().map(Self)
-    }
-}
 
 impl Encode for FrequencyRange {
     fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {
@@ -56,9 +40,7 @@ impl Encode for FrequencyRange {
 impl<'de> Decode<'de> for FrequencyRange {
     fn decode(input: Decoder<'de, '_>) -> Result<Self, DecodeError> {
         if input.starts_string() {
-            input
-                .convert::<Cow<'de, str>, Parsed<Self>>()
-                .map(|parsed| parsed.0)
+            input.parse()
         } else {
             input.convert::<Endpoints, Self>()
         }
@@ -112,12 +94,15 @@ impl Encode for FrequencyRanges {
 impl<'de> Decode<'de> for FrequencyRanges {
     fn decode(input: Decoder<'de, '_>) -> Result<Self, DecodeError> {
         input
-            .convert::<Vec<FrequencyRange>, Parsed<Self>>()
+            .convert::<Vec<FrequencyRange>, CheckedRanges>()
             .map(|parsed| parsed.0)
     }
 }
 
-impl TryFrom<Vec<FrequencyRange>> for Parsed<FrequencyRanges> {
+/// Retain the list constructor error without exposing a feature-specific conversion.
+struct CheckedRanges(FrequencyRanges);
+
+impl TryFrom<Vec<FrequencyRange>> for CheckedRanges {
     type Error = ParseUnitError;
 
     fn try_from(ranges: Vec<FrequencyRange>) -> Result<Self, Self::Error> {

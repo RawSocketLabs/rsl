@@ -438,7 +438,61 @@ mod codec {
 
     use super::{
         FrequencyHz, FrequencyRange, FrequencyRanges, Hertz, ParseUnitError, SampleRateSps,
+        ScanTarget,
     };
+
+    #[test]
+    fn targets_write_one_key_for_compact_and_structured_input() {
+        let single = r#"{"static_frequency":450000000}"#;
+        let ranges = r#"{"ranges":[{"lower":1,"upper":2},{"lower":3,"upper":4}]}"#;
+        for (input, expected) in [
+            (r#""450m""#, single),
+            (
+                r#"{"extra":[true],"static_frequency":"450m","note":null}"#,
+                single,
+            ),
+            (r#""1-2;3-4""#, ranges),
+            (r#"{"ranges":["1-2",{"lower":3,"upper":4}]}"#, ranges),
+        ] {
+            let target = json::decode::<ScanTarget>(input.as_bytes()).unwrap();
+            let output = json::encode(&target).unwrap();
+            assert_eq!(output, expected.as_bytes());
+            assert_eq!(json::decode::<ScanTarget>(&output).unwrap(), target);
+            #[cfg(feature = "serde")]
+            {
+                assert_eq!(serde_json::from_str::<ScanTarget>(input).unwrap(), target);
+                assert_eq!(serde_json::to_vec(&target).unwrap(), output);
+            }
+        }
+    }
+
+    #[test]
+    fn targets_reject_missing_ambiguous_and_invalid_payloads() {
+        for input in [
+            "450000000",
+            "{}",
+            r#"{"extra":1}"#,
+            r#"{"ranges":null}"#,
+            r#"{"static_frequency":7,"ranges":["1-2"]}"#,
+            r#"{"ranges":["1-2"],"static_frequency":7}"#,
+            r#"{"static_frequency":null,"ranges":["1-2"]}"#,
+            r#"{"static_frequency":7,"ranges":null}"#,
+            r#"{"static_frequency":"bad","ranges":["1-2"]}"#,
+            r#"{"static_frequency":7,"static_frequency":8}"#,
+            r#"{"static_frequency":7,"extra":{"x":1,"x":2}}"#,
+        ] {
+            assert!(
+                json::decode::<ScanTarget>(input.as_bytes()).is_err(),
+                "{input}"
+            );
+        }
+        let err = json::decode::<ScanTarget>(br#"{"ranges":[]}"#).unwrap_err();
+        assert_eq!(err.offset, 10);
+        assert_eq!(
+            err.cause::<ParseUnitError>(),
+            Some(&ParseUnitError::EmptyRanges)
+        );
+    }
 
     #[test]
     fn mixed_ranges_write_integer_endpoints_in_input_order() {

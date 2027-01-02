@@ -296,12 +296,15 @@ impl<'a> IntoIterator for &'a FrequencyRanges {
 /// let ranged_target: rfus::ScanTarget = "400m-520m; 800m-900m".parse().unwrap();
 /// assert!(matches!(ranged_target, rfus::ScanTarget::Ranges(_)));
 /// ```
+#[cfg_attr(feature = "codec", wire::codec(json, external, from_str))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScanTarget {
     /// A single static frequency in Hz.
+    #[cfg_attr(feature = "codec", variant(tag = "static_frequency"))]
     Static(FrequencyHz),
 
     /// One or more frequency ranges.
+    #[cfg_attr(feature = "codec", variant(tag = "ranges"))]
     Ranges(FrequencyRanges),
 }
 

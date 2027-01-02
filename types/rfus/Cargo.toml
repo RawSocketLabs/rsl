@@ -12,7 +12,7 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
-wire = { workspace = true, features = ["json"], optional = true }
+wire = { workspace = true, features = ["json", "derive"], optional = true }
 thiserror = { workspace = true }
 winnow = { workspace = true }
 serde = { workspace = true, optional = true }

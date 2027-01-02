@@ -71,6 +71,12 @@ Frequencies and bandwidths fit `u64`. Sample rates must fit `u32` in either form
 writes `{"lower":1000000,"upper":2000000}`. The lower endpoint must be smaller.
 `FrequencyRanges` accepts a non-empty array of either form and preserves order.
 
+`ScanTarget` accepts compact strings such as `"450m"` and `"1m-2m;3m-4m"`.
+It also reads and writes objects with exactly one recognized key, either
+`{"static_frequency":450000000}` or `{"ranges":[{"lower":1,"upper":2}]}`.
+Unrelated fields are validated and skipped. Unlike the Serde reader, the codec
+rejects both recognized keys together, even when one is null.
+
 The workspace names the `codec` dependency `wire`, so callers use `wire::json`.
 
 ## Serde
