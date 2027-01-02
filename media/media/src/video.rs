@@ -378,6 +378,34 @@ impl<'a> Video<'a> {
         Ok(wanted)
     }
 
+    /// Check selected subtitle references before the general source damage check.
+    fn check_input(&self, source: &Source, track: u32, copied: &[u32]) -> Result<(), ErrorKind> {
+        if self.copy_subtitles
+            && let Stored::Mp4(stored) = source.stored()
+        {
+            for &i in copied
+                .iter()
+                .filter(|&&i| source.tracks()[i as usize].kind == Kind::Subtitle)
+            {
+                stored.clear_sample_count(i)?;
+                for entry in &stored.tracks[i as usize].entries {
+                    if entry.codec == Code(*b"tx3g") && !entry.self_contained {
+                        let reason = if entry.external {
+                            Refusal::External
+                        } else {
+                            Refusal::SubtitleReference
+                        };
+                        return Err(ErrorKind::refused(Some(i), reason));
+                    }
+                }
+            }
+        }
+        if source.is_damaged() {
+            return Err(ErrorKind::refused(Some(track), Refusal::DamagedVideo));
+        }
+        Ok(())
+    }
+
     fn prepare(&self, source: &Source, to: Container) -> Result<Plan<Container>, ErrorKind> {
         self.target.supports(to)?;
         if self.width == Some(0) || (self.target == Target::H264 && self.width == Some(1)) {
@@ -400,9 +428,7 @@ impl<'a> Video<'a> {
         if self.target == Target::H264 && self.qp > 51 {
             return Err(refused(media_h264::EncodeError::Quantizer.into()));
         }
-        if source.is_damaged() {
-            return Err(refused(Refusal::DamagedVideo));
-        }
+        self.check_input(source, track, copied)?;
         let origin = source.origin();
         let mut input = Input::new(origin.open()?, source.size(), Scan::CHUNK);
         let mut facts = Vec::new();

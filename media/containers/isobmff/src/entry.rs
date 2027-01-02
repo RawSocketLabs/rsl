@@ -31,6 +31,9 @@ pub struct Entry {
     /// Whether its samples are in another file. They are then left out.
     pub external: bool,
 
+    /// Whether the data reference explicitly locates samples in this file.
+    pub self_contained: bool,
+
     /// Where the entry is.
     pub atom: Atom,
 
@@ -222,13 +225,16 @@ impl Entry {
             audio: None,
             packing: Packing::Whole,
             external: false,
+            self_contained: false,
             atom: field.atom.clone(),
             atoms: Vec::new(),
             bytes: field.bytes.to_vec(),
             shape: Shape::default(),
         };
-        let external = references.is_external(field);
-        entry.external = notes.checked(external).unwrap_or(false);
+        if let Some((external, declared)) = notes.checked(references.resolve(field)) {
+            entry.external = external;
+            entry.self_contained = declared && !external;
+        }
         let atoms_at = match media {
             Media::Picture => entry.picture(field),
             Media::Sound { extended } => entry.sound(field, extended),
@@ -556,14 +562,23 @@ fn descriptor(bytes: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
 }
 
 /// Which data references are to other files, from `dref`.
-pub(crate) struct References(Option<Vec<bool>>);
+pub(crate) struct References {
+    /// External flags for entries the reader found.
+    external: Option<Vec<bool>>,
+
+    /// Entry count declared by a version-zero data reference box.
+    declared: usize,
+}
 
 impl References {
     /// Reads `dref`. Without one, every sample is taken to be in this file.
     pub(crate) fn read(dref: Option<&Field<'_>>, notes: &mut Notes) -> Self {
         let list = dref.and_then(|dref| notes.checked(dref.children_after(8)));
         let Some(children) = list else {
-            return Self(None);
+            return Self {
+                external: None,
+                declared: 0,
+            };
         };
         let mut external = Vec::new();
         for child in children {
@@ -575,17 +590,26 @@ impl References {
             let flags = notes.checked(flags).copied().unwrap_or(1);
             notes.list(&mut external, flags % 2 == 0);
         }
-        Self(Some(external))
+        let declared = dref
+            .filter(|field| field.bytes.first() == Some(&0))
+            .and_then(|field| field.bytes.get(4..8)?.first_chunk())
+            .map_or(0, |count| u32::from_be_bytes(*count) as usize);
+        Self {
+            external: Some(external),
+            declared,
+        }
     }
 
-    /// Whether the entry in `field` puts its samples in another file.
-    fn is_external(&self, field: &Field<'_>) -> Result<bool, Error> {
-        let Some(external) = &self.0 else {
-            return Ok(false);
+    /// Whether the referenced entry is external and within the declared table.
+    fn resolve(&self, field: &Field<'_>) -> Result<(bool, bool), Error> {
+        let Some(external) = &self.external else {
+            return Ok((false, false));
         };
         let index = field.after(6)?.bytes.first_chunk().ok_or(field.bad())?;
         let index = usize::from(u16::from_be_bytes(*index));
         let found = index.checked_sub(1).and_then(|index| external.get(index));
-        found.copied().ok_or(field.bad())
+        found
+            .map(|&external| (external, index <= self.declared))
+            .ok_or(field.bad())
     }
 }

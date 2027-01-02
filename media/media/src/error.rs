@@ -585,6 +585,10 @@ pub enum Refusal {
     #[error("copying subtitles with new video supports only MP4 timed text (tx3g)")]
     SubtitleCopy,
 
+    /// A timed text sample entry lacks a resolved local data reference.
+    #[error("the subtitles do not have a valid self-contained data reference")]
+    SubtitleReference,
+
     /// Missing, overlapping or damaged timed text packets cannot be copied in sync.
     #[error("the subtitles cannot be copied with their original timing")]
     SubtitleTiming,

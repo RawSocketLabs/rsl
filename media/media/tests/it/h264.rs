@@ -6,7 +6,7 @@ use std::time::Duration;
 use media::{Codec, Container, ErrorKind, Kind, Refusal, Stored};
 use media_h264::{Sets, Setup, Units};
 
-use crate::clip::{Clip, atom};
+use crate::clip::{Clip, atom, words};
 use crate::movie::{Movie, Sample, Strip};
 use crate::plan::Folder;
 
@@ -832,6 +832,79 @@ fn a_timed_text_cut_clips_the_visible_cue_on_the_video_clock() {
         String::from_utf8(text).unwrap(),
         "1\n00:00:00,000 --> 00:00:00,040\ncue\n\n"
     );
+}
+
+#[test]
+fn subtitle_copy_refuses_sample_protection_metadata() {
+    for (code, body, reason) in [
+        (*b"senc", words(&[0, 0]), Refusal::Encrypted),
+        (
+            *b"sbgp",
+            [b"\0\0\0\0seig".as_slice(), &words(&[0])].concat(),
+            Refusal::Encrypted,
+        ),
+        (
+            *b"saiz",
+            b"\0\0\0\0\x08\0\0\0\x04".to_vec(),
+            Refusal::Packed,
+        ),
+        (*b"saio", words(&[0, 1, 8]), Refusal::Packed),
+    ] {
+        let mut text = timed_text(*b"tx3g");
+        text.sample_metadata = atom(code, &body);
+        let clip = Movie::new(1000, [variable(), text]).clip();
+        assert_subtitle_refusal(&clip, &reason);
+        let source = media::spool(&clip.0[..]).unwrap();
+        assert_eq!(source.h264().plan_as(MP4).unwrap().tracks(), &[0]);
+    }
+}
+
+#[test]
+fn subtitle_copy_requires_a_resolved_local_reference() {
+    for index in [0, 2] {
+        let mut clip = Movie::new(1000, [variable(), timed_text(*b"tx3g")]).clip();
+        let entry = last_box_code(&clip, *b"tx3g");
+        clip.0[entry + 11] = index;
+        assert_subtitle_refusal(&clip, &Refusal::SubtitleReference);
+    }
+    let mut clip = Movie::new(1000, [variable(), timed_text(*b"tx3g")]).clip();
+    let dref = last_box_code(&clip, *b"dref");
+    clip.0[dref + 8..dref + 12].fill(0);
+    assert_subtitle_refusal(&clip, &Refusal::SubtitleReference);
+    clip.0[dref..dref + 4].copy_from_slice(b"free");
+    assert_subtitle_refusal(&clip, &Refusal::SubtitleReference);
+}
+
+#[test]
+fn subtitle_copy_refuses_offsets_into_movie_metadata() {
+    let mut clip = Movie::new(1000, [variable(), timed_text(*b"tx3g")]).clip();
+    let moov = u32::try_from(last_box_code(&clip, *b"moov") + 4).unwrap();
+    let offsets = last_box_code(&clip, *b"stco");
+    clip.0[offsets + 12..offsets + 16].copy_from_slice(&moov.to_be_bytes());
+    assert_subtitle_refusal(&clip, &Refusal::SubtitleTiming);
+}
+
+/// Locate a box code in the synthetic fixture's last track.
+fn last_box_code(clip: &Clip, code: [u8; 4]) -> usize {
+    clip.0.windows(4).rposition(|bytes| bytes == code).unwrap()
+}
+
+/// Both encoders must refuse the selected subtitle during planning.
+fn assert_subtitle_refusal(clip: &Clip, reason: &Refusal) {
+    let source = media::spool(&clip.0[..]).unwrap();
+    for result in [
+        source.h264().copy_subtitles().plan_as(MP4),
+        source.av1().copy_subtitles().plan_as(MP4),
+    ] {
+        let Err(error) = result else {
+            panic!("planning accepted invalid subtitles, expected {reason:?}");
+        };
+        assert!(
+            matches!(error.kind, ErrorKind::Refused { track: Some(1), reason: ref actual }
+                if actual == reason),
+            "expected {reason:?}, got {error:?}"
+        );
+    }
 }
 
 #[test]

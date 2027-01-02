@@ -119,6 +119,17 @@ impl<'a> Splice<'a> {
                 }
             }
             let track = take.lane.described.index;
+            if take.lane.described.kind == Kind::Subtitle
+                && let Header::Copied { stored, .. } = header
+                && take.packets().any(|packet| {
+                    packet
+                        .payload
+                        .ranges()
+                        .any(|range| !stored.contains_media(&range))
+                })
+            {
+                return Err(ErrorKind::refused(Some(track), Refusal::SubtitleTiming));
+            }
             headers.push(
                 header
                     .track(track, &take.edits)
