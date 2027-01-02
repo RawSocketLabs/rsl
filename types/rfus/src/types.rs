@@ -3,7 +3,7 @@ use std::str::FromStr;
 use std::{slice, vec};
 
 #[cfg(feature = "codec")]
-use wire::{Cases, Input};
+use wire::Cases;
 
 use crate::error::ParseUnitError;
 use crate::parser::{self, UnitSet};
@@ -39,20 +39,21 @@ macro_rules! raw_unit {
 /// assert_eq!(bandwidth.hz(), 12_500);
 /// assert_eq!(bandwidth.to_string(), "12500");
 /// ```
-#[cfg_attr(feature = "codec", wire::codec(via = u64, from_str, cases = HERTZ_CASES))]
+#[cfg_attr(feature = "codec", wire::codec(via = u64, from_str, cases = Self::CASES))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Hertz(u64);
 
-#[cfg(feature = "codec")]
-const HERTZ_CASES: Cases<Hertz> = Cases::new()
-    .accept(Input::Number("0"), Hertz::new(0))
-    .accept(Input::Number("12500"), Hertz::new(12_500))
-    .accept(Input::Number("18446744073709551615"), Hertz::new(u64::MAX))
-    .accept_canonical(Input::String("12.5khz"), Hertz::new(12_500), "12500")
-    .reject(Input::String("1msps"))
-    .reject(Input::String("0.1hz"));
-
 impl Hertz {
+    #[cfg(feature = "codec")]
+    #[wire::cases(Self::new)]
+    const CASES: Cases<Self> = Cases::new()
+        .accept(0, 0)
+        .accept(12_500, 12_500)
+        .accept(18_446_744_073_709_551_615, u64::MAX)
+        .accept_canonical("12.5khz", 12_500, "12500")
+        .reject("1msps")
+        .reject("0.1hz");
+
     /// Create a quantity from a raw Hz value.
     #[must_use]
     pub const fn new(value: u64) -> Self {
@@ -106,27 +107,21 @@ impl FromStr for Hertz {
 /// assert_eq!(frequency.hz(), 450_500_000);
 /// assert_eq!(frequency.to_string(), "450500000");
 /// ```
-#[cfg_attr(feature = "codec", wire::codec(via = u64, from_str, cases = FREQUENCY_CASES))]
+#[cfg_attr(feature = "codec", wire::codec(via = u64, from_str, cases = Self::CASES))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FrequencyHz(u64);
 
-#[cfg(feature = "codec")]
-const FREQUENCY_CASES: Cases<FrequencyHz> = Cases::new()
-    .accept(Input::Number("0"), FrequencyHz::new(0))
-    .accept(Input::Number("450500000"), FrequencyHz::new(450_500_000))
-    .accept(
-        Input::Number("18446744073709551615"),
-        FrequencyHz::new(u64::MAX),
-    )
-    .accept_canonical(
-        Input::String("450.5 MHz"),
-        FrequencyHz::new(450_500_000),
-        "450500000",
-    )
-    .reject(Input::String("2 MS/s"))
-    .reject(Input::String("0.1hz"));
-
 impl FrequencyHz {
+    #[cfg(feature = "codec")]
+    #[wire::cases(Self::new)]
+    const CASES: Cases<Self> = Cases::new()
+        .accept(0, 0)
+        .accept(450_500_000, 450_500_000)
+        .accept(18_446_744_073_709_551_615, u64::MAX)
+        .accept_canonical("450.5 MHz", 450_500_000, "450500000")
+        .reject("2 MS/s")
+        .reject("0.1hz");
+
     /// Create a frequency from a raw Hz value.
     #[must_use]
     pub const fn new(value: u64) -> Self {
@@ -170,25 +165,22 @@ impl FromStr for FrequencyHz {
 /// assert_eq!(rate.sps(), 2_000_000);
 /// assert_eq!(rate.to_string(), "2000000");
 /// ```
-#[cfg_attr(feature = "codec", wire::codec(via = u32, from_str, cases = SAMPLE_RATE_CASES))]
+#[cfg_attr(feature = "codec", wire::codec(via = u32, from_str, cases = Self::CASES))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SampleRateSps(u32);
 
-#[cfg(feature = "codec")]
-const SAMPLE_RATE_CASES: Cases<SampleRateSps> = Cases::new()
-    .accept(Input::Number("0"), SampleRateSps::new(0))
-    .accept(Input::Number("2000000"), SampleRateSps::new(2_000_000))
-    .accept(Input::Number("4294967295"), SampleRateSps::new(u32::MAX))
-    .accept_canonical(
-        Input::String("2 MS/s"),
-        SampleRateSps::new(2_000_000),
-        "2000000",
-    )
-    .accept(Input::String("2 MHz"), SampleRateSps::new(2_000_000))
-    .reject(Input::String("4294967296 S/s"))
-    .reject(Input::String("0.1 S/s"));
-
 impl SampleRateSps {
+    #[cfg(feature = "codec")]
+    #[wire::cases(Self::new)]
+    const CASES: Cases<Self> = Cases::new()
+        .accept(0, 0)
+        .accept(2_000_000, 2_000_000)
+        .accept(4_294_967_295, u32::MAX)
+        .accept_canonical("2 MS/s", 2_000_000, "2000000")
+        .accept("2 MHz", 2_000_000)
+        .reject("4294967296 S/s")
+        .reject("0.1 S/s");
+
     /// Create a sample rate from a raw S/s value.
     #[must_use]
     pub const fn new(value: u32) -> Self {
