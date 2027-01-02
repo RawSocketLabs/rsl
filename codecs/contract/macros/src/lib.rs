@@ -17,6 +17,9 @@ pub fn contract(args: TokenStream, input: TokenStream) -> TokenStream {
 /// Publication options independent of field declarations.
 #[derive(Default)]
 struct Policy {
+    /// Typed alternate JSON inputs on the declaring enum.
+    examples: Option<syn::Path>,
+
     /// Reject unknown tags.
     closed: bool,
 
@@ -47,6 +50,11 @@ fn options(args: TokenStream, policy: &mut Policy) -> Result<(u32, Option<String
                 return Err(m.error("empty contract name"));
             }
             published = Some(name);
+        } else if m.path.is_ident("examples") {
+            if policy.examples.is_some() {
+                return Err(m.error("duplicate examples"));
+            }
+            policy.examples = Some(m.value()?.parse()?);
         } else if m.path.is_ident("closed") && !policy.closed {
             policy.closed = true;
         } else if m.path.is_ident("scratch") && !policy.scratch {
@@ -92,6 +100,14 @@ fn options(args: TokenStream, policy: &mut Policy) -> Result<(u32, Option<String
         )
     })?;
 
+    if let Some(path) = &policy.examples {
+        if exclude || !policy.closed {
+            return Err(Error::new_spanned(
+                path,
+                "examples require a covered closed JSON enum",
+            ));
+        }
+    }
     Ok((version, published, exclude))
 }
 
@@ -172,6 +188,7 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
         }
         (quote!(#input), input.vis, input.ident, false)
     };
+    let examples = parser_examples(&policy, &rt, &ty)?;
     let methods = methods(&policy, &ty, borrowed, exclude)?;
     let name = published.unwrap_or_else(|| ty.unraw().to_string());
     let marker = format_ident!("{}Contract", ty.unraw());
@@ -189,10 +206,43 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
             #[doc="Export the compiled schema and the wire promises of this release."]
             #[must_use]
             #vis fn descriptor()->#rt::Descriptor{
-                #rt::Descriptor{alias:#alias,name:#name,version:#version,forwarding:#forward,scratch:#scratch,max_bytes:#bytes,graph:<#ty as #rt::schema::Schema>::schema(),covered:#coverage}
+                #rt::Descriptor{examples:#examples,alias:#alias,name:#name,version:#version,forwarding:#forward,scratch:#scratch,max_bytes:#bytes,graph:<#ty as #rt::schema::Schema>::schema(),covered:#coverage}
             }
         }
     })
+}
+
+/// Bind the user's typed slice and reader before erasing the enum type.
+fn parser_examples(policy: &Policy, rt: &Tokens, ty: &syn::Ident) -> Result<Tokens> {
+    let Some(path) = &policy.examples else {
+        return Ok(quote!(::core::option::Option::None));
+    };
+    let wire = macro_support::runtime("codec")?;
+    Ok(quote! {{
+        const _: () = ::core::assert!(::core::matches!(
+            <#ty as #rt::schema::Schema>::REPRESENTATIONS,
+            [#rt::schema::Representation::JsonExternal { from_str: true, .. }]
+        ), "examples require #[codec(json, external, from_str)]");
+        ::core::option::Option::Some(#rt::ParserExamples {
+            freeze: || #rt::ParserExamples::encode::<#ty, _>(#path, #wire::json::encode),
+            verify: |input, expected| {
+                use ::core::{option::Option::{None, Some}, result::Result::{Err, Ok}};
+                let bytes = #wire::json::encode(input).map_err(|_| "could not encode example")?;
+                match (#wire::json::decode::<#ty>(&bytes), expected) {
+                    (Ok(actual), Some(object)) => {
+                        let value = #wire::json::decode::<#ty>(object.as_bytes())
+                            .map_err(|_| "expected object unreadable")?;
+                        if actual != value { return Err("meaning changed"); }
+                        Ok(())
+                    }
+                    (Ok(_), None) => Err("expected rejection"),
+                    (Err(e), None) if ::core::matches!(e.kind, #wire::json::ErrorKind::Conversion(_)) => Ok(()),
+                    (Err(_), None) => Err("input failed before conversion"),
+                    (Err(_), Some(_)) => Err("expected acceptance"),
+                }
+            },
+        })
+    }})
 }
 
 fn check_fields(input: &mut DeriveInput, closed: bool) -> Result<()> {

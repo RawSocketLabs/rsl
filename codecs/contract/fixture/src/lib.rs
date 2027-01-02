@@ -228,7 +228,7 @@ pub struct Text<'a> {
 pub type Label = Text<'static>;
 
 /// Both forms select the same payload, but only the keyed object is emitted.
-#[published::contract(version = 1, closed)]
+#[published::contract(version = 1, closed, examples = TARGET_EXAMPLES)]
 #[wire::codec(json, external, from_str)]
 #[derive(Debug, PartialEq)]
 pub enum Target {
@@ -251,7 +251,7 @@ impl core::str::FromStr for Target {
 
 /// Alternate reader inputs and their independently specified meanings.
 /// A missing value requires rejection by the handwritten parser.
-pub const TARGET_EXAMPLES: &[(&str, Option<Target>)] = &[
+const TARGET_EXAMPLES: &[(&str, Option<Target>)] = &[
     ("7", Some(Target::Static(7))),
     ("007", Some(Target::Static(7))),
     ("4294967295", Some(Target::Static(u32::MAX))),

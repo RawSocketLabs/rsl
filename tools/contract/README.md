@@ -151,11 +151,23 @@ is compatible. Removing it fails while any supported release promises it.
 
 ## Handwritten parser examples
 
-Declare examples beside the parser and register the slice with the host
-publisher in `examples::suite`. The fixture uses a concrete external enum.
+Point `examples` at a typed slice on the enum declaration. Include the
+enum's descriptor in the publisher catalog as usual. The CLI discovers
+its examples for both root and nested uses, regardless of catalog order.
 
 ```rust
-pub const TARGET_EXAMPLES: &[(&str, Option<Target>)] = &[
+#[contract(version = 1, closed, examples = TARGET_EXAMPLES)]
+#[codec(json, external, from_str)]
+#[derive(PartialEq)]
+pub enum Target {
+    #[variant(id = 3, tag = "frequency")]
+    Static(u32),
+    #[variant(id = 1, tag = "preset")]
+    Preset(u8),
+}
+
+// The handwritten FromStr implementation is unchanged.
+const TARGET_EXAMPLES: &[(&str, Option<Target>)] = &[
     ("007", Some(Target::Static(7))),
     ("4294967296", None),
 ];
@@ -172,7 +184,10 @@ checks replay the draft and every supported release, including examples
 removed from the draft. Update examples in a new version. A missing replay
 reader fails the check while its examples remain supported. These cases
 cover specific inputs only. CI leaves the rest of the grammar unverified.
-This host adapter supports owned, non-generic parser types with `PartialEq`.
+Declare examples on a closed, owned, non-generic enum with `PartialEq` and
+JSON coverage. An empty slice retains the reader for historical checks
+without publishing new cases. Removing the attribute also removes that
+reader, so wait until all releases with examples have retired.
 
 ## Adjacent tags, forwarding and input limits
 

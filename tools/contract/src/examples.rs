@@ -2,11 +2,7 @@
 use crate::model::{Nullable, Snapshot};
 use wire::codec;
 #[cfg(feature = "publisher")]
-use {
-    crate::Result,
-    published::schema::{Schema, Type},
-    wire::json,
-};
+use {crate::Result, published::schema::Type};
 
 /// Raw string contents and the expected external object, or null for rejection.
 #[codec(json)]
@@ -19,79 +15,34 @@ pub(crate) struct Example {
     pub expected: Nullable<String>,
 }
 
-/// Host-only registration. No executable data enters the snapshot.
+/// Use the declaring enum's examples wherever that owner occurs in the graph.
 #[cfg(feature = "publisher")]
-struct Suite {
-    /// Reject an unrelated schema using the same owner key.
-    declaration: std::any::TypeId,
-
-    /// Produce examples without invoking the parser under test.
-    freeze: Box<dyn Fn() -> Result<Vec<Example>>>,
-
-    /// Check both current and historical evidence with today's reader.
-    verify: fn(&Example) -> std::result::Result<(), &'static str>,
-}
-
-#[cfg(feature = "publisher")]
-fn suite(owner: &str) -> Option<Suite> {
-    use contract_fixture::{TARGET_EXAMPLES, Target};
-    (owner == Target::OWNER).then(|| register(TARGET_EXAMPLES))
-}
-
-#[cfg(feature = "publisher")]
-fn register<T>(cases: &'static [(&str, Option<T>)]) -> Suite
-where
-    T: Schema + PartialEq + json::Encode + for<'de> json::Decode<'de>,
-{
-    Suite {
-        declaration: T::declaration(),
-        freeze: Box::new(move || {
-            cases
-                .iter()
-                .map(|(input, value)| {
-                    let bytes = value.as_ref().map(json::encode).transpose()?;
-                    Ok(Example {
-                        input: (*input).into(),
-                        expected: Nullable(bytes.map(String::from_utf8).transpose()?),
-                    })
-                })
-                .collect()
-        }),
-        verify: verify::<T>,
-    }
-}
-
-#[cfg(feature = "publisher")]
-fn verify<T: PartialEq + for<'de> json::Decode<'de>>(
-    case: &Example,
-) -> std::result::Result<(), &'static str> {
-    let input = json::encode(&case.input).map_err(|_| "could not encode example")?;
-    match (json::decode::<T>(&input), &case.expected.0) {
-        (Ok(actual), Some(object)) => {
-            let expected =
-                json::decode::<T>(object.as_bytes()).map_err(|_| "expected object unreadable")?;
-            if actual != expected {
-                return Err("meaning changed");
-            }
-            Ok(())
-        }
-        (Ok(_), None) => Err("expected rejection"),
-        (Err(e), None) if matches!(e.kind, json::ErrorKind::Conversion(_)) => Ok(()),
-        (Err(_), None) => Err("input failed before conversion"),
-        (Err(_), Some(_)) => Err("expected acceptance"),
-    }
+fn suite(owner: &str) -> Option<(&'static published::ParserExamples, std::any::TypeId)> {
+    crate::PUBLISHER.iter().find_map(|d| {
+        let examples = d.examples.as_ref()?;
+        let definition = d.graph.root().definition();
+        (definition.owner() == owner).then_some((examples, definition.id()))
+    })
 }
 
 #[cfg(feature = "publisher")]
 pub(crate) fn export(ty: Type<'_>) -> Result<Option<Vec<Example>>> {
-    let Some(suite) = suite(ty.definition().owner()) else {
+    let Some((suite, declaration)) = suite(ty.definition().owner()) else {
         return Ok(None);
     };
-    if ty.definition().id() != suite.declaration || ty.arguments().len() != 0 {
+    if ty.definition().id() != declaration || ty.arguments().len() != 0 {
         return Err("parser examples require the registered concrete declaration".into());
     }
     let cases = (suite.freeze)()?;
-    Ok((!cases.is_empty()).then_some(cases))
+    Ok((!cases.is_empty()).then(|| {
+        cases
+            .into_iter()
+            .map(|(input, expected)| Example {
+                input: input.into(),
+                expected: Nullable(expected),
+            })
+            .collect()
+    }))
 }
 
 /// Identify the publication and disambiguate nested parser owners.
@@ -113,14 +64,14 @@ pub(crate) fn replay(source: &Snapshot, draft: &Snapshot) -> Vec<String> {
         };
         let label = format!("{} FromStr", label(source, &node.owner));
         #[cfg(feature = "publisher")]
-        if let Some(suite) = suite(&node.owner).filter(|_| {
+        if let Some((suite, _)) = suite(&node.owner).filter(|_| {
             draft
                 .nodes
                 .iter()
                 .any(|n| n.owner == node.owner && n.external.is_some_and(|e| e.from_str))
         }) {
             for case in cases {
-                if let Err(reason) = (suite.verify)(case) {
+                if let Err(reason) = (suite.verify)(&case.input, case.expected.0.as_deref()) {
                     errors.push(format!("{label} {:?}: {reason}", case.input));
                 }
             }
@@ -136,11 +87,34 @@ pub(crate) fn replay(source: &Snapshot, draft: &Snapshot) -> Vec<String> {
 #[cfg(all(test, feature = "publisher"))]
 mod tests {
     use super::*;
-    use contract_fixture::{Target, TargetContract};
+    use contract_fixture::TargetContract;
     use std::collections::{BTreeMap, BTreeSet};
+    use wire::json;
 
     fn target() -> Snapshot {
         Snapshot::export(&TargetContract::descriptor()).unwrap()
+    }
+
+    /// Only the nested declaration supplies examples.
+    #[published::contract(version = 1)]
+    #[wire::codec(json)]
+    struct Envelope {
+        /// An external enum registered separately in the publisher catalog.
+        #[field(id = 1)]
+        target: contract_fixture::Target,
+    }
+
+    #[test]
+    fn nested_examples_follow_the_declaration_and_replay() {
+        let mut draft = Snapshot::export(&EnvelopeContract::descriptor()).unwrap();
+        assert!(draft.nodes[0].examples.is_none());
+        assert_eq!(draft.nodes[1].examples, target().nodes[0].examples);
+        let mut old = draft.clone();
+        old.nodes[1].examples.as_mut().unwrap()[0].expected.0 = None;
+        draft.nodes[1].examples = None;
+        let errors = replay(&old, &draft);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("Envelope v1 Target FromStr"));
     }
 
     #[test]
@@ -167,17 +141,21 @@ mod tests {
 
     #[test]
     fn rejection_requires_conversion_and_acceptance_requires_object_meaning() {
+        let verify = TargetContract::descriptor().examples.unwrap().verify;
         let mut case = Example {
             input: "x".repeat(json::Limits::default().string_bytes + 1),
             expected: Nullable(None),
         };
         assert_eq!(
-            verify::<Target>(&case),
+            verify(&case.input, case.expected.0.as_deref()),
             Err("input failed before conversion")
         );
         case.input = "7".into();
         case.expected.0 = Some("{}".into());
-        assert_eq!(verify::<Target>(&case), Err("expected object unreadable"));
+        assert_eq!(
+            verify(&case.input, case.expected.0.as_deref()),
+            Err("expected object unreadable")
+        );
     }
 
     #[test]

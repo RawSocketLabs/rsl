@@ -14,12 +14,17 @@ use wire::{codec, json};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// Load every declaration before exporting a parent that may refer to it.
+#[cfg(feature = "publisher")]
+static PUBLISHER: std::sync::LazyLock<Vec<published::Descriptor>> =
+    std::sync::LazyLock::new(|| contract_fixture::catalog().into());
+
 /// Collect explicit roots, rejecting collisions before accessing history.
 #[cfg(feature = "publisher")]
 fn catalog() -> Result<BTreeMap<String, Snapshot>> {
     let mut roots = BTreeMap::new();
     let mut owners = BTreeMap::new();
-    for d in contract_fixture::catalog() {
+    for d in PUBLISHER.iter() {
         for ty in d.graph.types().filter(|ty| {
             matches!(
                 ty.kind(),
@@ -38,7 +43,7 @@ fn catalog() -> Result<BTreeMap<String, Snapshot>> {
                 .into());
             }
         }
-        let s = Snapshot::export(&d)?;
+        let s = Snapshot::export(d)?;
         if roots.insert(s.name.clone(), s).is_some() {
             return Err("duplicate published name".into());
         }

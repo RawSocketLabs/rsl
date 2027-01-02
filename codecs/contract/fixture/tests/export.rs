@@ -294,3 +294,37 @@ fn external_mapping_describes_input_and_output_separately() {
     assert_eq!(json::encode(&target).unwrap(), br#"{"frequency":7}"#);
     assert!(json::decode::<Target>(br#"{"frequency":7,"preset":null}"#).is_err());
 }
+
+/// Keep historical replay available when this release adds no cases.
+#[published::contract(version = 2, closed, examples = self::EMPTY_CASES)]
+#[wire::codec(json, external, from_str)]
+#[derive(PartialEq)]
+enum Count {
+    /// Unsigned decimal input.
+    #[variant(id = 1, tag = "count")]
+    Value(u32),
+}
+
+const EMPTY_CASES: &[(&str, Option<Count>)] = &[];
+
+impl core::str::FromStr for Count {
+    type Err = core::num::ParseIntError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        input.parse().map(Self::Value)
+    }
+}
+
+#[test]
+fn empty_slice_retains_the_typed_reader() {
+    let suite = CountContract::descriptor().examples.unwrap();
+    assert_eq!((suite.freeze)().unwrap(), Vec::new());
+    assert_eq!((suite.verify)("7", Some(r#"{"count":7}"#)), Ok(()));
+    assert_eq!((suite.verify)("bad", None), Ok(()));
+    assert_eq!((suite.verify)("7", None), Err("expected rejection"));
+    assert!(
+        contract_fixture::EventContract::descriptor()
+            .examples
+            .is_none()
+    );
+}
