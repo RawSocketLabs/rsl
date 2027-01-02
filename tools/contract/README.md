@@ -131,6 +131,26 @@ with a BOM or shebang, and ambiguous selections require manual assignment.
 Assignment skips unknown fallbacks and preserves explicit tag overrides.
 
 
+## External tags and string inputs
+
+With `#[contract(version = 1, closed)]` and `#[codec(json, external)]`, each
+single-payload variant has a stable ID and a JSON key. For example,
+`#[variant(id = 3, tag = "frequency")] Static(u32)` writes `{"frequency":7}`
+for `Static(7)`. Exactly one recognized key must appear, even when another
+recognized key has a null value. Unrelated members are validated and skipped.
+
+`#[codec(json, external, from_str)]` also accepts strings through the enum's
+`FromStr` implementation. Writers still emit objects. Inspect
+`Representation::JsonExternal { tags, from_str }` and follow each tag's
+`field` to its variant ID and payload. Format 2 stores the input flag under
+`external.from_str`. An enum without `external` retains its adjacent layout
+when JSON is covered.
+
+Changing layouts fails compatibility in both directions. Adding string input
+is compatible. Removing it fails while any supported release promises it.
+CI reports the grammar and meaning as unverified. Keep parser examples and
+rejection tests alongside handwritten `FromStr` implementations.
+
 ## Adjacent tags, forwarding and input limits
 
 Use `#[contract(version = 1, closed)]` for an enum that rejects unknown tags.

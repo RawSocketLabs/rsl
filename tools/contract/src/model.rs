@@ -118,6 +118,14 @@ pub(crate) fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+/// External tags always write objects. The optional string form is input-only.
+#[codec(json)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct External {
+    /// The decoder also invokes `FromStr` on quoted input.
+    pub from_str: bool,
+}
+
 /// A concrete use. All references index the owning snapshot, root first.
 #[codec(json)]
 #[derive(Clone, Debug, PartialEq)]
@@ -136,6 +144,9 @@ pub(crate) struct Node {
 
     /// Unknown-tag behavior, present only on enum nodes.
     pub unknown: Option<String>,
+
+    /// Absent for adjacent tags, non-enums and logical-only publications.
+    pub external: Option<External>,
 
     /// Additional logical kinds, absent for original graph nodes.
     pub kind: Option<String>,
@@ -238,6 +249,7 @@ impl Node {
             sequence: false,
             length: None,
             unknown: None,
+            external: None,
             kind: None,
             minimum: None,
             arguments: vec![],
@@ -271,11 +283,18 @@ fn reference<'a>(queue: &mut Vec<Type<'a>>, ty: Type<'a>) -> Result<u32> {
 }
 
 #[cfg(any(test, feature = "publisher"))]
-fn mapping(ty: Type<'_>) -> Result<Vec<Member>> {
-    let [Representation::Json(fields)] = ty.representations() else {
-        return Err(format!("{} needs a JSON mapping", ty.name()).into());
+fn set_mapping(ty: Type<'_>, node: &mut Node) -> Result<()> {
+    let fields = match ty.representations() {
+        [Representation::Json(fields)] => fields,
+        [Representation::JsonExternal { tags, from_str }] => {
+            node.external = Some(External {
+                from_str: *from_str,
+            });
+            tags
+        }
+        _ => return Err(format!("{} needs a JSON mapping", ty.name()).into()),
     };
-    fields
+    let members = fields
         .iter()
         .map(|m| {
             let field = ty.field(m.field).ok_or("unknown JSON field")?;
@@ -303,7 +322,9 @@ fn mapping(ty: Type<'_>) -> Result<Vec<Member>> {
                     }),
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    node.json = Nullable(Some(members));
+    Ok(())
 }
 
 impl Snapshot {
@@ -381,7 +402,7 @@ impl Snapshot {
                         });
                     }
                     if !d.covered.is_empty() {
-                        node.json = Nullable(Some(mapping(ty)?));
+                        set_mapping(ty, &mut node)?;
                     }
                 }
                 _ => return Err("unsupported schema kind".into()),
@@ -494,6 +515,13 @@ impl Snapshot {
             return Err("invalid JSON guarantees".into());
         }
         for n in &self.nodes {
+            if n.external.is_some()
+                && (self.format != 2
+                    || n.json.0.is_none()
+                    || n.unknown.as_deref() != Some("closed"))
+            {
+                return Err("external tags require a closed JSON enum".into());
+            }
             if let Some(policy) = n.unknown.as_deref() {
                 if n.owner.is_empty()
                     || n.kind.is_some()

@@ -20,6 +20,14 @@ pub(crate) fn check(
     notices: &mut Vec<String>,
 ) -> Vec<String> {
     let mut errors = Vec::new();
+    for node in &draft.nodes {
+        if node.external.is_some_and(|layout| layout.from_str) {
+            notices.push(format!(
+                "{} {}: FromStr grammar and meaning unverified",
+                draft.name, node.owner
+            ));
+        }
+    }
     let mut seen = BTreeSet::new();
     let mut previous = BTreeSet::new();
     for release in history.values().chain([draft]).filter(|s| s.format == 1) {
@@ -173,6 +181,19 @@ fn compare_values(
     }
 }
 
+/// Compare writer layouts in both directions, accepted input forms only from old to new.
+fn check_layout(writer: &Node, reader: &Node, older: bool, pair: &str, errors: &mut Vec<String>) {
+    match (writer.external, reader.external) {
+        (Some(_), None) | (None, Some(_)) => errors.push(format!(
+            "{pair}: JSON enum layout changed between adjacent and external tags"
+        )),
+        (Some(old), Some(new)) if older && old.from_str && !new.from_str => {
+            errors.push(format!("{pair}: reader removed JSON string input"));
+        }
+        _ => {}
+    }
+}
+
 fn check_variants(
     writer: &Node,
     reader: &Node,
@@ -245,6 +266,7 @@ fn direction(
         let emitted_indices = indices(writer);
         let reads = indices(reader);
         if let Some((out, input)) = mappings {
+            check_layout(writer, reader, older, &pair, errors);
             check_keys(out, input, &pair, errors);
         }
         check_variants(writer, reader, &pair, errors, notices);
@@ -676,5 +698,98 @@ mod graph_tests {
             Vec::<String>::new()
         );
         assert!(notices[0].contains("discards unknown variant 4"));
+    }
+}
+
+#[cfg(test)]
+mod external_tests {
+    use super::*;
+    use crate::model::External;
+    use published::contract;
+    use wire::codec;
+
+    /// A published object key and its alternate input grammar.
+    #[contract(version = 1, closed)]
+    #[codec(json, external, from_str)]
+    enum Choice {
+        /// The nullable payload does not make the tag optional.
+        #[variant(id = 2, tag = "count")]
+        Count(Option<u32>),
+    }
+
+    impl core::str::FromStr for Choice {
+        type Err = core::num::ParseIntError;
+
+        fn from_str(input: &str) -> Result<Self, Self::Err> {
+            input.parse().map(|count| Self::Count(Some(count)))
+        }
+    }
+
+    /// Exercise the same layout below a record boundary.
+    #[contract(version = 1)]
+    #[codec(json)]
+    struct Envelope {
+        /// Nested published enum.
+        #[field(id = 7)]
+        choice: Choice,
+    }
+
+    #[test]
+    fn snapshots_preserve_external_metadata_only_when_covered() {
+        let mut descriptor = ChoiceContract::descriptor();
+        let snapshot = Snapshot::export(&descriptor).unwrap();
+        let root = &snapshot.nodes[0];
+        assert_eq!(root.external, Some(External { from_str: true }));
+        assert_eq!(root.json.0.as_ref().unwrap()[0].key, "count");
+        assert_eq!(
+            Snapshot::parse(&snapshot.bytes().unwrap()).unwrap(),
+            snapshot
+        );
+        descriptor.covered = &[];
+        let mut logical = Snapshot::export(&descriptor).unwrap();
+        assert_eq!(logical.nodes[0].external, None);
+        logical.nodes[0].external = root.external;
+        assert!(logical.validate().is_err());
+        let mut invalid = snapshot.clone();
+        invalid.nodes[0].unknown = Some("preserve".into());
+        assert!(invalid.validate().is_err());
+        let mut record = Snapshot::export(&EnvelopeContract::descriptor()).unwrap();
+        record.nodes[0].external = root.external;
+        assert!(record.validate().is_err());
+    }
+
+    #[test]
+    fn compare_external_layout_and_reader_only_inputs() {
+        let mut old = Snapshot::export(&EnvelopeContract::descriptor()).unwrap();
+        old.nodes[1].external = Some(External { from_str: false });
+        let old = Snapshot::parse(&old.bytes().unwrap()).unwrap();
+        let mut next = Snapshot::export(&EnvelopeContract::descriptor()).unwrap();
+        next.version = 2;
+        let mut history = BTreeMap::from([(1, old.clone())]);
+        let mut notices = Vec::new();
+        assert_eq!(
+            check(&history, &BTreeSet::from([1]), &next, &mut notices),
+            Vec::<String>::new()
+        );
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.contains("Choice: FromStr grammar"))
+        );
+        history.insert(2, next);
+        let mut draft = old;
+        draft.version = 3;
+        let both = BTreeSet::from([1, 2]);
+        let errors = check(&history, &both, &draft, &mut Vec::new());
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("reader v3.7: reader removed JSON string input"));
+        assert_eq!(
+            check(&history, &BTreeSet::from([1]), &draft, &mut Vec::new()),
+            Vec::<String>::new()
+        );
+        draft.nodes[1].external = None;
+        let errors = check(&history, &both, &draft, &mut Vec::new());
+        assert_eq!(errors.len(), 4);
+        assert!(errors.iter().all(|e| e.contains("layout changed")));
     }
 }
