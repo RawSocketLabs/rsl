@@ -136,29 +136,7 @@ fn codebook(bits: &mut Bits<'_>) -> Option<()> {
     if dimensions == 0 || entries == 0 {
         return None;
     }
-    let ordered = bits.read(1)? != 0;
-    if ordered {
-        let mut remaining = entries;
-        let first = bits.count(5)?;
-        for _ in first..=32 {
-            if remaining == 0 {
-                break;
-            }
-            let count = bits.index(ilog(remaining), remaining + 1)?;
-            remaining -= count;
-        }
-        if remaining != 0 {
-            return None;
-        }
-    } else if bits.read(1)? == 1 {
-        for _ in 0..entries {
-            if bits.read(1)? == 1 {
-                bits.skip(5)?;
-            }
-        }
-    } else {
-        bits.skip(entries * 5)?;
-    }
+    codeword_lengths(bits, entries)?;
     let values = match bits.read(4)? {
         0 => return Some(()),
         1 => lookup_values(entries, dimensions),
@@ -169,6 +147,39 @@ fn codebook(bits: &mut Bits<'_>) -> Option<()> {
     let width = bits.count(4)?;
     bits.skip(1)?;
     bits.skip(values.checked_mul(width)?)
+}
+
+/// Checks Huffman tree occupancy under Vorbis I §3.2.1 and its single-entry erratum.
+fn codeword_lengths(bits: &mut Bits<'_>, entries: usize) -> Option<()> {
+    // Count leaves in units of a depth-32 slot, including whole ordered runs.
+    const FULL_TREE: u64 = 1 << 32;
+    let mut free = FULL_TREE;
+    let mut used = 0;
+    if bits.read(1)? == 1 {
+        let first = bits.count(5)?;
+        for length in first..=32 {
+            if used == entries {
+                break;
+            }
+            let remaining = entries - used;
+            let count = bits.index(ilog(remaining), remaining + 1)?;
+            free = free.checked_sub((count as u64) << (32 - length))?;
+            used += count;
+        }
+        if used != entries {
+            return None;
+        }
+    } else {
+        let sparse = bits.read(1)? == 1;
+        for _ in 0..entries {
+            if !sparse || bits.read(1)? == 1 {
+                let length = bits.count(5)?;
+                free = free.checked_sub(1 << (32 - length))?;
+                used += 1;
+            }
+        }
+    }
+    (free == 0 || (used == 1 && free == FULL_TREE / 2)).then_some(())
 }
 
 /// Walks a floor 0 or floor 1 configuration.

@@ -531,6 +531,11 @@ pub(crate) fn vorbis_setup() -> Vec<u8> {
 
 /// A setup with enough floor definitions can span pages without changing its modes.
 fn vorbis_setup_with_floors(floors: u32) -> Vec<u8> {
+    vorbis_setup_with_book(floors, 1, &[(1, 0), (1, 0), (5, 0)])
+}
+
+/// Builds setup with caller-supplied codeword length fields.
+fn vorbis_setup_with_book(floors: u32, entries: u32, lengths: &[(usize, u32)]) -> Vec<u8> {
     let mut packet = b"\x05vorbis".to_vec();
     let mut at = packet.len() * 8;
     let mut put = |width, value: u32| {
@@ -542,15 +547,14 @@ fn vorbis_setup_with_floors(floors: u32) -> Vec<u8> {
             at += 1;
         }
     };
+    for (width, value) in [(8, 0), (24, 0x56_43_42), (16, 1), (24, entries)] {
+        put(width, value);
+    }
+    for &(width, value) in lengths {
+        put(width, value);
+    }
     for (width, value) in [
-        // Codebook count, sync, dimensions, entry count, unordered dense lengths, lookup.
-        (8, 0),
-        (24, 0x56_43_42),
-        (16, 1),
-        (24, 1),
-        (1, 0),
-        (1, 0),
-        (5, 0),
+        // Scalar codebook, one time transform, and the floor count.
         (4, 0),
         // One time transform and the floor count.
         (6, 0),
@@ -613,6 +617,95 @@ fn vorbis_packet_modes_determine_initial_offset() {
         assert_eq!(stored(&source).streams[0].start, Some(offset));
         assert_eq!(only(&source).length, Some(span(length, 44_100)));
         assert_eq!(source.notes().len(), 1);
+    }
+}
+
+/// Named codebook fixture with an entry count and packed length fields.
+type VorbisBook<'a> = (&'a str, u32, &'a [(usize, u32)]);
+
+#[test]
+fn vorbis_rejects_invalid_codeword_lengths() {
+    let identification = vorbis(44_100);
+    let cases: &[VorbisBook<'_>] = &[
+        (
+            "dense oversubscribed",
+            3,
+            &[(1, 0), (1, 0), (5, 0), (5, 0), (5, 0)],
+        ),
+        ("dense incomplete", 2, &[(1, 0), (1, 0), (5, 1), (5, 1)]),
+        ("empty sparse", 2, &[(1, 0), (1, 1), (1, 0), (1, 0)]),
+        (
+            "sparse long singleton",
+            2,
+            &[(1, 0), (1, 1), (1, 0), (1, 1), (5, 1)],
+        ),
+        ("ordered oversubscribed", 3, &[(1, 1), (5, 0), (2, 3)]),
+        ("ordered incomplete", 2, &[(1, 1), (5, 1), (2, 2)]),
+        ("ordered count overrun", 2, &[(1, 1), (5, 0), (2, 3)]),
+        (
+            "ordered length overrun",
+            2,
+            &[(1, 1), (5, 31), (2, 1), (1, 1)],
+        ),
+    ];
+    for &(name, entries, lengths) in cases {
+        let setup = vorbis_setup_with_book(1, entries, lengths);
+        let headers: Packets = &[&identification, b"\x03vorbis", &setup];
+        let source = open(&Clip(stream(1, headers, 500, &[&[0], &[2]]).concat()));
+        assert_eq!(only(&source).length, None, "{name}");
+        assert!(
+            source.notes().iter().any(|note| {
+                matches!(
+                    note,
+                    Note::Damaged(Fault::Ogg {
+                        kind: OggFault::VorbisSetup,
+                        ..
+                    })
+                )
+            }),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn vorbis_accepts_valid_codeword_lengths() {
+    let identification = vorbis(44_100);
+    let mut deep = vec![(1, 1), (5, 0)];
+    for remaining in (3u32..=33).rev() {
+        deep.push((remaining.bit_width() as usize, 1));
+    }
+    deep.push((2, 2));
+    let cases: &[VorbisBook<'_>] = &[
+        ("dense singleton", 1, &[(1, 0), (1, 0), (5, 0)]),
+        (
+            "dense unordered",
+            3,
+            &[(1, 0), (1, 0), (5, 1), (5, 0), (5, 1)],
+        ),
+        (
+            "sparse singleton",
+            2,
+            &[(1, 0), (1, 1), (1, 0), (1, 1), (5, 0)],
+        ),
+        (
+            "sparse complete",
+            3,
+            &[(1, 0), (1, 1), (1, 1), (5, 0), (1, 0), (1, 1), (5, 0)],
+        ),
+        ("ordered gap", 4, &[(1, 1), (5, 0), (3, 0), (3, 4)]),
+        ("ordered depth 32", 33, &deep),
+        (
+            "ordered large run",
+            1 << 23,
+            &[(1, 1), (5, 22), (24, 1 << 23)],
+        ),
+    ];
+    for &(name, entries, lengths) in cases {
+        let setup = vorbis_setup_with_book(1, entries, lengths);
+        let headers: Packets = &[&identification, b"\x03vorbis", &setup];
+        let source = open(&Clip(stream(1, headers, 500, &[&[0], &[2]]).concat()));
+        assert_eq!(only(&source).length, Some(span(500, 44_100)), "{name}");
     }
 }
 
