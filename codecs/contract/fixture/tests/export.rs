@@ -275,3 +275,44 @@ fn scratch_borrows_and_escaped_input() {
     let text: Text = json::decode(br#"{"name":"abc","detail":"a\nb"}"#).unwrap();
     assert!(matches!(text.detail, std::borrow::Cow::Owned(_)));
 }
+
+/// Both forms select the same payload, but only the keyed object is emitted.
+#[published::contract(version = 1, closed)]
+#[wire::codec(json, external, from_str)]
+#[derive(Debug, PartialEq)]
+enum Target {
+    /// Integer in whole hertz.
+    #[variant(id = 3, tag = "frequency")]
+    Static(u32),
+
+    /// Select a preset by number.
+    #[variant(id = 1, tag = "preset")]
+    Preset(u8),
+}
+
+impl core::str::FromStr for Target {
+    type Err = core::num::ParseIntError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        input.parse().map(Self::Static)
+    }
+}
+
+#[test]
+fn external_mapping_describes_input_and_output_separately() {
+    let descriptor = TargetContract::descriptor();
+    let [Representation::JsonExternal { tags, from_str }] = descriptor.covered else {
+        panic!("expected external tags");
+    };
+    assert!(*from_str);
+    assert_eq!(tags.len(), 2);
+    assert_eq!((tags[0].field, tags[0].key), ("Static", "frequency"));
+    assert_eq!(tags[1].key, "preset");
+    let field = descriptor.graph.root().field(tags[0].field).unwrap();
+    assert_eq!(field.id(), Some(3));
+    assert_eq!(field.ty().kind(), Kind::Unsigned(32));
+    let target = json::decode::<Target>(br#""7""#).unwrap();
+    assert_eq!(target, Target::Static(7));
+    assert_eq!(json::encode(&target).unwrap(), br#"{"frequency":7}"#);
+    assert!(json::decode::<Target>(br#"{"frequency":7,"preset":null}"#).is_err());
+}

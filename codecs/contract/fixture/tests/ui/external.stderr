@@ -10,9 +10,3 @@ error: external variants require one unnamed payload and no unknown fallback
    |
 12 |     Ready,
    |     ^^^^^
-
-error: external JSON enum schemas are not yet supported
-  --> tests/ui/external.rs:17:6
-   |
-17 | enum UnsupportedSchema {
-   |      ^^^^^^^^^^^^^^^^^

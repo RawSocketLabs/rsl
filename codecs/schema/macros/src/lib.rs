@@ -29,25 +29,22 @@ pub fn derive(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Require a concrete enum with a supported tag layout.
-fn validate_enum(input: &DeriveInput) -> Result<()> {
-    if input
+/// The codec emits a bare marker for adjacent tags and a string-input flag for external tags.
+fn enum_mapping(input: &DeriveInput, rt: &Tokens, tags: &Tokens) -> Result<Tokens> {
+    let Some(attr) = input
         .attrs
         .iter()
-        .any(|a| a.path().is_ident("__schema_json") && matches!(a.meta, syn::Meta::List(_)))
-    {
-        return Err(Error::new_spanned(
-            &input.ident,
-            "external JSON enum schemas are not yet supported",
-        ));
-    }
-    if !input.generics.params.is_empty() {
-        return Err(Error::new_spanned(
-            &input.generics,
-            "expected concrete enum",
-        ));
-    }
-    Ok(())
+        .find(|a| a.path().is_ident("__schema_json"))
+    else {
+        return Ok(Tokens::new());
+    };
+    let mapping = if matches!(attr.meta, syn::Meta::List(_)) {
+        let from_str = attr.parse_args::<syn::LitBool>()?;
+        quote!(#rt::Representation::JsonExternal { tags: &[#tags], from_str: #from_str })
+    } else {
+        quote!(#rt::Representation::Json(&[#tags]))
+    };
+    Ok(quote!(const REPRESENTATIONS: &'static [#rt::Representation] = &[#mapping];))
 }
 
 fn expand(mut input: DeriveInput) -> Result<Tokens> {
@@ -252,7 +249,12 @@ fn enumeration(
     owner: Option<LitStr>,
     json: bool,
 ) -> Result<Tokens> {
-    validate_enum(input)?;
+    if !input.generics.params.is_empty() {
+        return Err(Error::new_spanned(
+            &input.generics,
+            "expected concrete enum",
+        ));
+    }
     let name = &input.ident;
     let label = name.unraw().to_string();
     let owner = owner.map_or_else(|| label.clone(), |s| s.value());
@@ -339,7 +341,7 @@ fn enumeration(
         };
         registrations.extend(quote!({#local fields.field::<#ty>(#field,#id,None);}));
     }
-    let reps=json.then(||quote!(const REPRESENTATIONS:&'static [#rt::Representation]=&[#rt::Representation::Json(&[#tags])];));
+    let reps = enum_mapping(input, rt, &tags)?;
     Ok(quote!(impl #rt::Schema for #name {
         const NAME:&'static str=#label;
         const OWNER:&'static str=#owner;

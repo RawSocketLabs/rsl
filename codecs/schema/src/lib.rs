@@ -97,7 +97,7 @@ pub trait Schema: Sized + 'static {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Kind {
-    /// Adjacent-tag variants with a declared fallback.
+    /// Enum variants with an unknown-tag policy.
     Enum(UnknownPolicy),
 
     /// Explicit JSON null.
@@ -244,6 +244,15 @@ pub enum Representation {
 
     /// Convert through the unsigned primitive described by the newtype.
     JsonUnsigned,
+
+    /// Exactly one recognized variant key selects a payload. Writers emit an object.
+    JsonExternal {
+        /// Rust variant names and their JSON keys in declaration order.
+        tags: &'static [JsonField],
+
+        /// Readers also accept JSON strings using the enum's `FromStr` grammar.
+        from_str: bool,
+    },
 
     /// JSON object members in writer order. Unknown keys are validated and skipped.
     Json(&'static [JsonField]),
@@ -600,7 +609,7 @@ mod tests {
     }
 }
 
-/// Behavior for an unknown adjacent tag.
+/// Behavior for an unknown JSON variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnknownPolicy {
     /// Requires an explicit choice before publication.
