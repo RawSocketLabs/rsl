@@ -7,6 +7,24 @@ use quote::{format_ident, quote};
 use std::collections::BTreeSet;
 use syn::{DeriveInput, Error, LitInt, LitStr, Result, ext::IdentExt};
 
+mod cases;
+
+/// Infer scalar inputs in a constant `Cases::new()` chain.
+///
+/// `#[codec::cases(Self::new)]` wraps each expected value in `Self::new`.
+/// Unsuffixed integer inputs become decimal number tokens and string literals
+/// become decoded string contents. Use explicit `Input` expressions for other
+/// inputs or to preserve exact spelling. Canonical output stays byte-exact.
+#[proc_macro_attribute]
+pub fn cases(args: TokenStream, input: TokenStream) -> TokenStream {
+    cases::expand(
+        &syn::parse_macro_input!(args as syn::Path),
+        syn::parse_macro_input!(input),
+    )
+    .unwrap_or_else(Error::into_compile_error)
+    .into()
+}
+
 /// Generate JSON readers and writers for records and enums.
 /// `#[codec(json, external)]` maps each single-payload variant to an object key.
 /// Exactly one declared key is required. Other members are validated and skipped.
