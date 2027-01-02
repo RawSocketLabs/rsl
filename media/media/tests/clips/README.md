@@ -59,3 +59,8 @@ shows both. Starting at the second group skips the leading picture.
 as from a phone that was held upright.
 
 The encryption key is a made-up one that protects nothing.
+
+`hdr-pq.mp4` is one 32×24 AV1 picture, an uncolored 10-bit limited-range ramp with BT.2020
+primaries and PQ transfer. It exercises HDR thumbnail selection and PNG signaling. Generated with
+FFmpeg using `nullsrc=size=32x24,format=yuv420p10le,geq=lum=128+20*X:cb=512:cr=512`,
+`-frames:v 1 -an -c:v libaom-av1 -threads 1 -cpu-used 8 -crf 0 -bsf:v av1_metadata=color_primaries=9:transfer_characteristics=16:matrix_coefficients=9:color_range=tv`.

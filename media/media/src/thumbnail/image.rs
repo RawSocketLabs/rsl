@@ -4,6 +4,9 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::Path;
 
+use media_picture::{Error as PictureError, Layout, Rendering};
+
+use super::decoded::MOST;
 use super::shot::Ready;
 use crate::new_file::NewFile;
 use crate::{Action, Error, ErrorKind, Refusal};
@@ -12,7 +15,7 @@ use crate::{Action, Error, ErrorKind, Refusal};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Image {
-    /// PNG, which has all pixels as they are.
+    /// PNG, which keeps transparency and preserves PQ or HLG in 16 bits.
     Png,
 
     /// JPEG, which is many times smaller for pictures of a camera, but not exactly the same. Its colors have half the
@@ -77,18 +80,46 @@ pub(super) enum Encoder {
 impl Encoder {
     /// All of the file for what is to be made of a picture.
     pub(super) fn encode(self, ready: &Ready) -> Result<Vec<u8>, Refusal> {
-        let (picture, color, to) = (&ready.picture, ready.color, &ready.rendering);
+        let (picture, color) = (&ready.picture, ready.color);
+        let mut to = ready.rendering.clone();
+        if matches!(self, Self::Png(_)) {
+            Self::png_rendering(ready, &mut to)?;
+        }
         Ok(match (self, &ready.alpha) {
             (Self::Png(encoder), Some(alpha)) => {
-                let (picture, alpha) = picture.rendered_with_alpha(alpha, color, to)?;
+                let (picture, alpha) = picture.rendered_with_alpha(alpha, color, &to)?;
                 encoder.encode_with_alpha(&picture, &alpha)?
             }
-            (Self::Png(encoder), None) => encoder.encode(&picture.rendered(color, to)?)?,
+            (Self::Png(encoder), None) => encoder.encode(&picture.rendered(color, &to)?)?,
             (Self::Jpeg(encoder), Some(alpha)) => {
-                encoder.encode(&picture.rendered_on_white(alpha, color, to)?)?
+                encoder.encode(&picture.rendered_on_white(alpha, color, &to)?)?
             }
-            (Self::Jpeg(encoder), None) => encoder.encode(&picture.rendered(color, to)?)?,
+            (Self::Jpeg(encoder), None) => encoder.encode(&picture.rendered(color, &to)?)?,
         })
+    }
+
+    /// Preserves HDR in PNG and checks the extra output storage before rendering.
+    fn png_rendering(ready: &Ready, to: &mut Rendering) -> Result<(), PictureError> {
+        let format = ready.picture.format();
+        let color = ready.color.or(format.color).completed(format);
+        if matches!(color.transfer, 16 | 18) {
+            if color.renderable().primaries != color.primaries {
+                return Err(PictureError::Primaries(color.primaries));
+            }
+            to.transfer = color.transfer;
+            to.primaries = color.primaries;
+            to.bits = 16;
+
+            let color_planes = if format.layout == Layout::Gray { 1 } else { 3 };
+            let planes = color_planes + u128::from(ready.alpha.is_some());
+            let bytes = u128::from(to.width) * u128::from(to.height) * planes * 2;
+            // Bound temporary column tables and scanlines even for very wide, short inputs.
+            let working_row = (u64::from(format.width) + 1) * 128;
+            if bytes > u128::from(MOST) || working_row > MOST {
+                return Err(PictureError::TooLarge(MOST));
+            }
+        }
+        Ok(())
     }
 }
 

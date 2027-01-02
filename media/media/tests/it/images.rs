@@ -648,9 +648,53 @@ fn colors_that_numbers_say() {
         let taken = of(numbers, p3()).expect("an image");
         assert_eq!(taken, (vec![], converted(expected.0, expected.1)));
     }
-    for profile in [None, p3()] {
-        let refused = of([2, 16], profile).expect_err("it is HDR");
-        assert!(matches!(refused, ErrorKind::NoPicture { track: None, .. }));
+}
+
+#[test]
+fn hdr_png_retains_transfer_primaries_and_alpha() {
+    for transfer in [16, 18] {
+        let pixel = [64, 128, 192, 128];
+        let file = png(
+            (2, 2),
+            (ColorType::Rgba, BitDepth::Eight),
+            &pixel.repeat(4),
+            |_| {},
+            &[(*b"cICP", &[9, transfer, 0, 1])],
+        );
+        let photo = Photo::of(&file);
+        let shot = photo.shot().width(1);
+        let taken = take(shot).expect("an HDR PNG");
+        let decoded = media_png::Decoder::new(1024)
+            .decode(taken.bytes())
+            .expect("valid PNG");
+        let Picture::Sixteen(frame) = decoded.picture else {
+            panic!("HDR must have 16 bits");
+        };
+        assert_eq!((frame.format().width, frame.format().height), (1, 1));
+        assert_eq!(
+            frame.format().color,
+            Color {
+                primaries: 9,
+                transfer,
+                matrix: 0,
+                range: media_picture::Range::Full
+            },
+        );
+        for (plane, sample) in pixel[..3].iter().enumerate() {
+            assert!(frame.plane(plane).row(0)[0].abs_diff(u16::from(*sample) * 257) <= 2);
+        }
+        let Some(Picture::Sixteen(alpha)) = decoded.alpha else {
+            panic!("HDR PNG must retain 16-bit alpha");
+        };
+        assert_eq!(alpha.plane(0).row(0), [128 * 257]);
+        let refused = shot.plan_as(Image::Jpeg).expect_err("HDR requires PNG");
+        assert!(matches!(
+            refused.kind,
+            ErrorKind::NoPicture {
+                track: None,
+                reason: Refusal::Render(media_picture::Error::Hdr)
+            },
+        ));
     }
 }
 

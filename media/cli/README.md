@@ -1137,8 +1137,8 @@ more than about two milliseconds.
 - Convert Ogg files with anything but Opus, such as Vorbis, or copy what is in one into another file.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
-- Make a picture of HDR video, AV1 tile lists, interlaced Motion JPEG or the kind QuickTime calls `mjpb`.
-- Make a smaller image of one in HDR, or of a HEIC, AVIF, WebP or GIF file. JPEG files with four colors, as for print,
+- Make a JPEG thumbnail of HDR video, or make a picture of AV1 tile lists, interlaced Motion JPEG or the kind QuickTime calls `mjpb`.
+- Make a JPEG thumbnail of an HDR image, or make a smaller image of a HEIC, AVIF, WebP or GIF file. JPEG files with four colors, as for print,
   can't be read at all, and neither can images of more than 256 MiB.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
@@ -1609,9 +1609,9 @@ shows photo.jpg
 
 Cameras store a photo the way they were held, and note which side is up. The new image is stored upright, so every program
 shows it right. **Nothing else that is noted in the photo gets into the new file**, such as where and when it was
-taken. Its colors are those of sRGB, which programs expect of an image without a color profile. If the
-photo has a profile, such as the Display P3 of many phones, its colors are converted. It has 8 bits for each sample, also
-if the old one has 16. Where the old one is transparent, a new PNG file is, too.
+taken. SDR thumbnails use 8-bit sRGB, including when the source profile is Display P3 or the source uses 16-bit samples.
+PQ and HLG thumbnails from images or video use 16-bit PNG and keep the resolved primaries and transfer.
+They carry no mastering-display or dynamic HDR metadata. Where the old one is transparent, a new PNG file is, too.
 
 Without `--width` and `--height` the new image has the size of the old one. An image has no times and no tracks, so there is no
 `--at` or `--track`. Of a file with several images, such as a photo with a preview, it is the first one.
@@ -1865,7 +1865,7 @@ What is different:
 - A thumbnail is of the picture that is on at that time. For a time between two pictures, `ffmpeg` takes the later one.
 - A thumbnail has square pixels, and shrinking it averages light, so fine bright lines don't get darker. `ffmpeg` stores
   the shape of the pixels instead, which most programs ignore, and averages the numbers that stand for light.
-- A thumbnail of an image is converted to sRGB. `ffmpeg` keeps the color profile and the numbers as they are, so the new
+- An SDR thumbnail of an image is converted to sRGB. `ffmpeg` keeps the color profile and the numbers as they are, so the new
   image is only right in programs that look at the profile. It also keeps 16 bits, and a thumbnail always has 8.
 - A JPEG file of an image that is transparent in places has white behind it, and `on white` says so. `ffmpeg` shows the
   colors that are stored there, whatever they are, as if all were opaque.
