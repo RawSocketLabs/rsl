@@ -2,7 +2,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use published::{Example, accept, contract, reject};
+use published::{Example, accept, canonical, contract, reject};
 use wire::codec;
 
 /// Exercise compiler-selected implementations through a type alias.
@@ -228,7 +228,7 @@ pub struct Text<'a> {
 pub type Label = Text<'static>;
 
 /// Both forms select the same payload, but only the keyed object is emitted.
-#[published::contract(version = 1, closed, examples = TARGET_EXAMPLES)]
+#[published::contract(version = 2, closed, examples = TARGET_EXAMPLES)]
 #[wire::codec(json, external, from_str)]
 #[derive(Debug, PartialEq)]
 pub enum Target {
@@ -253,6 +253,7 @@ impl core::str::FromStr for Target {
 const TARGET_EXAMPLES: &[Example<Target>] = &[
     accept("7", Target::Static(7)),
     accept("007", Target::Static(7)),
+    canonical("007", r#"{"frequency":7}"#),
     accept("4294967295", Target::Static(u32::MAX)),
     reject("4294967296"),
     reject("bad"),

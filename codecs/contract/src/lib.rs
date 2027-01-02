@@ -38,26 +38,47 @@ pub struct Descriptor {
     pub covered: &'static [schema::Representation],
 }
 
-/// A parser input paired with its expected meaning or rejection.
+/// A promise about the reader or the bytes emitted after reading.
 ///
 /// ```
-/// use contract::{Example, accept, reject};
+/// use contract::{Example, accept, canonical, reject};
 ///
-/// const CASES: &[Example<u8>] = &[accept("007", 7), reject("256")];
-/// assert_eq!(CASES, &[("007", Some(7)), ("256", None)]);
+/// enum Target { Static(u32) }
+/// const CASES: &[Example<Target>] = &[
+///     accept("007", Target::Static(7)),
+///     canonical("007", r#"{"frequency":7}"#),
+///     reject("bad"),
+/// ];
 /// ```
-pub type Example<T> = (&'static str, Option<T>);
+#[derive(Debug, PartialEq)]
+pub enum Example<T> {
+    /// Input and the decoded value it must produce.
+    Accept(&'static str, T),
+
+    /// Input that must fail conversion.
+    Reject(&'static str),
+
+    /// Input and the exact UTF-8 output of the JSON writer.
+    Canonical(&'static str, &'static str),
+}
 
 /// Require the parser to accept these string contents as `expected`.
 #[must_use]
 pub const fn accept<T>(input: &'static str, expected: T) -> Example<T> {
-    (input, Some(expected))
+    Example::Accept(input, expected)
 }
 
 /// Require the parser to reject these string contents with a conversion error.
 #[must_use]
 pub const fn reject<T>(input: &'static str) -> Example<T> {
-    (input, None)
+    Example::Reject(input)
+}
+
+/// Require decoding `input` and re-encoding the result to produce exactly
+/// `output`, including whitespace, key order and escaping.
+#[must_use]
+pub const fn canonical<T>(input: &'static str, output: &'static str) -> Example<T> {
+    Example::Canonical(input, output)
 }
 
 /// A frozen example with the accepted value encoded as a JSON object.
@@ -70,6 +91,9 @@ pub struct ParserExamples {
 
     /// Compare a current or historical expectation with the compiled reader.
     pub verify: fn(&str, Option<&str>) -> Result<(), &'static str>,
+
+    /// Compare the current writer's bytes with the declared output.
+    pub canonical: fn(&str, &str) -> Result<(), &'static str>,
 }
 
 impl ParserExamples {
@@ -81,17 +105,14 @@ impl ParserExamples {
     ) -> Result<Vec<ParserExample>, &'static str> {
         cases
             .iter()
-            .map(|(input, value)| {
-                let bytes = value
-                    .as_ref()
-                    .map(&encode)
-                    .transpose()
-                    .map_err(|_| "could not encode expectation")?;
-                let object = bytes
-                    .map(String::from_utf8)
-                    .transpose()
-                    .map_err(|_| "invalid JSON text")?;
-                Ok((*input, object))
+            .map(|case| match case {
+                Example::Accept(input, value) => {
+                    let bytes = encode(value).map_err(|_| "could not encode expectation")?;
+                    let object = String::from_utf8(bytes).map_err(|_| "invalid JSON text")?;
+                    Ok(accept(input, object))
+                }
+                Example::Reject(input) => Ok(reject(input)),
+                Example::Canonical(input, output) => Ok(canonical(input, output)),
             })
             .collect()
     }

@@ -156,9 +156,9 @@ enum's descriptor in the publisher catalog as usual. The CLI discovers
 its examples for both root and nested uses, regardless of catalog order.
 
 ```rust
-use contract::{Example, accept, contract, reject};
+use contract::{Example, accept, canonical, contract, reject};
 
-#[contract(version = 1, closed, examples = TARGET_EXAMPLES)]
+#[contract(version = 2, closed, examples = TARGET_EXAMPLES)]
 #[codec(json, external, from_str)]
 #[derive(PartialEq)]
 pub enum Target {
@@ -171,6 +171,7 @@ pub enum Target {
 // The handwritten FromStr implementation is unchanged.
 const TARGET_EXAMPLES: &[Example<Target>] = &[
     accept("007", Target::Static(7)),
+    canonical("007", r#"{"frequency":7}"#),
     reject("4294967296"),
 ];
 ```
@@ -180,6 +181,16 @@ value as an encoded JSON object or null for rejection. The checker quotes
 each input and calls the actual JSON decoder. Accepted inputs must equal
 the decoded expected object. Rejections require a conversion error, so a
 decoder limit cannot satisfy a negative case.
+
+`canonical` freezes the supplied output literally. The checker decodes the
+input and compares the JSON writer's bytes with the UTF-8 bytes of the
+expected output. Even a change from `{"frequency":7}` to `{"frequency": 7}`
+fails. This promise applies only to the listed input. It does not select
+a different writer or require canonicalization of every JSON value.
+
+One input can have both `accept` and `canonical` promises. A rejection
+cannot share its input with another case. Use the constructors in place
+of raw tuples when migrating existing declarations.
 
 Snapshot creation checks the current examples before writing. Compatibility
 checks replay the draft and every supported release, including examples

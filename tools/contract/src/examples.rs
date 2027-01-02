@@ -11,8 +11,26 @@ pub(crate) struct Example {
     /// Unescaped input to the parser.
     pub input: String,
 
-    /// JSON object encoded from the publisher's typed value.
+    /// True only for byte-exact writer checks. Omitted for original cases.
+    pub canonical: Option<bool>,
+
+    /// Encoded typed value, literal canonical output, or null for rejection.
     pub expected: Nullable<String>,
+}
+
+/// Each input can promise both a value and exact output. Rejection precludes either.
+pub(crate) fn valid(cases: &[Example]) -> bool {
+    let mut semantic = std::collections::BTreeSet::new();
+    let mut exact = std::collections::BTreeSet::new();
+    !cases.is_empty()
+        && cases
+            .iter()
+            .all(|case| match (case.canonical, case.expected.0.as_deref()) {
+                (None, None) => semantic.insert(&case.input) && exact.insert(&case.input),
+                (None, Some(object)) => object.starts_with('{') && semantic.insert(&case.input),
+                (Some(true), Some(object)) => object.starts_with('{') && exact.insert(&case.input),
+                _ => false,
+            })
 }
 
 /// Use the declaring enum's examples wherever that owner occurs in the graph.
@@ -27,6 +45,8 @@ fn suite(owner: &str) -> Option<(&'static published::ParserExamples, std::any::T
 
 #[cfg(feature = "publisher")]
 pub(crate) fn export(ty: Type<'_>) -> Result<Option<Vec<Example>>> {
+    use published::Example::{Accept, Canonical, Reject};
+
     let Some((suite, declaration)) = suite(ty.definition().owner()) else {
         return Ok(None);
     };
@@ -37,9 +57,17 @@ pub(crate) fn export(ty: Type<'_>) -> Result<Option<Vec<Example>>> {
     Ok((!cases.is_empty()).then(|| {
         cases
             .into_iter()
-            .map(|(input, expected)| Example {
-                input: input.into(),
-                expected: Nullable(expected),
+            .map(|case| {
+                let (input, expected, canonical) = match case {
+                    Accept(input, value) => (input, Some(value), None),
+                    Reject(input) => (input, None, None),
+                    Canonical(input, output) => (input, Some(output.into()), Some(true)),
+                };
+                Example {
+                    input: input.into(),
+                    expected: Nullable(expected),
+                    canonical,
+                }
             })
             .collect()
     }))
@@ -71,7 +99,12 @@ pub(crate) fn replay(source: &Snapshot, draft: &Snapshot) -> Vec<String> {
                 .any(|n| n.owner == node.owner && n.external.is_some_and(|e| e.from_str))
         }) {
             for case in cases {
-                if let Err(reason) = (suite.verify)(&case.input, case.expected.0.as_deref()) {
+                let result = match (case.canonical, case.expected.0.as_deref()) {
+                    (Some(true), Some(output)) => (suite.canonical)(&case.input, output),
+                    (None, expected) => (suite.verify)(&case.input, expected),
+                    _ => Err("invalid canonical example"),
+                };
+                if let Err(reason) = result {
                     errors.push(format!("{label} {:?}: {reason}", case.input));
                 }
             }
@@ -119,7 +152,7 @@ mod tests {
 
     #[test]
     fn supported_examples_survive_removal_from_draft_until_retired() {
-        let mut old = target();
+        let mut old = Snapshot::parse(include_bytes!("../../../contracts/Target/v1.json")).unwrap();
         let mut draft = old.clone();
         draft.version = 3;
         draft.nodes[0].examples = None;
@@ -140,10 +173,58 @@ mod tests {
     }
 
     #[test]
+    fn exact_output_survives_history_and_distinguishes_equivalent_json() {
+        let frozen = include_bytes!("../../../contracts/Target/v2.json");
+        let mut old = Snapshot::parse(frozen).unwrap();
+        assert_eq!(crate::checked_bytes(&target()).unwrap(), frozen);
+        let mut draft = old.clone();
+        draft.version = 3;
+        draft.nodes[0].examples = None;
+        let cases = old.nodes[0].examples.as_mut().unwrap();
+        for case in cases.iter_mut().filter(|case| case.input == "007") {
+            case.expected.0 = Some(r#"{"frequency": 7}"#.into());
+        }
+
+        // Both expectations use identical spaced JSON. Only the byte check fails.
+        let error = crate::checked_bytes(&old).unwrap_err();
+        assert!(error.to_string().contains("canonical output bytes changed"));
+        let history = BTreeMap::from([(2, old)]);
+        let check = |supported| crate::compare::check(&history, &supported, &draft, &mut vec![]);
+        assert_eq!(
+            check(BTreeSet::from([2])),
+            [r#"Target v2 FromStr "007": canonical output bytes changed"#]
+        );
+        assert_eq!(check(BTreeSet::new()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn canonical_can_share_an_input_only_with_acceptance() {
+        let mut exact = Example {
+            input: "7".into(),
+            expected: Nullable(Some(r#"{"frequency":7}"#.into())),
+            canonical: Some(true),
+        };
+        let mut semantic = exact.clone();
+        semantic.canonical = None;
+        assert!(valid(&[semantic.clone(), exact.clone()]));
+        assert!(valid(&[exact.clone(), semantic.clone()]));
+        assert!(!valid(&[exact.clone(), exact.clone()]));
+        semantic.expected.0 = None;
+        assert!(!valid(&[exact.clone(), semantic.clone()]));
+        assert!(!valid(&[semantic, exact.clone()]));
+        exact.canonical = Some(false);
+        assert!(!valid(std::slice::from_ref(&exact)));
+        exact.canonical = Some(true);
+        exact.expected.0 = None;
+        assert!(!valid(&[exact]));
+    }
+
+    #[test]
     fn rejection_requires_conversion_and_acceptance_requires_object_meaning() {
         let verify = TargetContract::descriptor().examples.unwrap().verify;
         let mut case = Example {
             input: "x".repeat(json::Limits::default().string_bytes + 1),
+            canonical: None,
             expected: Nullable(None),
         };
         assert_eq!(
@@ -165,6 +246,7 @@ mod tests {
         for suffix in ["a", "b"] {
             cases.push(Example {
                 input: "\0".repeat(800 * 1024) + suffix,
+                canonical: None,
                 expected: Nullable(None),
             });
         }

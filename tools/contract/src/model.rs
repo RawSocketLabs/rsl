@@ -531,14 +531,7 @@ impl Snapshot {
                 return Err("external tags require a closed JSON enum".into());
             }
             if let Some(cases) = &n.examples {
-                let mut inputs = BTreeSet::new();
-                if !n.external.is_some_and(|e| e.from_str)
-                    || cases.is_empty()
-                    || cases.iter().any(|c| {
-                        !inputs.insert(&c.input)
-                            || c.expected.0.as_ref().is_some_and(|v| !v.starts_with('{'))
-                    })
-                {
+                if !n.external.is_some_and(|e| e.from_str) || !crate::examples::valid(cases) {
                     return Err("invalid FromStr examples".into());
                 }
             }
