@@ -22,6 +22,7 @@ media-matroska = { workspace = true }
 media-mpegts = { workspace = true }
 media-ogg = { workspace = true }
 media-opus = { workspace = true }
+media-vorbis = { workspace = true }
 media-picture = { workspace = true }
 media-png = { workspace = true }
 media-types = { workspace = true }

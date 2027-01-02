@@ -4,13 +4,12 @@ mod coding;
 pub(crate) mod lengths;
 mod stream;
 mod tags;
-mod vorbis;
 
 pub use stream::OpusStream;
 
 use std::io;
 
-use self::vorbis::Modes;
+use media_vorbis::Modes;
 
 use media_ogg::{End, ErrorKind as Unreadable, Event, Page, Reader, Reason, Skipped, Step, Stream};
 use media_opus::Packet;
@@ -271,6 +270,14 @@ impl OggStream {
     #[must_use]
     pub const fn codec(&self) -> Codec {
         self.coding.codec()
+    }
+
+    /// Identification fields for a Vorbis stream.
+    pub(crate) fn vorbis(&self) -> Option<coding::Vorbis> {
+        match self.coding {
+            Coding::Vorbis(head) => head,
+            _ => None,
+        }
     }
 
     /// What its positions count, if that is known.

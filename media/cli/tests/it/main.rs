@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use media::media_ogg::{Event, Reader, Step, Writer};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -985,6 +986,94 @@ fn opus_bitrate_requires_whole_packet_bytes() {
         assert_eq!(code, Some(2), "{rate} {error}");
         assert!(error.contains("--bitrate"), "{error}");
     }
+}
+
+#[test]
+fn vorbis_converts_to_wav_and_flac() {
+    let folder = folder(&["noise.vorbis.ogg"]);
+    for arguments in [
+        ["convert", "noise.vorbis.ogg", "noise.wav"],
+        ["convert", "noise.vorbis.ogg", "noise.flac"],
+        ["convert", "noise.flac", "roundtrip.wav"],
+    ] {
+        let (_, error, code) = run_in(&folder, &arguments);
+        assert_eq!(code, Some(0), "{arguments:?}: {error}");
+    }
+    let read = |name| fs::read(folder.path().join(name)).expect("written");
+    let wav = read("noise.wav");
+    let data = wav.windows(4).position(|chunk| chunk == b"data").unwrap() + 8;
+    assert_eq!(wav.len() - data, 9_261 * 4);
+    assert_eq!(wav, read("roundtrip.wav"));
+    let expected = [
+        2227_i16, 1723, -2142, -668, -5287, -3009, -637, -1597, 4461, 639, 4752, 1596,
+    ];
+    for (bytes, reference) in wav[data + 5000..].as_chunks::<2>().0.iter().zip(expected) {
+        let sample = i16::from_le_bytes(*bytes);
+        assert!(sample.abs_diff(reference) <= 1, "{sample} vs {reference}");
+    }
+    let (_, error, code) = run_in(
+        &folder,
+        &[
+            "convert",
+            "noise.vorbis.ogg",
+            "cut.wav",
+            "--from",
+            "0.05",
+            "--to",
+            "0.15",
+        ],
+    );
+    assert_eq!(code, Some(0), "{error}");
+    let cut = read("cut.wav");
+    assert_eq!(&cut[data..], &wav[data + 2205 * 4..data + 6615 * 4]);
+
+    // Move the audio granules back by 137 frames and shorten the EOS page
+    // by another 173. The packets, and thus the decoded samples, stay the same.
+    let (leading, trailing) = (137_u16, 173_u16);
+    let source = read("noise.vorbis.ogg");
+    let mut reader = Reader::new(source.len() as u64);
+    let mut writer = Writer::new(1);
+    let mut trimmed = Vec::new();
+    while let Step::Event(event) = reader.read(0, &source).unwrap() {
+        let Event::Page(page) = event else {
+            continue;
+        };
+        let packets = page.packets.iter().map(|packet| {
+            let mut ranges = packet.ranges();
+            let (Some(range), None) = (ranges.next(), ranges.next()) else {
+                panic!("expected complete packets on each fixture page");
+            };
+            &source[usize::try_from(range.start).unwrap()..usize::try_from(range.end).unwrap()]
+        });
+        let position = page.position.unwrap();
+        if page.is_last {
+            writer
+                .finish(
+                    packets,
+                    position - u64::from(leading) - u64::from(trailing),
+                    &mut trimmed,
+                )
+                .unwrap();
+        } else {
+            writer
+                .write(
+                    packets,
+                    position.saturating_sub(leading.into()),
+                    &mut trimmed,
+                )
+                .unwrap();
+        }
+    }
+    fs::write(folder.path().join("trimmed.ogg"), trimmed).unwrap();
+    let (_, error, code) = run_in(&folder, &["convert", "trimmed.ogg", "trimmed.wav"]);
+    assert_eq!(code, Some(0), "{error}");
+    let trimmed = read("trimmed.wav");
+    assert_eq!(trimmed.len() - data, 8_951 * 4);
+    assert_eq!(
+        &trimmed[data..],
+        &wav[data + usize::from(leading) * 4..wav.len() - usize::from(trailing) * 4],
+        "PCM must align after the initial and EOS trims"
+    );
 }
 
 #[test]

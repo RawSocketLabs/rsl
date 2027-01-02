@@ -25,6 +25,7 @@ use crate::files::{FileKind, Files};
 ///
 /// For sound, choose WAV, FLAC or Ogg Opus (.opus or .ogg). WAV and FLAC keep every
 /// sample of integer PCM and FLAC. Opus input is decoded to 16 bits at 48000 Hz.
+/// Ogg Vorbis with mono or stereo floor 1 is decoded to 16 bits at its original rate.
 ///
 /// Opus output is lossy. It accepts mono or left/right stereo from 8000 to 384000 Hz
 /// and resamples to 48000 Hz when needed. Use --as opus for a pipe.

@@ -7,6 +7,7 @@ mod pcm;
 mod pieces;
 mod sequence;
 mod timeline;
+mod vorbis;
 
 use std::io::{self, Write};
 use std::mem;
@@ -21,6 +22,7 @@ use media_wav::Format as WavFormat;
 
 use self::form::{Form, Maker};
 use self::frames::Frames;
+use self::pcm::Decoded;
 use self::sequence::{Coding, Player, Sequence};
 use self::timeline::{Format as Samples, Piece, Timeline};
 use crate::exact::Exact;
@@ -30,8 +32,8 @@ use crate::origin::{Origin, Reading};
 use crate::scan::Scan;
 use crate::splice::{FromMatroska, FromOgg, Splice};
 use crate::{
-    Action, Caveat, Container, Error, ErrorKind, Flac, Kind, Matroska, Mp4, Note, Ogg, Refusal,
-    Selection, Source, Stored, Track, Wav,
+    Action, Caveat, Container, Error, ErrorKind, Flac, Kind, Matroska, Mp4, Note, Ogg, OggStream,
+    Refusal, Selection, Source, Stored, Track, Wav,
 };
 
 /// A new file that is worked out to the last sample and not written yet, with sound that is decoded for it.
@@ -71,12 +73,16 @@ enum Stretch {
 
     /// Some of a track.
     Track(Sequence),
+
+    /// A continuous Ogg Vorbis stream.
+    Vorbis(Box<vorbis::Audio>),
 }
 
 /// Goes through what is to be in the new file.
 enum Playing<'a> {
     File(Playback),
     Track(Player<'a>),
+    Vorbis(Box<vorbis::Playback<'a>>),
 }
 
 /// Goes through a FLAC file.
@@ -106,11 +112,12 @@ const GAPS: usize = 1000;
 
 impl Stretch {
     /// Starts to go through it. `file` is the source, of `len` bytes.
-    fn play(&self, len: u64, file: Reading) -> Playing<'_> {
-        match self {
+    fn play(&self, len: u64, file: Reading) -> Result<Playing<'_>, ErrorKind> {
+        Ok(match self {
             Self::File(stored, asked) => Playing::File(Playback::new(stored, len, *asked, file)),
             Self::Track(sequence) => Playing::Track(sequence.play(len, file)),
-        }
+            Self::Vorbis(audio) => Playing::Vorbis(Box::new(audio.play(len, file)?)),
+        })
     }
 }
 
@@ -120,6 +127,7 @@ impl Playing<'_> {
         match self {
             Self::File(playback) => playback.next(),
             Self::Track(player) => player.next(),
+            Self::Vorbis(player) => player.next(),
         }
     }
 
@@ -128,6 +136,7 @@ impl Playing<'_> {
         match self {
             Self::File(playback) => playback.timeline.taken(),
             Self::Track(player) => player.taken,
+            Self::Vorbis(player) => player.written,
         }
     }
 
@@ -144,6 +153,7 @@ impl Playing<'_> {
                 maker.put(channels.map(|samples| &samples[taken.clone()]), buffer)
             }
             Self::Track(player) => maker.put(player.channels(taken), buffer),
+            Self::Vorbis(player) => maker.put(player.pcm.channels(taken), buffer),
         }
     }
 
@@ -152,6 +162,7 @@ impl Playing<'_> {
         match self {
             Self::File(playback) => playback.frames.reading(),
             Self::Track(player) => player.reading(),
+            Self::Vorbis(player) => player.reading(),
         }
     }
 }
@@ -391,7 +402,11 @@ impl Conversion<Container> {
         let source = selection.source();
         let index = Self::choose(selection)?;
         let stream = stored.tracks().nth(index as usize);
-        let coding = Coding::of_stream(stream.ok_or(ErrorKind::Changed)?);
+        let stream = stream.ok_or(ErrorKind::Changed)?;
+        if stream.codec() == crate::Codec::Vorbis {
+            return Self::of_vorbis(selection, stream, index, to);
+        }
+        let coding = Coding::of_stream(stream);
         let coding = coding.map_err(|reason| ErrorKind::refused(Some(index), reason))?;
         let head = coding.head().ok_or(ErrorKind::Changed)?;
         let open = || source.origin().open();
@@ -415,6 +430,75 @@ impl Conversion<Container> {
             conversion.caveats.extend(others);
         }
         Ok(conversion)
+    }
+
+    /// Vorbis playback uses its granule-trimmed sample range and the shared PCM writers.
+    fn of_vorbis(
+        selection: &Selection<'_>,
+        stream: &OggStream,
+        index: u32,
+        to: Container,
+    ) -> Result<Self, ErrorKind> {
+        let source = selection.source();
+        let from = source.origin();
+        let len = source.size();
+        let input = Input::new(from.open()?, len, Player::CHUNK);
+        let audio = vorbis::Audio::scan(stream, input);
+        from.open()?;
+        let mut audio = audio?;
+        let rate = audio.format.rate;
+        let track = &source.tracks()[index as usize];
+        let start = track
+            .start
+            .and_then(|start| Exact::new(start.ticks, start.clock))
+            .unwrap_or(Exact::ZERO);
+        let asked = Exact::ZERO.samples_in(selection.range, rate);
+        let delay = start
+            .ticks_of(Clock::per_second(rate))
+            .ok_or(ErrorKind::TimeRange)?;
+        let delay = u64::try_from(delay).map_err(|_| ErrorKind::TimeRange)?;
+        let visible = audio.visible.end - audio.visible.start;
+        let end = delay.checked_add(visible).ok_or(ErrorKind::TimeRange)?;
+        let taken = asked.start.min(end)..asked.end.min(end);
+        let first_audio = taken.start.max(delay);
+        if first_audio >= taken.end {
+            return Err(ErrorKind::NothingPlays);
+        }
+        audio.leading = first_audio - taken.start;
+        audio.taken =
+            audio.visible.start + (first_audio - delay)..audio.visible.start + (taken.end - delay);
+        let form = Form::new(to, audio.format, taken.end - taken.start)?;
+        let time = |sample| Span::new(sample, Clock::per_second(rate)).to_duration();
+        let mut caveats = Self::left_out(source);
+        if audio.leading != 0 {
+            caveats.push(Caveat::Pause {
+                at: Duration::ZERO,
+                length: time(audio.leading),
+            });
+        }
+        caveats.extend(form.resampled(index));
+        caveats.extend(
+            selection
+                .indices()?
+                .into_iter()
+                .filter(|&other| other != index)
+                .map(|other| Caveat::NotSound {
+                    track: other,
+                    kind: source.tracks()[other as usize].kind,
+                }),
+        );
+        Ok(Self {
+            to,
+            from: from.clone(),
+            new: Origin::Planned(None),
+            track: form.track(),
+            sound: Stretch::Vorbis(Box::new(audio)),
+            len,
+            form,
+            range: selection.range.map(|_| time(taken.start)..time(taken.end)),
+            to_end: taken.end == end,
+            caveats,
+        })
     }
 
     /// What was noted of the source and is not in the new file, if that is not said in another way.
@@ -678,7 +762,7 @@ impl<To> Conversion<To> {
         };
         let changed = || reading(ErrorKind::Changed);
         let source = self.from.open().map_err(reading)?;
-        let mut playing = self.sound.play(self.len, source);
+        let mut playing = self.sound.play(self.len, source).map_err(reading)?;
         let mut buffer = Vec::new();
         let mut maker = self.form.make(&mut buffer).map_err(reading)?;
         while let Some(piece) = playing.next().map_err(reading)? {
