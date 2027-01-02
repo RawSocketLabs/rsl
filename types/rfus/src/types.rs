@@ -2,6 +2,9 @@ use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
 use std::{slice, vec};
 
+#[cfg(feature = "codec")]
+use wire::{Cases, Input};
+
 use crate::error::ParseUnitError;
 use crate::parser::{self, UnitSet};
 
@@ -19,8 +22,18 @@ use crate::parser::{self, UnitSet};
 /// assert_eq!(bandwidth.hz(), 12_500);
 /// assert_eq!(bandwidth.to_string(), "12500");
 /// ```
+#[cfg_attr(feature = "codec", wire::codec(via = u64, from_str, cases = HERTZ_CASES))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Hertz(u64);
+
+#[cfg(feature = "codec")]
+const HERTZ_CASES: Cases<Hertz> = Cases::new()
+    .accept(Input::Number("0"), Hertz::new(0))
+    .accept(Input::Number("12500"), Hertz::new(12_500))
+    .accept(Input::Number("18446744073709551615"), Hertz::new(u64::MAX))
+    .accept_canonical(Input::String("12.5khz"), Hertz::new(12_500), "12500")
+    .reject(Input::String("1msps"))
+    .reject(Input::String("0.1hz"));
 
 impl Hertz {
     /// Create a quantity from a raw Hz value.
@@ -43,6 +56,18 @@ impl Hertz {
     /// `u32::MAX`.
     pub fn as_u32(self) -> Result<u32, ParseUnitError> {
         fit_u32(self.0, "Hz")
+    }
+}
+
+impl From<u64> for Hertz {
+    fn from(value: u64) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<Hertz> for u64 {
+    fn from(value: Hertz) -> Self {
+        value.hz()
     }
 }
 
@@ -74,8 +99,25 @@ impl FromStr for Hertz {
 /// assert_eq!(frequency.hz(), 450_500_000);
 /// assert_eq!(frequency.to_string(), "450500000");
 /// ```
+#[cfg_attr(feature = "codec", wire::codec(via = u64, from_str, cases = FREQUENCY_CASES))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FrequencyHz(u64);
+
+#[cfg(feature = "codec")]
+const FREQUENCY_CASES: Cases<FrequencyHz> = Cases::new()
+    .accept(Input::Number("0"), FrequencyHz::new(0))
+    .accept(Input::Number("450500000"), FrequencyHz::new(450_500_000))
+    .accept(
+        Input::Number("18446744073709551615"),
+        FrequencyHz::new(u64::MAX),
+    )
+    .accept_canonical(
+        Input::String("450.5 MHz"),
+        FrequencyHz::new(450_500_000),
+        "450500000",
+    )
+    .reject(Input::String("2 MS/s"))
+    .reject(Input::String("0.1hz"));
 
 impl FrequencyHz {
     /// Create a frequency from a raw Hz value.
@@ -88,6 +130,18 @@ impl FrequencyHz {
     #[must_use]
     pub const fn hz(self) -> u64 {
         self.0
+    }
+}
+
+impl From<u64> for FrequencyHz {
+    fn from(value: u64) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<FrequencyHz> for u64 {
+    fn from(value: FrequencyHz) -> Self {
+        value.hz()
     }
 }
 
@@ -119,8 +173,23 @@ impl FromStr for FrequencyHz {
 /// assert_eq!(rate.sps(), 2_000_000);
 /// assert_eq!(rate.to_string(), "2000000");
 /// ```
+#[cfg_attr(feature = "codec", wire::codec(via = u32, from_str, cases = SAMPLE_RATE_CASES))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SampleRateSps(u32);
+
+#[cfg(feature = "codec")]
+const SAMPLE_RATE_CASES: Cases<SampleRateSps> = Cases::new()
+    .accept(Input::Number("0"), SampleRateSps::new(0))
+    .accept(Input::Number("2000000"), SampleRateSps::new(2_000_000))
+    .accept(Input::Number("4294967295"), SampleRateSps::new(u32::MAX))
+    .accept_canonical(
+        Input::String("2 MS/s"),
+        SampleRateSps::new(2_000_000),
+        "2000000",
+    )
+    .accept(Input::String("2 MHz"), SampleRateSps::new(2_000_000))
+    .reject(Input::String("4294967296 S/s"))
+    .reject(Input::String("0.1 S/s"));
 
 impl SampleRateSps {
     /// Create a sample rate from a raw S/s value.
@@ -133,6 +202,18 @@ impl SampleRateSps {
     #[must_use]
     pub const fn sps(self) -> u32 {
         self.0
+    }
+}
+
+impl From<u32> for SampleRateSps {
+    fn from(value: u32) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<SampleRateSps> for u32 {
+    fn from(value: SampleRateSps) -> Self {
+        value.sps()
     }
 }
 
