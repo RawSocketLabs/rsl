@@ -1104,6 +1104,19 @@ fn avif_primary_uses_its_container_color_description() {
     assert_eq!(&plan.bytes()[16..25], b"\0\0\0\x14\0\0\0\x0f\x10");
     assert_eq!(&plan.bytes()[33..45], b"\0\0\0\x04cICP\x09\x10\0\x01");
 
+    let decoded = media_png::Decoder::new(4096)
+        .decode(plan.bytes())
+        .expect("valid PNG");
+    let Picture::Sixteen(frame) = decoded.picture else {
+        panic!("PQ must have 16 bits");
+    };
+    // libdav1d decodes the constant limited-range BT.2020 YCbCr as (595, 589, 447).
+    // zscale converts those samples to full-range RGB16, matching the BT.2020 matrix.
+    assert_eq!(
+        [0, 1, 2].map(|plane| frame.plane(plane).row(0)[0]),
+        [32714, 41515, 50321]
+    );
+
     // With the same coded pixels, an associated nclx transfer takes precedence over the sequence.
     let clip = clip.patch(b"nclx\0\x09\0\x10\0\x09\0", b"nclx\0\x09\0\x12\0\x09\0");
     let photo = Photo::of(&clip.0);
