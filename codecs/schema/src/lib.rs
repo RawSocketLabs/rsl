@@ -31,6 +31,8 @@ extern crate alloc;
 extern crate self as schema;
 
 use alloc::vec::Vec;
+#[doc(hidden)]
+pub use codec_examples::{JsonParser, ParserExamples};
 use core::any::TypeId;
 
 #[cfg(feature = "derive")]
@@ -80,6 +82,10 @@ pub trait Schema: Sized + 'static {
 
     /// Resolved mappings supplied by participating codecs.
     const REPRESENTATIONS: &'static [Representation] = &[];
+
+    /// Optional compiled reader for JSON example checks, independent of publication.
+    #[doc(hidden)]
+    const JSON_PARSER: Option<&'static ParserExamples> = None;
 
     /// Register the fields of this type.
     fn describe(fields: &mut Fields<'_>);
@@ -309,6 +315,9 @@ pub struct NodeId(usize);
 
 /// One logical type, shared by all fields of the same Rust type.
 struct Node {
+    /// Compiled operations stay in the graph and never enter snapshots.
+    json_parser: Option<&'static ParserExamples>,
+
     /// Used only during graph construction.
     identity: TypeId,
 
@@ -362,6 +371,7 @@ impl Graph {
         // Reserve the target before descending so a back edge can resolve it.
         let owner = NodeId(self.nodes.len());
         self.nodes.push(Node {
+            json_parser: T::JSON_PARSER,
             identity,
             definition: Definition {
                 identity: T::declaration(),
@@ -489,6 +499,12 @@ impl<'g> Type<'g> {
         } else {
             None
         }
+    }
+
+    /// Compiled reader for this concrete type, even if it is only used inside a parent.
+    #[must_use]
+    pub fn json_parser(self) -> Option<&'static ParserExamples> {
+        self.graph.nodes[self.id.0].json_parser
     }
 
     /// Graph-local identity of this type.

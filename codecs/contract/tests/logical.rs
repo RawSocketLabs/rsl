@@ -19,3 +19,21 @@ fn logical_only() {
         Some("K")
     );
 }
+
+#[test]
+fn const_examples_preserve_owned_values_and_hide_unused_slots() {
+    use contract::{Examples, accept, canonical, reject};
+
+    const CASES: Examples<String, 4> = Examples::new()
+        .accept_canonical("", String::new(), r#"{"value":""}"#)
+        .reject("bad");
+    assert_eq!(
+        CASES.as_slice(),
+        &[
+            accept("", String::new()),
+            canonical("", r#"{"value":""}"#),
+            reject("bad"),
+        ]
+    );
+    assert_eq!(Examples::<String, 0>::new().as_slice(), &[]);
+}

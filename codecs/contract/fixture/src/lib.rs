@@ -2,8 +2,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use published::{Example, accept, contract, reject};
-use wire::codec;
+use published::contract;
+use wire::{Examples, codec};
 
 /// Exercise compiler-selected implementations through a type alias.
 pub type Counter = u32;
@@ -142,11 +142,18 @@ pub struct Update {
 }
 
 /// Stable domain identity with a checked integer conversion.
-#[contract(version = 1)]
-#[codec(via = u64)]
+#[contract(version = 2)]
+#[codec(via = u64, examples = USER_ID_EXAMPLES)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, published::schema::TryFrom)]
 #[schema(min = 1)]
 pub struct UserId(u64);
+
+/// Pin the boundary, a normal conversion and the maximum wire value.
+const USER_ID_EXAMPLES: Examples<UserId> = Examples::new()
+    .reject("0")
+    .accept("1", UserId(1))
+    .accept_canonical("7", UserId(7), "7")
+    .accept("18446744073709551615", UserId(u64::MAX));
 
 impl From<UserId> for u64 {
     fn from(value: UserId) -> Self {
@@ -228,8 +235,8 @@ pub struct Text<'a> {
 pub type Label = Text<'static>;
 
 /// Both forms select the same payload, but only the keyed object is emitted.
-#[published::contract(version = 1, closed, examples = TARGET_EXAMPLES)]
-#[wire::codec(json, external, from_str)]
+#[published::contract(version = 2, closed)]
+#[wire::codec(json, external, from_str, examples = TARGET_EXAMPLES)]
 #[derive(Debug, PartialEq)]
 pub enum Target {
     /// Integer in whole hertz.
@@ -250,10 +257,9 @@ impl core::str::FromStr for Target {
 }
 
 /// Alternate reader inputs and their independently specified meanings.
-const TARGET_EXAMPLES: &[Example<Target>] = &[
-    accept("7", Target::Static(7)),
-    accept("007", Target::Static(7)),
-    accept("4294967295", Target::Static(u32::MAX)),
-    reject("4294967296"),
-    reject("bad"),
-];
+const TARGET_EXAMPLES: Examples<Target> = Examples::new()
+    .accept("7", Target::Static(7))
+    .accept_canonical("007", Target::Static(7), r#"{"frequency":7}"#)
+    .accept("4294967295", Target::Static(u32::MAX))
+    .reject("4294967296")
+    .reject("bad");

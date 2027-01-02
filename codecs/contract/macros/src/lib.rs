@@ -17,7 +17,7 @@ pub fn contract(args: TokenStream, input: TokenStream) -> TokenStream {
 /// Publication options independent of field declarations.
 #[derive(Default)]
 struct Policy {
-    /// Typed alternate JSON inputs on the declaring enum.
+    /// Typed example inputs on the declaring enum or unsigned newtype.
     examples: Option<syn::Path>,
 
     /// Reject unknown tags.
@@ -101,11 +101,8 @@ fn options(args: TokenStream, policy: &mut Policy) -> Result<(u32, Option<String
     })?;
 
     if let Some(path) = &policy.examples {
-        if exclude || !policy.closed {
-            return Err(Error::new_spanned(
-                path,
-                "examples require a covered closed JSON enum",
-            ));
+        if exclude {
+            return Err(Error::new_spanned(path, "examples require JSON coverage"));
         }
     }
     Ok((version, published, exclude))
@@ -124,20 +121,10 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
         .map_or_else(|| quote!(None), |v| quote!(Some(#v)));
     let rt = macro_support::runtime("contract")?;
     let mut borrowed = None;
+    let mut check_examples = Tokens::new();
     let (declaration, vis, ty, alias) = if let Ok(alias) = syn::parse::<syn::ItemType>(item.clone())
     {
-        if !alias.generics.params.is_empty() {
-            return Err(Error::new_spanned(
-                alias.generics,
-                "publish a concrete type alias",
-            ));
-        }
-        if policy.closed {
-            return Err(Error::new_spanned(
-                alias,
-                "declare the unknown policy on the enum",
-            ));
-        }
+        check_alias(&alias, &policy)?;
         borrowed = Some(*alias.ty.clone());
         (quote!(#alias), alias.vis, alias.ident, true)
     } else {
@@ -165,7 +152,11 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
             ));
         }
 
-        check_fields(&mut input, policy.closed)?;
+        let (owner, _, closed) = macro_support::schema_options(&input)?;
+        check_fields(&mut input, policy.closed || closed)?;
+        if let Some(path) = &policy.examples {
+            check_examples = legacy_mapping(&input, path, policy.closed || closed, &rt)?;
+        }
         let at = input
             .attrs
             .iter()
@@ -178,9 +169,14 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
             .attrs
             .push(syn::parse_quote!(#[__schema_path(#rt::schema)]));
         if policy.closed {
-            input.attrs.push(syn::parse_quote!(#[__contract_closed]));
+            input.attrs.push(syn::parse_quote!(#[schema(closed)]));
         }
-        if macro_support::newtype_options(&input)?.0.is_none() {
+        if let Some(path) = &policy.examples {
+            input
+                .attrs
+                .push(syn::parse_quote!(#[__contract_examples(#path)]));
+        }
+        if owner.is_none() {
             let owner = published
                 .clone()
                 .unwrap_or_else(|| input.ident.unraw().to_string());
@@ -188,7 +184,6 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
         }
         (quote!(#input), input.vis, input.ident, false)
     };
-    let examples = parser_examples(&policy, &rt, &ty)?;
     let methods = methods(&policy, &ty, borrowed, exclude)?;
     let name = published.unwrap_or_else(|| ty.unraw().to_string());
     let marker = format_ident!("{}Contract", ty.unraw());
@@ -206,43 +201,67 @@ fn expand(args: TokenStream, item: TokenStream) -> Result<Tokens> {
             #[doc="Export the compiled schema and the wire promises of this release."]
             #[must_use]
             #vis fn descriptor()->#rt::Descriptor{
-                #rt::Descriptor{examples:#examples,alias:#alias,name:#name,version:#version,forwarding:#forward,scratch:#scratch,max_bytes:#bytes,graph:<#ty as #rt::schema::Schema>::schema(),covered:#coverage}
+                #check_examples
+                let examples = <#ty as #rt::schema::Schema>::JSON_PARSER
+                    .filter(|_| !#exclude).copied();
+                #rt::Descriptor{examples,alias:#alias,name:#name,version:#version,forwarding:#forward,scratch:#scratch,max_bytes:#bytes,graph:<#ty as #rt::schema::Schema>::schema(),covered:#coverage}
             }
         }
     })
 }
 
-/// Bind the user's typed slice and reader before erasing the enum type.
-fn parser_examples(policy: &Policy, rt: &Tokens, ty: &syn::Ident) -> Result<Tokens> {
-    let Some(path) = &policy.examples else {
-        return Ok(quote!(::core::option::Option::None));
+/// Validate legacy contract registrations even if the codec is absent.
+fn legacy_mapping(
+    input: &DeriveInput,
+    path: &syn::Path,
+    closed: bool,
+    rt: &Tokens,
+) -> Result<Tokens> {
+    // Preserve the original contract spelling and its mapping diagnostics.
+    let (mapping, reason) = if closed {
+        (
+            quote!(#rt::schema::Representation::JsonExternal {from_str:true,..}),
+            "examples require #[codec(json, external, from_str)]",
+        )
+    } else {
+        macro_support::unsigned_inner(input).map_err(|_| {
+            Error::new_spanned(
+                path,
+                "examples require a closed external enum or unsigned newtype",
+            )
+        })?;
+        (
+            quote!(#rt::schema::Representation::JsonUnsigned),
+            "scalar examples require #[codec(via = unsigned)]",
+        )
     };
-    let wire = macro_support::runtime("codec")?;
-    Ok(quote! {{
+    let name = &input.ident;
+    Ok(quote!(
         const _: () = ::core::assert!(::core::matches!(
-            <#ty as #rt::schema::Schema>::REPRESENTATIONS,
-            [#rt::schema::Representation::JsonExternal { from_str: true, .. }]
-        ), "examples require #[codec(json, external, from_str)]");
-        ::core::option::Option::Some(#rt::ParserExamples {
-            freeze: || #rt::ParserExamples::encode::<#ty, _>(#path, #wire::json::encode),
-            verify: |input, expected| {
-                use ::core::{option::Option::{None, Some}, result::Result::{Err, Ok}};
-                let bytes = #wire::json::encode(input).map_err(|_| "could not encode example")?;
-                match (#wire::json::decode::<#ty>(&bytes), expected) {
-                    (Ok(actual), Some(object)) => {
-                        let value = #wire::json::decode::<#ty>(object.as_bytes())
-                            .map_err(|_| "expected object unreadable")?;
-                        if actual != value { return Err("meaning changed"); }
-                        Ok(())
-                    }
-                    (Ok(_), None) => Err("expected rejection"),
-                    (Err(e), None) if ::core::matches!(e.kind, #wire::json::ErrorKind::Conversion(_)) => Ok(()),
-                    (Err(_), None) => Err("input failed before conversion"),
-                    (Err(_), Some(_)) => Err("expected acceptance"),
-                }
-            },
-        })
-    }})
+            <#name as #rt::schema::Schema>::REPRESENTATIONS, [#mapping]), #reason);
+    ))
+}
+
+fn check_alias(alias: &syn::ItemType, policy: &Policy) -> Result<()> {
+    if !alias.generics.params.is_empty() {
+        return Err(Error::new_spanned(
+            &alias.generics,
+            "publish a concrete type alias",
+        ));
+    }
+    if policy.examples.is_some() {
+        return Err(Error::new_spanned(
+            alias,
+            "declare examples on the underlying type",
+        ));
+    }
+    if policy.closed {
+        return Err(Error::new_spanned(
+            alias,
+            "declare the unknown policy on the enum",
+        ));
+    }
+    Ok(())
 }
 
 fn check_fields(input: &mut DeriveInput, closed: bool) -> Result<()> {

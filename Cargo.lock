@@ -657,9 +657,14 @@ name = "codec"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "codec-examples",
  "codec-macros",
  "serde_json",
 ]
+
+[[package]]
+name = "codec-examples"
+version = "0.1.0"
 
 [[package]]
 name = "codec-macros"
@@ -752,6 +757,7 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 name = "contract"
 version = "0.1.0"
 dependencies = [
+ "codec-examples",
  "contract-macros",
  "schema",
 ]
@@ -4006,6 +4012,7 @@ dependencies = [
 name = "schema"
 version = "0.1.0"
 dependencies = [
+ "codec-examples",
  "schema-macros",
  "trybuild",
 ]

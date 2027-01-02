@@ -20,4 +20,15 @@ enum ObjectOnly {
 
 const CASES: &[published::Example<ObjectOnly>] = &[];
 
+#[codec(json, examples = CASES)]
+struct Plain {}
+
+#[contract(version = 1, examples = CASES)]
+#[codec(via = u32, examples = CASES)]
+struct Twice(u32);
+
+#[derive(published::schema::Schema)]
+#[schema(closed)]
+struct NotEnum {}
+
 fn main() {}

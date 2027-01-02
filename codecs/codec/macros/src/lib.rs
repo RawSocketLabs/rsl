@@ -10,6 +10,8 @@ use syn::{DeriveInput, Error, LitInt, LitStr, Result, ext::IdentExt};
 /// Generate JSON readers and writers for records and enums.
 /// `#[codec(json, external)]` maps each single-payload variant to an object key.
 /// Exactly one declared key is required. Other members are validated and skipped.
+/// Attach a typed list with `examples = CASES` on unsigned conversions or external
+/// enums with string inputs. JSON publications inherit these checks through Schema.
 /// Add `from_str` to also accept strings via `FromStr` without changing output.
 #[proc_macro_attribute]
 pub fn codec(args: TokenStream, input: TokenStream) -> TokenStream {
@@ -154,6 +156,13 @@ fn declaration(input: TokenStream) -> Result<DeriveInput> {
 }
 fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
     let mut item = declaration(input)?;
+    let legacy = item
+        .attrs
+        .iter()
+        .find(|a| a.path().is_ident("__contract_examples"))
+        .map(syn::Attribute::parse_args::<syn::Path>)
+        .transpose()?;
+    let mut examples = None;
     let mut via = None;
     let mut json_format = false;
     let mut external = false;
@@ -166,6 +175,11 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
                 external = true;
             } else if m.path.is_ident("from_str") && !from_str {
                 from_str = true;
+            } else if m.path.is_ident("examples") {
+                if legacy.is_some() || examples.is_some() {
+                    return Err(m.error("duplicate examples"));
+                }
+                examples = Some(m.value()?.parse::<syn::Path>()?);
             } else if m.path.is_ident("via") && via.is_none() {
                 via = Some(m.value()?.parse::<syn::Ident>()?);
             } else {
@@ -187,13 +201,23 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
         return Err(Error::new_spanned(&item.ident, "expected a codec"));
     }
     let rt = macro_support::runtime("codec")?;
+    if let Some(path) = &examples {
+        if via.is_none() && !from_str {
+            return Err(Error::new_spanned(
+                path,
+                "examples require via = unsigned or json, external, from_str",
+            ));
+        }
+    }
+    let cases = examples.or(legacy);
     if external {
+        let parser = from_str.then(|| parser_examples(&rt, &item.ident, None, cases.as_ref()));
         // A derive sees variant attributes after Rust has expanded cfg_attr.
         item.attrs
             .push(syn::parse_quote!(#[derive(#rt::__ExternalJson)]));
         item.attrs
             .push(syn::parse_quote!(#[__schema_json(#from_str)]));
-        return Ok(quote!(#item));
+        return Ok(quote!(#item #parser));
     }
     // Register metadata even when Schema is imported under an alias or absent.
     item.attrs
@@ -207,8 +231,10 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
         }
         item.attrs.push(syn::parse_quote!(#[__schema_json(via)]));
         let name = &item.ident;
+        let parser = parser_examples(&rt, name, Some(&via), cases.as_ref());
         return Ok(quote! {
             #item
+            #parser
             impl #rt::json::Encode for #name {
                 fn encode(&self,out:#rt::json::Encoder<'_>)->::core::result::Result<(),#rt::json::EncodeError>{
                     let value=<#via as ::core::convert::From<Self>>::from(*self);
@@ -279,6 +305,87 @@ fn record(mut item: DeriveInput, json: &Tokens) -> Result<Tokens> {
             }
         }
     })
+}
+
+/// Keep historical verification available independently of current case registration.
+fn parser_examples(
+    wire: &Tokens,
+    ty: &syn::Ident,
+    via: Option<&syn::Ident>,
+    cases: Option<&syn::Path>,
+) -> Tokens {
+    let (prepare, encode, compare) = if let Some(inner) = via {
+        (
+            quote! {
+                let bytes=input.as_bytes();
+                #wire::json::decode::<#inner>(bytes).map_err(|_| "expected one unsigned JSON integer in range")?;
+            },
+            quote!(|value| #wire::json::encode(&value.0)),
+            quote! {
+                let value=#wire::json::decode::<#inner>(object.as_bytes()).map_err(|_| "expected integer unreadable")?;
+                actual.0 == value
+            },
+        )
+    } else {
+        let equality = if cases.is_some() {
+            quote!(actual == value)
+        } else {
+            // Existing plain FromStr codecs need not implement PartialEq.
+            quote! {
+                use #wire::MissingEquality as _;
+                #wire::Compare(&actual).matches(&value)?
+            }
+        };
+        (
+            quote! {
+                let encoded=#wire::json::encode(input).map_err(|_| "could not encode example")?;
+                let bytes=encoded.as_slice();
+            },
+            quote!(#wire::json::encode),
+            quote! {
+                let value=#wire::json::decode::<#ty>(object.as_bytes()).map_err(|_| "expected object unreadable")?;
+                #equality
+            },
+        )
+    };
+    let freeze = if let Some(path) = cases {
+        quote!(|| #wire::ParserExamples::encode::<#ty, _>(
+            ::core::convert::AsRef::as_ref(&#path), #encode,
+        ))
+    } else {
+        quote!(|| ::core::result::Result::Ok(::core::default::Default::default()))
+    };
+    quote! {
+        impl #wire::JsonParser for #ty {
+            const PARSER: #wire::ParserExamples = #wire::ParserExamples {
+                freeze: #freeze,
+                canonical: |input, output| {
+                    #prepare
+                    let value = #wire::json::decode::<#ty>(bytes).map_err(|_| "expected acceptance")?;
+                    let actual = #wire::json::encode(&value).map_err(|_| "could not encode parsed value")?;
+                    if actual != output.as_bytes() {
+                        return ::core::result::Result::Err("canonical output bytes changed");
+                    }
+                    ::core::result::Result::Ok(())
+                },
+                verify: |input, expected| {
+                    use ::core::{option::Option::{None, Some}, result::Result::{Err, Ok}};
+                    #prepare
+                    match (#wire::json::decode::<#ty>(bytes), expected) {
+                        (Ok(actual), Some(object)) => {
+                            let matches = { #compare };
+                            if !matches { return Err("meaning changed"); }
+                            Ok(())
+                        }
+                        (Ok(_), None) => Err("expected rejection"),
+                        (Err(e), None) if ::core::matches!(e.kind, #wire::json::ErrorKind::Conversion(_)) => Ok(()),
+                        (Err(_), None) => Err("input failed before conversion"),
+                        (Err(_), Some(_)) => Err("expected acceptance"),
+                    }
+                },
+            };
+        }
+    }
 }
 
 /// Register private metadata without forcing a schema dependency on plain codecs.

@@ -32,7 +32,7 @@ keeping its number and wire key leaves the snapshot unchanged.
 The checker verifies declared semantics. It cannot infer a change of business
 meaning under an identical ID and mapping. Review such edits explicitly.
 Local byte limits are uncovered unless the contract publishes a capacity.
-The checker reports conversion behavior outside the declared bounds.
+The checker reports how many conversion examples it checked and leaves other behavior unverified.
 
 ## JSON presence
 
@@ -72,16 +72,37 @@ The Payload fixture exercises numeric, hex and Base64 fields together.
 A copyable tuple struct can publish its own identity and JSON integer mapping.
 
 ```rust
-#[contract(version = 1)]
-#[codec(via = u64)]
+use codec::{Examples, codec};
+use contract::contract;
+
+#[contract(version = 2)]
+#[codec(via = u64, examples = USER_ID_EXAMPLES)]
 #[derive(Clone, Copy, contract::schema::TryFrom)]
 #[schema(min = 1)]
 pub struct UserId(u64);
+
+const USER_ID_EXAMPLES: Examples<UserId> = Examples::new()
+    .reject("0")
+    .accept("1", UserId(1))
+    .accept_canonical("7", UserId(7), "7")
+    .accept("18446744073709551615", UserId(u64::MAX));
 
 impl From<UserId> for u64 {
     fn from(id: UserId) -> Self { id.0 }
 }
 ```
+
+For `#[codec(via = u64)]`, each input is the text of one JSON integer.
+The Rust literal `"7"` feeds the number 7 to the reader. A rejection must
+come from `TryFrom`. Malformed JSON, trailing values and overflow make the
+example invalid. Expected inner values and canonical outputs must respect
+the declared minimum. The same rules apply to other unsigned widths.
+
+Acceptance freezes the expected newtype's inner integer. Replay compares
+it directly with the decoded inner value, so changing the reader cannot
+reinterpret both sides of the comparison. Canonical checks independently
+run the writer and compare its exact bytes. Both checks travel with nested
+uses and remain obligations while their release is supported.
 
 The codec calls the same constructor as direct callers. Omit the `TryFrom`
 derive for handwritten validation and test its boundaries against the declared
@@ -151,16 +172,19 @@ is compatible. Removing it fails while any supported release promises it.
 
 ## Handwritten parser examples
 
-Point `examples` at a typed slice on the enum declaration. Include the
-enum's descriptor in the publisher catalog as usual. The CLI discovers
-its examples for both root and nested uses, regardless of catalog order.
+Attach a constant list or typed slice to the codec. A child needs only
+`Schema` to contribute its examples. Each JSON publication freezes one copy
+per concrete child in its own history, even if several fields use that type.
+Logical-only publications skip the JSON checks. List only independently
+versioned contracts in the publisher catalog.
 
 ```rust
-use contract::{Example, accept, contract, reject};
+use codec::{Examples, codec};
+use contract::{contract, schema::Schema};
 
-#[contract(version = 1, closed, examples = TARGET_EXAMPLES)]
-#[codec(json, external, from_str)]
-#[derive(PartialEq)]
+#[codec(json, external, from_str, examples = TARGET_EXAMPLES)]
+#[derive(PartialEq, Schema)]
+#[schema(closed)]
 pub enum Target {
     #[variant(id = 3, tag = "frequency")]
     Static(u32),
@@ -169,27 +193,60 @@ pub enum Target {
 }
 
 // The handwritten FromStr implementation is unchanged.
-const TARGET_EXAMPLES: &[Example<Target>] = &[
-    accept("007", Target::Static(7)),
-    reject("4294967296"),
-];
+const TARGET_EXAMPLES: Examples<Target> = Examples::new()
+    .accept("7", Target::Static(7))
+    .accept_canonical("007", Target::Static(7), r#"{"frequency":7}"#)
+    .accept("4294967295", Target::Static(u32::MAX))
+    .reject("4294967296")
+    .reject("bad");
+
+#[contract(version = 1)]
+#[codec(json)]
+pub struct Request {
+    #[field(id = 1)]
+    pub target: Target,
+}
 ```
 
-Inputs are string contents. The snapshot stores the independently supplied
+Here only `Request` needs a catalog entry. To give `Target` independent
+history too, replace its schema derive and closed annotation with
+`#[contract(version = 1, closed)]` above the codec and keep `PartialEq`.
+Existing `contract::Examples` and `#[contract(examples = CASES, ...)]` remain
+supported. Register each list in one place only.
+
+The builder is the finished list. It stores 16 checks inline by default.
+Use `Examples<Target, 32>` for a larger capacity. Exceeding capacity in a
+constant fails compilation. The paired call uses two slots and produces
+the same snapshot as separate `accept` and `canonical` calls in that order.
+Existing `&[Example<Target>]` slices still work.
+
+For external enums, inputs are string contents. The snapshot stores the independently supplied
 value as an encoded JSON object or null for rejection. The checker quotes
 each input and calls the actual JSON decoder. Accepted inputs must equal
 the decoded expected object. Rejections require a conversion error, so a
 decoder limit cannot satisfy a negative case.
+
+`canonical` freezes the supplied output literally. The checker decodes the
+input and compares the JSON writer's bytes with the UTF-8 bytes of the
+expected output. Even a change from `{"frequency":7}` to `{"frequency": 7}`
+fails. This promise applies only to the listed input. It does not select
+a different writer or require canonicalization of every JSON value.
+
+One input can have both `accept` and `canonical` promises. A rejection
+cannot share its input with another case. Use the constructors in place
+of raw tuples when migrating existing declarations.
 
 Snapshot creation checks the current examples before writing. Compatibility
 checks replay the draft and every supported release, including examples
 removed from the draft. Update examples in a new version. A missing replay
 reader fails the check while its examples remain supported. These cases
 cover specific inputs only. CI leaves the rest of the grammar unverified.
-Declare examples on a closed, owned, non-generic enum with `PartialEq` and
-JSON coverage. An empty slice retains the reader for historical checks
-without publishing new cases. Removing the attribute also removes that
-reader, so wait until all releases with examples have retired.
+String examples require a closed, owned, non-generic enum with `PartialEq`
+and JSON coverage. Removing the list stops adding cases to new releases.
+The compiled conversion and string readers remain available for historical
+replay. Keep equality on the enum while supported releases require it.
+For a root, `descriptor().examples` now reports replay capability. Use
+`(suite.freeze)()?.is_empty()` to tell whether it declares current cases.
 
 ## Adjacent tags, forwarding and input limits
 

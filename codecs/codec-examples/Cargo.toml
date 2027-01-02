@@ -1,0 +1,12 @@
+[package]
+name = "codec-examples"
+version = "0.1.0"
+description = "Shared typed examples and compiled parser callbacks for codec and schema"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

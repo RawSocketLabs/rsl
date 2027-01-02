@@ -1,0 +1,1 @@
+{"format":2,"name":"UserId","version":2,"nodes":[{"owner":"UserId","unsigned":64,"sequence":false,"examples":[{"input":"0","expected":null},{"input":"1","expected":"1"},{"input":"7","expected":"7"},{"input":"7","canonical":true,"expected":"7"},{"input":"18446744073709551615","expected":"18446744073709551615"}],"kind":"newtype","minimum":1,"arguments":[],"fields":[],"json":[]}]}

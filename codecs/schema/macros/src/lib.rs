@@ -17,7 +17,7 @@ use syn::{DeriveInput, Error, LitInt, LitStr, Result};
         __schema_path,
         variant,
         unknown,
-        __contract_closed,
+        __contract_examples,
         __schema_xml,
         __schema_counted
     )
@@ -38,19 +38,27 @@ fn enum_mapping(input: &DeriveInput, rt: &Tokens, tags: &Tokens) -> Result<Token
     else {
         return Ok(Tokens::new());
     };
+    let mut parser = None;
     let mapping = if matches!(attr.meta, syn::Meta::List(_)) {
         let from_str = attr.parse_args::<syn::LitBool>()?;
+        parser = from_str.value.then(|| json_parser(rt));
         quote!(#rt::Representation::JsonExternal { tags: &[#tags], from_str: #from_str })
     } else {
         quote!(#rt::Representation::Json(&[#tags]))
     };
-    Ok(quote!(const REPRESENTATIONS: &'static [#rt::Representation] = &[#mapping];))
+    Ok(quote!(#parser const REPRESENTATIONS: &'static [#rt::Representation] = &[#mapping];))
+}
+
+/// Only conversion and string-input codecs supply replay operations.
+fn json_parser(rt: &Tokens) -> Tokens {
+    quote!(const JSON_PARSER: ::core::option::Option<&'static #rt::ParserExamples> =
+        ::core::option::Option::Some(&<Self as #rt::JsonParser>::PARSER);)
 }
 
 fn expand(mut input: DeriveInput) -> Result<Tokens> {
     let mut path = None;
     let mut json = false;
-    let (owner, minimum) = macro_support::newtype_options(&input)?;
+    let (owner, minimum, closed) = macro_support::schema_options(&input)?;
     for attr in &input.attrs {
         if attr.path().is_ident("field") {
             return Err(Error::new_spanned(attr, "place #[field(...)] on a field"));
@@ -80,7 +88,7 @@ fn expand(mut input: DeriveInput) -> Result<Tokens> {
             .or_else(|_| macro_support::runtime("contract").map(|p| quote!(#p::schema)))?
     };
     if let syn::Data::Enum(data) = &input.data {
-        return enumeration(&input, data, &runtime, owner, json);
+        return enumeration(&input, data, &runtime, owner, json, closed);
     }
     if matches!(&input.data,syn::Data::Struct(data) if matches!(data.fields,syn::Fields::Unnamed(_)))
     {
@@ -248,6 +256,7 @@ fn enumeration(
     rt: &Tokens,
     owner: Option<LitStr>,
     json: bool,
+    closed: bool,
 ) -> Result<Tokens> {
     if !input.generics.params.is_empty() {
         return Err(Error::new_spanned(
@@ -258,10 +267,6 @@ fn enumeration(
     let name = &input.ident;
     let label = name.unraw().to_string();
     let owner = owner.map_or_else(|| label.clone(), |s| s.value());
-    let closed = input
-        .attrs
-        .iter()
-        .any(|a| a.path().is_ident("__contract_closed"));
     let mut policy = if closed {
         quote!(Closed)
     } else {
@@ -466,6 +471,7 @@ fn domain(
     let label = name.unraw().to_string();
     let owner = owner.map_or_else(|| label.clone(), |v| v.value());
     let minimum = optional(minimum);
+    let parser = json.then(|| json_parser(runtime));
     let mapping=json.then(||quote!(const REPRESENTATIONS:&'static [#runtime::Representation]=&[#runtime::Representation::JsonUnsigned];));
     Ok(quote! {
         impl #runtime::Schema for #name {
@@ -473,6 +479,7 @@ fn domain(
             const OWNER:&'static str=#owner;
             const KIND:#runtime::Kind=#runtime::Kind::Newtype{bits:#inner::BITS,minimum:#minimum};
             #mapping
+            #parser
             fn describe(_: &mut #runtime::Fields<'_>){}
         }
     })

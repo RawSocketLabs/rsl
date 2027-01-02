@@ -2,6 +2,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub use codec_examples::{Example, Examples, accept, canonical, reject};
+#[doc(hidden)]
+pub use codec_examples::{JsonParser, ParserExamples};
+
 #[cfg(feature = "json")]
 extern crate alloc;
 
@@ -17,3 +21,28 @@ pub use codec_macros::codec;
 #[doc(hidden)]
 #[cfg(feature = "derive")]
 pub use codec_macros::{__ExternalJson, __JsonMapping};
+
+/// Prefer the inherent comparison when the concrete enum still supports it.
+#[doc(hidden)]
+pub struct Compare<'a, T>(pub &'a T);
+
+impl<T: PartialEq> Compare<'_, T> {
+    /// Compare decoded meanings independently of the writer.
+    #[doc(hidden)]
+    pub fn matches(&self, other: &T) -> Result<bool, &'static str> {
+        Ok(self.0 == other)
+    }
+}
+
+/// Fallback for existing enums without equality. Fail closed for historical checks.
+#[doc(hidden)]
+pub trait MissingEquality<T> {
+    /// No logical comparison is available.
+    fn matches(&self, other: &T) -> Result<bool, &'static str>;
+}
+
+impl<T> MissingEquality<T> for Compare<'_, T> {
+    fn matches(&self, _: &T) -> Result<bool, &'static str> {
+        Err("historical enum examples require PartialEq")
+    }
+}
