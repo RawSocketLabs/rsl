@@ -1,0 +1,15 @@
+[package]
+name = "media-vorbis"
+version = "0.1.0"
+description = "Decodes Vorbis I audio"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+libm = { workspace = true }
+
+[lints]
+workspace = true

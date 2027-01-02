@@ -48,6 +48,7 @@ members = [
     "media/codecs/h265",
     "media/codecs/jpeg",
     "media/codecs/opus",
+    "media/codecs/vorbis",
     "media/codecs/png",
     "media/codecs/vp9",
     "media/containers/isobmff",
@@ -185,6 +186,7 @@ media-h265 = { path = "media/codecs/h265", version = "0.1.0" }
 media-isobmff = { path = "media/containers/isobmff", version = "0.1.0" }
 media-ogg = { path = "media/containers/ogg", version = "0.1.0" }
 media-opus = { path = "media/codecs/opus", version = "0.1.0" }
+media-vorbis = { path = "media/codecs/vorbis", version = "0.1.0" }
 media-jpeg = { path = "media/codecs/jpeg", version = "0.1.0" }
 media-matroska = { path = "media/containers/matroska", version = "0.1.0" }
 media-mpegts = { path = "media/containers/mpegts", version = "0.1.0" }

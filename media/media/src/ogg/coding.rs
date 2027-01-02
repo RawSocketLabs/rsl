@@ -25,14 +25,14 @@ pub(crate) enum Coding {
 /// What a Vorbis stream starts with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Vorbis {
-    pub(super) channels: u8,
-    rate: u32,
+    pub(crate) channels: u8,
+    pub(crate) rate: u32,
 
     /// Samples in a short block.
-    pub(super) short: u32,
+    pub(crate) short: u32,
 
     /// How many samples the longer of its two kinds of blocks has. Half of them overlap with the next one.
-    pub(super) block: u32,
+    pub(crate) block: u32,
 }
 
 /// What a stream of pictures starts with.

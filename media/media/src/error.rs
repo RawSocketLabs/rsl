@@ -375,6 +375,14 @@ pub enum ErrorKind {
     #[error("the OpusTags header is malformed or exceeds 120 MiB")]
     OpusTags,
 
+    /// The selected Vorbis stream has inconsistent pages or granules.
+    #[error("Vorbis conversion needs a complete stream with continuous sample positions")]
+    VorbisTiming,
+
+    /// The Vorbis codec rejected the setup or packet.
+    #[error(transparent)]
+    Vorbis(#[from] media_vorbis::Error),
+
     /// Neither a channel mapping table nor playback gain can travel with this payload.
     #[error("Opus RTP needs mapping family 0, zero output gain and no stereo-to-mono downmix")]
     OpusRtpMapping,

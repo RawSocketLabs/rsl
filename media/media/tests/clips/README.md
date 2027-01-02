@@ -59,3 +59,13 @@ shows both. Starting at the second group skips the leading picture.
 as from a phone that was held upright.
 
 The encryption key is a made-up one that protects nothing.
+
+`noise.vorbis.ogg` is 210 ms of two independent, seeded noise channels. The CLI test
+uses 16-bit reference samples from FFmpeg’s Vorbis decoder after the short-to-long
+block transition. FFprobe reports 9,261 frames at 44,100 Hz.
+
+```sh
+ffmpeg -f lavfi -i 'anoisesrc=r=44100:d=0.21:a=0.2:s=331' \
+  -f lavfi -i 'anoisesrc=r=44100:d=0.21:a=0.12:s=991' \
+  -filter_complex 'amerge=inputs=2' -c:a libvorbis -page_duration 60000 noise.vorbis.ogg
+```

@@ -818,14 +818,7 @@ fn sound_that_starts_later_than_another_track() {
     assert!(matches!(kind, ErrorKind::SeveralTracks(_)), "{kind:?}");
     let error = source.keep([0]).convert_as(Container::Wav);
     let kind = error.expect_err("it can't be done").kind;
-    let ErrorKind::Refused {
-        track: Some(0),
-        reason,
-    } = kind
-    else {
-        panic!("{kind:?}");
-    };
-    assert_eq!(reason, Refusal::Undecoded("Vorbis in an Ogg file".into()));
+    assert!(matches!(kind, ErrorKind::VorbisTiming), "{kind:?}");
 
     let conversion = source.keep([1]).convert_as(Container::Wav);
     let conversion = conversion.expect("it can be done");
@@ -842,7 +835,6 @@ fn what_can_not_be_converted() {
     let undecoded = |name: &str| Refusal::Undecoded(format!("{name} in an Ogg file"));
     let cases = [
         (clip(&[&flac()]), undecoded("FLAC")),
-        (clip(&[&vorbis(8000)]), undecoded("Vorbis")),
         (clip(&[b"OpusHead"]), Refusal::Setup("Opus".into())),
     ];
     for (clip, expected) in cases {

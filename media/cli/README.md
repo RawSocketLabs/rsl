@@ -1131,10 +1131,10 @@ more than about two milliseconds.
 
 - Remux another container into QuickTime, QuickTime into MP4 or Matroska into WebM.
 - Copy tags, chapters or subtitle tracks between different media containers.
-- Convert sound other than FLAC, Opus and integer PCM, or into anything but WAV, FLAC and Ogg Opus.
+- Convert sound other than FLAC, Opus, Ogg Vorbis and integer PCM, or into anything but WAV, FLAC and Ogg Opus.
 - Encode a video with subtitles, or with sound outside an unfragmented MP4. Use `remux` or `cut` to
   keep those tracks with the original video.
-- Convert Ogg files with anything but Opus, such as Vorbis, or copy what is in one into another file.
+- Convert Ogg Vorbis with more than two channels or floor 0, or convert Ogg codecs other than Opus and Vorbis.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
 - Make a picture of HDR video, AV1 tile lists, interlaced Motion JPEG or the kind QuickTime calls `mjpb`.

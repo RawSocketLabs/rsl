@@ -2408,6 +2408,7 @@ dependencies = [
  "media-picture",
  "media-png",
  "media-types",
+ "media-vorbis",
  "media-vp9",
  "media-wav",
  "os-random",
@@ -2539,6 +2540,13 @@ dependencies = [
 [[package]]
 name = "media-types"
 version = "0.1.0"
+
+[[package]]
+name = "media-vorbis"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "media-vp9"

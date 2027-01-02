@@ -988,6 +988,46 @@ fn opus_bitrate_requires_whole_packet_bytes() {
 }
 
 #[test]
+fn vorbis_converts_to_wav_and_flac() {
+    let folder = folder(&["noise.vorbis.ogg"]);
+    for arguments in [
+        ["convert", "noise.vorbis.ogg", "noise.wav"],
+        ["convert", "noise.vorbis.ogg", "noise.flac"],
+        ["convert", "noise.flac", "roundtrip.wav"],
+    ] {
+        let (_, error, code) = run_in(&folder, &arguments);
+        assert_eq!(code, Some(0), "{arguments:?}: {error}");
+    }
+    let read = |name| fs::read(folder.path().join(name)).expect("written");
+    let wav = read("noise.wav");
+    let data = wav.windows(4).position(|chunk| chunk == b"data").unwrap() + 8;
+    assert_eq!(wav.len() - data, 9_261 * 4);
+    assert_eq!(wav, read("roundtrip.wav"));
+    let expected = [
+        2227_i16, 1723, -2142, -668, -5287, -3009, -637, -1597, 4461, 639, 4752, 1596,
+    ];
+    for (bytes, reference) in wav[data + 5000..].as_chunks::<2>().0.iter().zip(expected) {
+        let sample = i16::from_le_bytes(*bytes);
+        assert!(sample.abs_diff(reference) <= 1, "{sample} vs {reference}");
+    }
+    let (_, error, code) = run_in(
+        &folder,
+        &[
+            "convert",
+            "noise.vorbis.ogg",
+            "cut.wav",
+            "--from",
+            "0.05",
+            "--to",
+            "0.15",
+        ],
+    );
+    assert_eq!(code, Some(0), "{error}");
+    let cut = read("cut.wav");
+    assert_eq!(&cut[data..], &wav[data + 2205 * 4..data + 6615 * 4]);
+}
+
+#[test]
 fn sound_is_converted_to_flac() {
     let folder = folder(&["talk.flac"]);
     let read = |name: &str| fs::read(folder.path().join(name)).expect("written");
