@@ -148,6 +148,9 @@ pub(crate) struct Node {
     /// Absent for adjacent tags, non-enums and logical-only publications.
     pub external: Option<External>,
 
+    /// Present only when an unsigned JSON scalar also accepts strings.
+    pub from_str: Option<bool>,
+
     /// Frozen alternate inputs, omitted on graphs without parser examples.
     pub examples: Option<Vec<crate::examples::Example>>,
 
@@ -221,9 +224,11 @@ impl Node {
         self.unsigned = bits;
         self.minimum = minimum;
         if covered {
-            if !matches!(ty.representations(), [Representation::JsonUnsigned]) {
-                return Err(format!("{} needs an unsigned JSON conversion", self.owner).into());
-            }
+            self.from_str = match ty.representations() {
+                [Representation::JsonUnsigned] => None,
+                [Representation::JsonUnsignedFromStr] => Some(true),
+                _ => return Err(format!("{} needs an unsigned JSON conversion", self.owner).into()),
+            };
             self.json = Nullable(Some(Vec::new()));
             #[cfg(feature = "publisher")]
             {
@@ -257,6 +262,7 @@ impl Node {
             length: None,
             unknown: None,
             external: None,
+            from_str: None,
             examples: None,
             kind: None,
             minimum: None,
@@ -527,6 +533,13 @@ impl Snapshot {
             return Err("invalid JSON guarantees".into());
         }
         for n in &self.nodes {
+            if n.from_str.is_some()
+                && (n.from_str != Some(true)
+                    || n.kind.as_deref() != Some("newtype")
+                    || n.json.0.is_none())
+            {
+                return Err("string input requires a JSON scalar".into());
+            }
             if n.external.is_some()
                 && (self.format != 2
                     || n.json.0.is_none()

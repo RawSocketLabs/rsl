@@ -98,6 +98,45 @@ come from `TryFrom`. Malformed JSON, trailing values and overflow make the
 example invalid. Expected inner values and canonical outputs must respect
 the declared minimum. The same rules apply to other unsigned widths.
 
+Add `from_str` to accept JSON strings alongside numbers. Implement
+`FromStr` on the domain type and enforce its invariants there. For example,
+a reader that requires an `id:` prefix on text can declare these cases.
+
+```rust
+use codec::{Cases, Input::{Number, String}, codec};
+
+#[codec(via = u64, from_str, cases = IDS)]
+#[derive(Clone, Copy, contract::schema::TryFrom)]
+#[schema(min = 1)]
+pub struct UserId(u64);
+
+impl core::str::FromStr for UserId {
+    type Err = core::num::ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.strip_prefix("id:").unwrap_or_default()
+            .parse::<core::num::NonZeroU64>()
+            .map(|id| Self(id.get()))
+    }
+}
+
+impl From<UserId> for u64 {
+    fn from(id: UserId) -> Self { id.0 }
+}
+
+const IDS: Cases<UserId> = Cases::new()
+    .accept_canonical(Number("7"), UserId(7), "7")
+    .reject(String("7"))
+    .accept_canonical(String("id:7"), UserId(7), "7");
+```
+
+Numbers still use `TryFrom`. Strings use `FromStr` directly after JSON
+unescaping. The writer always uses the unsigned conversion. Schema inspection
+reports `JsonUnsignedFromStr`. Removing string support breaks compatibility
+while a supported release promises it, even without any declared cases.
+Snapshots add `from_str: true` on mixed scalar nodes and `string: true` on
+their string cases. Legacy scalar examples remain numeric.
+
 Acceptance freezes the expected newtype's inner integer. Replay compares
 it directly with the decoded inner value, so changing the reader cannot
 reinterpret both sides of the comparison. Canonical checks independently
@@ -213,8 +252,8 @@ history too, replace its schema derive and closed annotation with
 `#[contract(version = 1, closed)]` above the codec and keep `PartialEq`.
 
 `Number("7")` supplies JSON `7`. `String("7")` supplies JSON `"7"`. The
-unsigned reader takes number cases and the external `FromStr` reader takes
-string cases. A mismatched kind fails snapshot creation, even for a rejection.
+unsigned reader accepts string cases only with `from_str`. External enum
+cases exercise the string reader. A mismatched kind fails snapshot creation, even for a rejection.
 The reader already identifies the kind in published history, so existing
 snapshots keep their original bytes. These cases describe specific promises.
 Keep parent-specific checks in private tests if other parents should be free

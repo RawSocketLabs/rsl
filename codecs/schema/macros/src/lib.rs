@@ -92,7 +92,7 @@ fn expand(mut input: DeriveInput) -> Result<Tokens> {
     }
     if matches!(&input.data,syn::Data::Struct(data) if matches!(data.fields,syn::Fields::Unnamed(_)))
     {
-        return domain(&input, &runtime, owner, minimum, json);
+        return domain(&input, &runtime, owner, minimum);
     }
     let mut ids = BTreeMap::new();
     let mut registrations = Tokens::new();
@@ -464,15 +464,28 @@ fn domain(
     runtime: &Tokens,
     owner: Option<LitStr>,
     minimum: Option<u128>,
-    json: bool,
 ) -> Result<Tokens> {
     let inner = macro_support::unsigned_inner(input)?;
     let name = &input.ident;
     let label = name.unraw().to_string();
     let owner = owner.map_or_else(|| label.clone(), |v| v.value());
     let minimum = optional(minimum);
-    let parser = json.then(|| json_parser(runtime));
-    let mapping=json.then(||quote!(const REPRESENTATIONS:&'static [#runtime::Representation]=&[#runtime::Representation::JsonUnsigned];));
+    let mapping = input
+        .attrs
+        .iter()
+        .find(|a| a.path().is_ident("__schema_json"))
+        .map(|attr| {
+            let kind = if attr.parse_args::<syn::LitBool>()?.value {
+                quote!(#runtime::Representation::JsonUnsignedFromStr)
+            } else {
+                quote!(#runtime::Representation::JsonUnsigned)
+            };
+            Ok::<_, Error>(
+                quote!(const REPRESENTATIONS: &'static [#runtime::Representation] = &[#kind];),
+            )
+        })
+        .transpose()?;
+    let parser = mapping.as_ref().map(|_| json_parser(runtime));
     Ok(quote! {
         impl #runtime::Schema for #name {
             const NAME:&'static str=#label;

@@ -251,6 +251,9 @@ pub enum Representation {
     /// Convert through the unsigned primitive described by the newtype.
     JsonUnsigned,
 
+    /// Also accept strings through `FromStr`. Writers still emit unsigned numbers.
+    JsonUnsignedFromStr,
+
     /// Exactly one recognized variant key selects a payload. Writers emit an object.
     JsonExternal {
         /// Rust variant names and their JSON keys in declaration order.

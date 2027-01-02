@@ -8,8 +8,11 @@ use {crate::Result, published::schema::Type};
 #[codec(json)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Example {
-    /// Unescaped enum string contents or a complete unsigned JSON number.
+    /// Decoded string contents or a complete unsigned JSON number.
     pub input: String,
+
+    /// Only alternate scalar strings need a marker. Legacy input kinds are implicit.
+    pub string: Option<bool>,
 
     /// True only for byte-exact writer checks. Omitted for original cases.
     pub canonical: Option<bool>,
@@ -18,7 +21,7 @@ pub(crate) struct Example {
     pub expected: Nullable<String>,
 }
 
-/// The node determines whether the input is a quoted string or a raw integer.
+/// Primary reader. Mixed scalars also dispatch marked cases to `FromStr`.
 fn reader(node: &Node) -> Option<&'static str> {
     node.json.0.as_ref()?;
     if node.kind.as_deref() == Some("newtype") {
@@ -43,7 +46,11 @@ pub(crate) fn valid(node: &Node, cases: &[Example]) -> bool {
     let mut semantic = std::collections::BTreeSet::new();
     let mut exact = std::collections::BTreeSet::new();
     cases.iter().all(|case| {
-        if scalar && !integer(&case.input, 0) {
+        if let Some(marker) = case.string {
+            if !marker || node.from_str != Some(true) {
+                return false;
+            }
+        } else if scalar && !integer(&case.input, 0) {
             return false;
         }
         if let Some(value) = &case.expected.0 {
@@ -53,10 +60,11 @@ pub(crate) fn valid(node: &Node, cases: &[Example]) -> bool {
                 return false;
             }
         }
+        let key = (case.string, &case.input);
         match (case.canonical, case.expected.0.is_some()) {
-            (None, false) => semantic.insert(&case.input) && exact.insert(&case.input),
-            (None, true) => semantic.insert(&case.input),
-            (Some(true), true) => exact.insert(&case.input),
+            (None, false) => semantic.insert(key) && exact.insert(key),
+            (None, true) => semantic.insert(key),
+            (Some(true), true) => exact.insert(key),
             _ => false,
         }
     })
@@ -83,8 +91,20 @@ pub(crate) fn export(ty: Type<'_>) -> Result<Option<Vec<Example>>> {
                     Reject(input) => (input, None, None),
                     Canonical(input, output) => (input, Some(output.into()), Some(true)),
                 };
+                let (input, string) = match input {
+                    wire::Input::Number(text) => (text, None),
+                    wire::Input::String(text) => (
+                        text,
+                        matches!(
+                            ty.representations(),
+                            [published::schema::Representation::JsonUnsignedFromStr]
+                        )
+                        .then_some(true),
+                    ),
+                };
                 Example {
                     input: input.into(),
+                    string,
                     expected: Nullable(expected),
                     canonical,
                 }
@@ -146,13 +166,24 @@ fn replay_in(
             })
         {
             for case in cases {
+                let string = case.string.is_some() || kind == Some("FromStr");
+                let input = if string {
+                    wire::Input::String(&case.input)
+                } else {
+                    wire::Input::Number(&case.input)
+                };
                 let result = match (case.canonical, case.expected.0.as_deref()) {
-                    (Some(true), Some(output)) => (suite.canonical)(&case.input, output),
-                    (None, expected) => (suite.verify)(&case.input, expected),
+                    (Some(true), Some(output)) => (suite.canonical)(input, output),
+                    (None, expected) => (suite.verify)(input, expected),
                     _ => Err("invalid canonical example"),
                 };
                 if let Err(reason) = result {
-                    errors.push(format!("{label} {:?}: {reason}", case.input));
+                    let name = if case.string.is_some() {
+                        format!("{} FromStr", self::label(source, &node.owner))
+                    } else {
+                        label.clone()
+                    };
+                    errors.push(format!("{name} {:?}: {reason}", case.input));
                 }
             }
             continue;
@@ -175,10 +206,21 @@ mod tests {
     };
 
     /// An unpublished scalar with independent logical and output expectations.
-    #[codec(via = u64, cases = IDS)]
+    #[codec(via = u64, from_str, cases = IDS)]
     #[derive(Clone, Copy, published::schema::Schema, published::schema::TryFrom)]
     #[schema(min = 1)]
     struct LocalId(u64);
+
+    impl std::str::FromStr for LocalId {
+        type Err = std::num::ParseIntError;
+
+        fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+            s.strip_prefix("id:")
+                .unwrap_or_default()
+                .parse::<std::num::NonZeroU64>()
+                .map(|n| Self(n.get()))
+        }
+    }
 
     impl From<LocalId> for u64 {
         fn from(value: LocalId) -> Self {
@@ -186,10 +228,11 @@ mod tests {
         }
     }
 
-    const IDS: wire::Cases<LocalId> =
-        wire::Cases::new()
-            .reject(Number("0"))
-            .accept_canonical(Number("7"), LocalId(7), "7");
+    const IDS: wire::Cases<LocalId> = wire::Cases::new()
+        .reject(Number("0"))
+        .accept_canonical(Number("7"), LocalId(7), "7")
+        .reject(Text("7"))
+        .accept_canonical(Text("id:7"), LocalId(7), "7");
 
     /// Explicit unknown policy without a publication marker.
     #[codec(json, external, from_str, cases = CHOICES)]
@@ -250,7 +293,7 @@ mod tests {
             assert_eq!(nodes.len(), 2);
             for node in nodes {
                 let cases = node.examples.as_mut().unwrap();
-                assert_eq!(cases.len(), 3);
+                assert_eq!(cases.len(), if node.owner == "LocalId" { 6 } else { 3 });
                 match node.owner.as_str() {
                     "LocalId" => cases[1].expected.0 = Some("8".into()),
                     "Option" => cases[1].expected.0 = Some(r#"{"count": 7}"#.into()),
@@ -271,11 +314,80 @@ mod tests {
         assert!(logical.nodes.iter().all(|n| n.examples.is_none()));
     }
 
+    #[test]
+    fn mixed_scalar_dispatch_and_history() {
+        for input in [r"7", r#""id:7""#, r#"  "id:\u0037""#] {
+            let id = json::decode::<LocalId>(input.as_bytes()).unwrap();
+            assert_eq!(id.0, 7);
+            assert_eq!(json::encode(&id).unwrap(), b"7");
+        }
+        for input in [
+            "0",
+            r#""7""#,
+            r#""id:0""#,
+            "null",
+            "7.0",
+            "-1",
+            "18446744073709551616",
+        ] {
+            assert!(
+                json::decode::<LocalId>(input.as_bytes()).is_err(),
+                "{input}"
+            );
+        }
+        let d = FirstContract::descriptor();
+        let mut old = Snapshot::export(&d).unwrap();
+        let node = old.nodes.iter_mut().find(|n| n.owner == "LocalId").unwrap();
+        assert_eq!(node.from_str, Some(true));
+        let cases = node.examples.as_mut().unwrap();
+        assert_eq!(cases[1].string, None);
+        assert_eq!(cases[3].string, Some(true));
+        cases[3].string = Some(false);
+        assert!(old.validate().is_err());
+        let mut graph = Snapshot::export(&d).unwrap();
+        for n in &mut graph.nodes {
+            n.examples = None;
+        }
+        let mut numeric = graph.clone();
+        let id = numeric
+            .nodes
+            .iter_mut()
+            .find(|n| n.owner == "LocalId")
+            .unwrap();
+        id.from_str = None;
+        let check = |old: Snapshot, mut new: Snapshot| {
+            new.version = 2;
+            crate::compare::check(
+                &BTreeMap::from([(1, old)]),
+                &BTreeSet::from([1]),
+                &new,
+                &mut vec![],
+            )
+        };
+        assert_eq!(check(numeric.clone(), graph.clone()), Vec::<String>::new());
+        assert!(
+            check(graph, numeric)
+                .iter()
+                .any(|e| e.contains("removed JSON string input"))
+        );
+    }
+
     /// Current declarations deliberately lack an examples attribute.
-    #[codec(via=u64)]
+    #[codec(via = u64, from_str)]
     #[derive(Clone, Copy, published::schema::Schema, published::schema::TryFrom)]
     #[schema(owner = "LocalId", min = 1)]
     struct LaterId(u64);
+
+    impl std::str::FromStr for LaterId {
+        type Err = std::num::ParseIntError;
+
+        fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+            s.strip_prefix("id:")
+                .unwrap_or(s)
+                .parse::<std::num::NonZeroU64>()
+                .map(|n| Self(n.get()))
+        }
+    }
 
     impl From<LaterId> for u64 {
         fn from(value: LaterId) -> Self {
@@ -323,9 +435,10 @@ mod tests {
         let draft = Snapshot::export(&d).unwrap();
         assert!(draft.nodes.iter().all(|n| n.examples.is_none()));
         let errors = replay_in(&old, &draft, Some(&d));
-        assert_eq!(errors.len(), 2);
-        assert!(errors[0].contains("Option FromStr") && errors[0].contains("meaning changed"));
-        assert!(errors[1].contains("canonical output bytes changed"));
+        assert_eq!(errors.len(), 3);
+        assert!(errors[0].contains(r#"LocalId FromStr "7": expected rejection"#));
+        assert!(errors[1].contains("Option FromStr") && errors[1].contains("meaning changed"));
+        assert!(errors[2].contains("canonical output bytes changed"));
     }
 
     #[test]
@@ -345,7 +458,7 @@ mod tests {
         }
         let parser = <NoEquality as published::schema::Schema>::JSON_PARSER.unwrap();
         assert_eq!(
-            (parser.verify)("7", Some(r#"{"count":7}"#)),
+            (parser.verify)(Text("7"), Some(r#"{"count":7}"#)),
             Err("historical enum examples require PartialEq")
         );
     }
@@ -406,6 +519,7 @@ mod tests {
         let graph = Snapshot::export(&contract_fixture::UserIdContract::descriptor()).unwrap();
         let node = &graph.nodes[0];
         let mut case = Example {
+            string: None,
             input: "0".into(),
             canonical: None,
             expected: Nullable(None),
@@ -512,6 +626,7 @@ mod tests {
         let graph = target();
         let valid = |cases: &[Example]| valid(&graph.nodes[0], cases);
         let mut exact = Example {
+            string: None,
             input: "7".into(),
             expected: Nullable(Some(r#"{"frequency":7}"#.into())),
             canonical: Some(true),
@@ -535,18 +650,19 @@ mod tests {
     fn rejection_requires_conversion_and_acceptance_requires_object_meaning() {
         let verify = TargetContract::descriptor().examples.unwrap().verify;
         let mut case = Example {
+            string: None,
             input: "x".repeat(json::Limits::default().string_bytes + 1),
             canonical: None,
             expected: Nullable(None),
         };
         assert_eq!(
-            verify(&case.input, case.expected.0.as_deref()),
+            verify(Text(&case.input), case.expected.0.as_deref()),
             Err("input failed before conversion")
         );
         case.input = "7".into();
         case.expected.0 = Some("{}".into());
         assert_eq!(
-            verify(&case.input, case.expected.0.as_deref()),
+            verify(Text(&case.input), case.expected.0.as_deref()),
             Err("expected object unreadable")
         );
     }
@@ -557,6 +673,7 @@ mod tests {
         let cases = draft.nodes[0].examples.as_mut().unwrap();
         for suffix in ["a", "b"] {
             cases.push(Example {
+                string: None,
                 input: "\0".repeat(800 * 1024) + suffix,
                 canonical: None,
                 expected: Nullable(None),

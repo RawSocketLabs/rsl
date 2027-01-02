@@ -2,6 +2,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[doc(hidden)]
+pub use codec_examples::Reader as CaseReader;
 pub use codec_examples::{
     Case, Cases, Example, Examples, Input, ParserExample, ParserExamples, accept, canonical, reject,
 };

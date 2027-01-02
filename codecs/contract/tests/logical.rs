@@ -54,7 +54,12 @@ fn typed_cases_keep_owned_values_and_distinct_tokens() {
         ]
     );
     assert_eq!(
-        ParserExamples::encode_cases(CASES.as_slice(), true, |_| Ok::<_, ()>(vec![])),
+        ParserExamples::encode_cases(CASES.as_slice(), contract::CaseReader::Number, |_| Ok::<
+            _,
+            (),
+        >(
+            vec![]
+        )),
         Err("unsigned conversion cases require Input::Number")
     );
 }

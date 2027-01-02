@@ -4,7 +4,7 @@
 
 pub use codec_examples::{Case, Cases, Example, Examples, Input, accept, canonical, reject};
 #[doc(hidden)]
-pub use codec_examples::{JsonParser, ParserExamples};
+pub use codec_examples::{JsonParser, ParserExamples, Reader as CaseReader};
 
 #[cfg(feature = "json")]
 extern crate alloc;

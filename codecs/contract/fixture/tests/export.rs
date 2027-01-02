@@ -319,9 +319,15 @@ impl core::str::FromStr for Count {
 fn empty_slice_retains_the_typed_reader() {
     let suite = CountContract::descriptor().examples.unwrap();
     assert_eq!((suite.freeze)().unwrap(), Vec::new());
-    assert_eq!((suite.verify)("7", Some(r#"{"count":7}"#)), Ok(()));
-    assert_eq!((suite.verify)("bad", None), Ok(()));
-    assert_eq!((suite.verify)("7", None), Err("expected rejection"));
+    assert_eq!(
+        (suite.verify)(wire::Input::String("7"), Some(r#"{"count":7}"#)),
+        Ok(())
+    );
+    assert_eq!((suite.verify)(wire::Input::String("bad"), None), Ok(()));
+    assert_eq!(
+        (suite.verify)(wire::Input::String("7"), None),
+        Err("expected rejection")
+    );
     assert!(
         contract_fixture::EventContract::descriptor()
             .examples
@@ -359,22 +365,25 @@ fn scalar_meaning_is_independent_of_reader_and_writer() {
     assert_eq!(
         (suite.freeze)().unwrap(),
         [
-            published::accept("7", "8".to_owned()),
-            published::canonical("7", "7"),
-            published::reject("255"),
+            published::Case::Accept(wire::Input::Number("7"), "8".to_owned()),
+            published::Case::Canonical(wire::Input::Number("7"), "7"),
+            published::Case::Reject(wire::Input::Number("255")),
         ]
     );
-    assert_eq!((suite.verify)("7", Some("8")), Ok(()));
-    assert_eq!((suite.verify)("7", Some("7")), Err("meaning changed"));
-    assert_eq!((suite.canonical)("7", "7"), Ok(()));
+    assert_eq!((suite.verify)(wire::Input::Number("7"), Some("8")), Ok(()));
     assert_eq!(
-        (suite.canonical)("7", "8"),
+        (suite.verify)(wire::Input::Number("7"), Some("7")),
+        Err("meaning changed")
+    );
+    assert_eq!((suite.canonical)(wire::Input::Number("7"), "7"), Ok(()));
+    assert_eq!(
+        (suite.canonical)(wire::Input::Number("7"), "8"),
         Err("canonical output bytes changed")
     );
-    assert_eq!((suite.verify)("255", None), Ok(()));
+    assert_eq!((suite.verify)(wire::Input::Number("255"), None), Ok(()));
     for invalid in ["255 1", "256", "-1", "null", r#""255""#] {
         assert_eq!(
-            (suite.verify)(invalid, None),
+            (suite.verify)(wire::Input::Number(invalid), None),
             Err("expected one unsigned JSON integer in range")
         );
     }
