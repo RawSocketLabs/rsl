@@ -70,3 +70,10 @@ FFmpeg using `nullsrc=size=32x24,format=yuv420p10le,geq=lum=128+20*X:cb=512:cr=5
 
 `avif-primary-pq.avif` is a synthetic 40×30, 10-bit BT.2020/PQ still. It is made with
 `ffmpeg -f lavfi -i 'color=c=0x80a0c0:s=40x30:r=1,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc' -frames:v 1 -c:v libaom-av1 -still-picture 1 -color_range tv avif-primary-pq.avif`.
+
+`heic-primary-ramp.heic` wraps the first x265-coded picture from
+`media/codecs/h265/tests/clips/pan420.hevc`, a synthetic 50×34 ramp whose
+decoded samples were checked against HM 19.0 by the HEVC decoder tests. The
+still has a `mif1` major brand and `heic` compatible brand, one `hvc1` item in
+`mdat`, its three parameter sets in `hvcC`, limited-range BT.709 matrix and
+sRGB transfer in `nclx`, and a 90° counterclockwise `irot` property.

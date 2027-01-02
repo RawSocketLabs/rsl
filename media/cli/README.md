@@ -1,7 +1,7 @@
 # rmedia
 
 Works with media files from the command line. It says what is in MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC,
-WAV, JPEG, PNG and AVIF files, makes new files from parts of them without coding anything anew, turns FLAC, Opus and WAV into
+WAV, JPEG, PNG, AVIF and HEIC files, makes new files from parts of them without coding anything anew, turns FLAC, Opus and WAV into
 WAV, FLAC and Ogg Opus, encodes H.264 or AV1 video, packages HLS and DASH, sends RTP and SRT, serves RTSP and makes thumbnails.
 
 ```sh
@@ -1138,8 +1138,9 @@ more than about two milliseconds.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
 - Make a JPEG thumbnail of HDR video, or make a picture of AV1 tile lists, interlaced Motion JPEG or the kind QuickTime calls `mjpb`.
-- Make a JPEG thumbnail of an HDR image, or make a smaller image of a HEIC, WebP or GIF file. JPEG files with four colors, as for print,
-  can't be read at all, and neither can images of more than 256 MiB.
+- Make a JPEG thumbnail of an HDR image, or resize WebP or GIF files. HEIC resizing requires a single independently coded
+  `hvc1` primary image in one local extent. Grids, auxiliary images, layers and image sequences are unsupported.
+  JPEG files with four colors, as for print, can't be read at all, and neither can images of more than 256 MiB.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
 
@@ -1599,7 +1600,7 @@ Two by two pixels of a JPEG file share their color (4:2:0), as they do in most v
 
 ## Make a smaller image
 
-JPEG, PNG and AVIF stills can be the source as well:
+JPEG, PNG, AVIF and HEIC stills can be the source as well:
 
 ```console
 $ rmedia thumbnail photo.jpg small.jpg --width 60
@@ -1617,6 +1618,11 @@ Without `--width` and `--height` the new image has the size of the old one. An i
 `--at` or `--track`. JPEG and PNG previews are ignored. For AVIF, the primary item selects the image. It must be one AV1 image
 in one local extent. Rotation and CICP color are supported. Grids, alpha, layers, image sequences,
 mirroring, clean aperture and ICC profiles are refused.
+
+HEIC supports a `heic` or `heix` brand with a single independently coded HEVC primary image (`hvc1`) in one local
+extent and one VPS, SPS and PPS in `hvcC`. Rotation and CICP color are supported. The same exclusions apply, including
+the grids and auxiliary images found in many phone photos. The reader targets the repository's ISO/IEC 23008-12:2022
+and ISO/IEC 14496-15:2024 editions.
 
 | What it may say | | Exits with |
 |---|---|---|
@@ -1743,7 +1749,7 @@ and words where a field holds one of a few.
 | `size` | In bytes. |
 | `length` | How long it plays. |
 | `tracks` | In the order of the file. Empty for an image. |
-| `images` | A list with the image of a JPEG, PNG or AVIF still, and empty for any other. |
+| `images` | A list with the image of a JPEG, PNG, AVIF or HEIC still, and empty for any other. |
 | `coverage` | How far it was read, which says nothing of whether an image is damaged. `read` is `whole`, `up_to_frames` (Matroska, WebM, Ogg and FLAC, `at` where the first of them start, or in Ogg soon after), `prefix` (MPEG-TS, `at` just after the last packet inspected) or `stopped` (`at` a fault, with the `reason`). |
 | `notes` | What else there is to know, below. |
 

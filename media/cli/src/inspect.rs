@@ -17,7 +17,7 @@ use crate::report::Report;
 #[derive(Args)]
 #[expect(clippy::doc_markdown, reason = "people read it in a terminal")]
 pub(crate) struct Inspect {
-    /// An MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC, WAV, JPEG, PNG or AVIF file, whatever its name, or - for one from a pipe
+    /// An MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC, WAV, JPEG, PNG, AVIF or HEIC file, whatever its name, or - for one from a pipe
     #[arg(value_parser = Place::parser())]
     file: Place,
 

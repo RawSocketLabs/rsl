@@ -231,7 +231,7 @@
 //!
 //! [`Source::thumbnail`] says which picture that is, and how to ask for another.
 //!
-//! A JPEG, PNG or AVIF still can be the source as well. The new image is then upright, as the camera noted in the old one, and
+//! A JPEG, PNG, AVIF or HEIC still can be the source as well. The new image is then upright, as the camera noted in the old one, and
 //! has the colors that its color profile means. Nothing else that is noted in the old one, such as where a photo was
 //! taken, gets into the new one.
 //!
@@ -272,11 +272,14 @@
 //!   picture has one image. H.265 needs a single layer of complete frames. AV1 tile lists are unsupported.
 //!   For VP9 transparency in Matroska or `WebM`, the track must declare `AlphaMode` 1 and carry one VP9 mask
 //!   per block, with one frame per block.
-//! - JPEG, PNG and AVIF stills are read whole, so they can't have
+//! - JPEG, PNG, AVIF and HEIC stills are read whole, so they can't have
 //!   more than 256 MiB. For a thumbnail, the picture may take 1 GiB if it is PNG, which is enough for 268 million pixels
 //!   with 8 bits and transparency, and a third of that if it is JPEG. Nor can a JPEG file be opened if `media-jpeg` can't decode its kind, such as one with four colors for print.
 //! - AVIF stills need one coded primary image in one local extent. Rotation and CICP color are supported.
 //!   AVIF grid, alpha, layered and sequence layouts, mirroring, clean aperture and ICC profiles are unsupported.
+//! - HEIC stills with a `heic` or `heix` brand need one independently coded `hvc1` primary image in one local extent,
+//!   with one VPS, SPS and PPS in `hvcC`. The native HEVC decoder applies the conformance window before rotation.
+//!   SDR and HDR CICP color work as with AVIF. The same layout, transformation and profile exclusions apply.
 //! - PNG thumbnails preserve PQ and HLG in 16 bits with the source primaries. JPEG thumbnails require SDR.
 //! - If an image or video is transparent in places, so is a PNG thumbnail of it. A JPEG one has white behind it, and no other color
 //!   can be chosen.
@@ -301,7 +304,9 @@ mod delivery;
 mod error;
 mod exact;
 mod flac;
+mod heic;
 mod hevc;
+mod image_item;
 mod input;
 mod language;
 mod look;

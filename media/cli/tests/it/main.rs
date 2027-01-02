@@ -2124,7 +2124,7 @@ fn damage_is_reported_and_is_no_failure() {
 #[test]
 fn errors_are_one_line_and_an_exit_code() {
     let (out, error, code) = run(&["inspect", "README.md"]);
-    let expected = "rmedia: can't open README.md: it is not an MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC, WAV, JPEG, PNG or AVIF file\n";
+    let expected = "rmedia: can't open README.md: it is not an MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC, WAV, JPEG, PNG, AVIF or HEIC file\n";
     assert_eq!(
         (out.as_str(), error.as_str(), code),
         ("", expected, Some(1))
@@ -2723,4 +2723,23 @@ fn thumbnail_resizes_an_avif_still() {
     let image = fs::read(folder.path().join("small.jpg")).expect("JPEG");
     let info = media::media_jpeg::Info::read(&image).expect("JPEG info");
     assert_eq!((info.format.width, info.format.height), (16, 12));
+}
+
+#[test]
+fn thumbnail_resizes_a_heic_still_after_rotation() {
+    let folder = folder(&["heic-primary-ramp.heic"]);
+    let (_, error, code) = run_in(
+        &folder,
+        &[
+            "thumbnail",
+            "heic-primary-ramp.heic",
+            "small.jpg",
+            "--width",
+            "17",
+        ],
+    );
+    assert_eq!((error.as_str(), code), ("", Some(0)));
+    let image = fs::read(folder.path().join("small.jpg")).expect("JPEG");
+    let info = media::media_jpeg::Info::read(&image).expect("JPEG info");
+    assert_eq!((info.format.width, info.format.height), (17, 25));
 }
