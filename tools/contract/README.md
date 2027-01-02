@@ -72,20 +72,20 @@ The Payload fixture exercises numeric, hex and Base64 fields together.
 A copyable tuple struct can publish its own identity and JSON integer mapping.
 
 ```rust
-use codec::{Examples, codec};
+use codec::{Cases, Input::Number, codec};
 use contract::contract;
 
 #[contract(version = 2)]
-#[codec(via = u64, examples = USER_ID_EXAMPLES)]
+#[codec(via = u64, cases = USER_ID_CASES)]
 #[derive(Clone, Copy, contract::schema::TryFrom)]
 #[schema(min = 1)]
 pub struct UserId(u64);
 
-const USER_ID_EXAMPLES: Examples<UserId> = Examples::new()
-    .reject("0")
-    .accept("1", UserId(1))
-    .accept_canonical("7", UserId(7), "7")
-    .accept("18446744073709551615", UserId(u64::MAX));
+const USER_ID_CASES: Cases<UserId> = Cases::new()
+    .reject(Number("0"))
+    .accept(Number("1"), UserId(1))
+    .accept_canonical(Number("7"), UserId(7), "7")
+    .accept(Number("18446744073709551615"), UserId(u64::MAX));
 
 impl From<UserId> for u64 {
     fn from(id: UserId) -> Self { id.0 }
@@ -93,7 +93,7 @@ impl From<UserId> for u64 {
 ```
 
 For `#[codec(via = u64)]`, each input is the text of one JSON integer.
-The Rust literal `"7"` feeds the number 7 to the reader. A rejection must
+`Number("7")` feeds the number 7 to the reader. A rejection must
 come from `TryFrom`. Malformed JSON, trailing values and overflow make the
 example invalid. Expected inner values and canonical outputs must respect
 the declared minimum. The same rules apply to other unsigned widths.
@@ -170,19 +170,19 @@ when JSON is covered.
 Changing layouts fails compatibility in both directions. Adding string input
 is compatible. Removing it fails while any supported release promises it.
 
-## Handwritten parser examples
+## Handwritten parser cases
 
 Attach a constant list or typed slice to the codec. A child needs only
-`Schema` to contribute its examples. Each JSON publication freezes one copy
+`Schema` to contribute its cases. Each JSON publication freezes one copy
 per concrete child in its own history, even if several fields use that type.
 Logical-only publications skip the JSON checks. List only independently
 versioned contracts in the publisher catalog.
 
 ```rust
-use codec::{Examples, codec};
+use codec::{Cases, Input::String, codec};
 use contract::{contract, schema::Schema};
 
-#[codec(json, external, from_str, examples = TARGET_EXAMPLES)]
+#[codec(json, external, from_str, cases = TARGET_CASES)]
 #[derive(PartialEq, Schema)]
 #[schema(closed)]
 pub enum Target {
@@ -193,12 +193,12 @@ pub enum Target {
 }
 
 // The handwritten FromStr implementation is unchanged.
-const TARGET_EXAMPLES: Examples<Target> = Examples::new()
-    .accept("7", Target::Static(7))
-    .accept_canonical("007", Target::Static(7), r#"{"frequency":7}"#)
-    .accept("4294967295", Target::Static(u32::MAX))
-    .reject("4294967296")
-    .reject("bad");
+const TARGET_CASES: Cases<Target> = Cases::new()
+    .accept(String("7"), Target::Static(7))
+    .accept_canonical(String("007"), Target::Static(7), r#"{"frequency":7}"#)
+    .accept(String("4294967295"), Target::Static(u32::MAX))
+    .reject(String("4294967296"))
+    .reject(String("bad"));
 
 #[contract(version = 1)]
 #[codec(json)]
@@ -211,14 +211,23 @@ pub struct Request {
 Here only `Request` needs a catalog entry. To give `Target` independent
 history too, replace its schema derive and closed annotation with
 `#[contract(version = 1, closed)]` above the codec and keep `PartialEq`.
+
+`Number("7")` supplies JSON `7`. `String("7")` supplies JSON `"7"`. The
+unsigned reader takes number cases and the external `FromStr` reader takes
+string cases. A mismatched kind fails snapshot creation, even for a rejection.
+The reader already identifies the kind in published history, so existing
+snapshots keep their original bytes. These cases describe specific promises.
+Keep parent-specific checks in private tests if other parents should be free
+to change that behavior.
+
 Existing `contract::Examples` and `#[contract(examples = CASES, ...)]` remain
 supported. Register each list in one place only.
 
 The builder is the finished list. It stores 16 checks inline by default.
-Use `Examples<Target, 32>` for a larger capacity. Exceeding capacity in a
+Use `Cases<Target, 32>` for a larger capacity. Exceeding capacity in a
 constant fails compilation. The paired call uses two slots and produces
 the same snapshot as separate `accept` and `canonical` calls in that order.
-Existing `&[Example<Target>]` slices still work.
+Use `&[Case<Target>]` for a typed slice. Existing `&[Example<Target>]` slices still work.
 
 For external enums, inputs are string contents. The snapshot stores the independently supplied
 value as an encoded JSON object or null for rejection. The checker quotes

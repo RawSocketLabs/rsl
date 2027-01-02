@@ -379,3 +379,51 @@ fn scalar_meaning_is_independent_of_reader_and_writer() {
         );
     }
 }
+
+#[test]
+fn wrong_input_kind_cannot_be_frozen_as_a_different_token() {
+    use published::{Case, Cases, Input};
+
+    #[published::contract(version = 1, cases = WRONG_ID)]
+    #[wire::codec(via = u64)]
+    #[derive(Clone, Copy, published::schema::TryFrom)]
+    #[schema(min = 1)]
+    struct Id(u64);
+
+    impl From<Id> for u64 {
+        fn from(id: Id) -> Self {
+            id.0
+        }
+    }
+
+    const WRONG_ID: Cases<Id> = Cases::new().reject(Input::String("7"));
+    #[published::contract(version = 1, closed)]
+    #[wire::codec(json, external, from_str, cases = WRONG_COUNT)]
+    #[derive(PartialEq)]
+    enum Counter {
+        /// Decimal counter.
+        #[variant(id = 1)]
+        Count(u32),
+    }
+
+    impl core::str::FromStr for Counter {
+        type Err = core::num::ParseIntError;
+
+        fn from_str(input: &str) -> Result<Self, Self::Err> {
+            input.parse().map(Self::Count)
+        }
+    }
+
+    const WRONG_COUNT: &[Case<Counter>] = &[Case::Accept(Input::Number("7"), Counter::Count(7))];
+    let scalar = IdContract::descriptor().examples.unwrap();
+    assert_eq!(
+        (scalar.freeze)(),
+        Err("unsigned conversion cases require Input::Number")
+    );
+
+    let external = CounterContract::descriptor().examples.unwrap();
+    assert_eq!(
+        (external.freeze)(),
+        Err("FromStr cases require Input::String")
+    );
+}

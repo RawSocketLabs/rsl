@@ -1,28 +1,28 @@
-error: examples require a closed external enum or unsigned newtype
+error: cases require a closed external enum or unsigned newtype
  --> tests/ui/examples.rs:4:36
   |
 4 | #[contract(version = 1, examples = CASES)]
   |                                    ^^^^^
 
-error: examples require JSON coverage
+error: cases require JSON coverage
  --> tests/ui/examples.rs:7:59
   |
 7 | #[contract(version = 1, closed, exclude(json), examples = CASES)]
   |                                                           ^^^^^
 
-error: duplicate examples
+error: duplicate cases
   --> tests/ui/examples.rs:10:51
    |
-10 | #[contract(version = 1, closed, examples = CASES, examples = CASES)]
-   |                                                   ^^^^^^^^
+10 | #[contract(version = 1, closed, examples = CASES, cases = CASES)]
+   |                                                   ^^^^^
 
-error: examples require via = unsigned or json, external, from_str
+error: cases require via = unsigned or json, external, from_str
   --> tests/ui/examples.rs:23:26
    |
 23 | #[codec(json, examples = CASES)]
    |                          ^^^^^
 
-error: duplicate examples
+error: duplicate cases
   --> tests/ui/examples.rs:27:20
    |
 27 | #[codec(via = u32, examples = CASES)]
@@ -34,7 +34,7 @@ error: closed requires an enum
 31 | #[schema(closed)]
    |          ^^^^^^
 
-error[E0080]: evaluation panicked: examples require #[codec(json, external, from_str)]
+error[E0080]: evaluation panicked: cases require #[codec(json, external, from_str)]
   --> tests/ui/examples.rs:13:1
    |
 13 | #[contract(version = 1, closed, examples = CASES)]

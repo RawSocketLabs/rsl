@@ -10,7 +10,7 @@ use syn::{DeriveInput, Error, LitInt, LitStr, Result, ext::IdentExt};
 /// Generate JSON readers and writers for records and enums.
 /// `#[codec(json, external)]` maps each single-payload variant to an object key.
 /// Exactly one declared key is required. Other members are validated and skipped.
-/// Attach a typed list with `examples = CASES` on unsigned conversions or external
+/// Attach a typed list with `cases = CASES` on unsigned conversions or external
 /// enums with string inputs. JSON publications inherit these checks through Schema.
 /// Add `from_str` to also accept strings via `FromStr` without changing output.
 #[proc_macro_attribute]
@@ -175,9 +175,9 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
                 external = true;
             } else if m.path.is_ident("from_str") && !from_str {
                 from_str = true;
-            } else if m.path.is_ident("examples") {
+            } else if m.path.is_ident("cases") || m.path.is_ident("examples") {
                 if legacy.is_some() || examples.is_some() {
-                    return Err(m.error("duplicate examples"));
+                    return Err(m.error("duplicate cases"));
                 }
                 examples = Some(m.value()?.parse::<syn::Path>()?);
             } else if m.path.is_ident("via") && via.is_none() {
@@ -205,7 +205,7 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
         if via.is_none() && !from_str {
             return Err(Error::new_spanned(
                 path,
-                "examples require via = unsigned or json, external, from_str",
+                "cases require via = unsigned or json, external, from_str",
             ));
         }
     }
@@ -349,8 +349,9 @@ fn parser_examples(
         )
     };
     let freeze = if let Some(path) = cases {
-        quote!(|| #wire::ParserExamples::encode::<#ty, _>(
-            ::core::convert::AsRef::as_ref(&#path), #encode,
+        let numeric = via.is_some();
+        quote!(|| #wire::ParserExamples::encode_cases::<#ty, _, _>(
+            ::core::convert::AsRef::as_ref(&#path), #numeric, #encode,
         ))
     } else {
         quote!(|| ::core::result::Result::Ok(::core::default::Default::default()))

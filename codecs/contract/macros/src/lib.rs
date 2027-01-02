@@ -50,9 +50,9 @@ fn options(args: TokenStream, policy: &mut Policy) -> Result<(u32, Option<String
                 return Err(m.error("empty contract name"));
             }
             published = Some(name);
-        } else if m.path.is_ident("examples") {
+        } else if m.path.is_ident("cases") || m.path.is_ident("examples") {
             if policy.examples.is_some() {
-                return Err(m.error("duplicate examples"));
+                return Err(m.error("duplicate cases"));
             }
             policy.examples = Some(m.value()?.parse()?);
         } else if m.path.is_ident("closed") && !policy.closed {
@@ -102,7 +102,7 @@ fn options(args: TokenStream, policy: &mut Policy) -> Result<(u32, Option<String
 
     if let Some(path) = &policy.examples {
         if exclude {
-            return Err(Error::new_spanned(path, "examples require JSON coverage"));
+            return Err(Error::new_spanned(path, "cases require JSON coverage"));
         }
     }
     Ok((version, published, exclude))
@@ -221,18 +221,18 @@ fn legacy_mapping(
     let (mapping, reason) = if closed {
         (
             quote!(#rt::schema::Representation::JsonExternal {from_str:true,..}),
-            "examples require #[codec(json, external, from_str)]",
+            "cases require #[codec(json, external, from_str)]",
         )
     } else {
         macro_support::unsigned_inner(input).map_err(|_| {
             Error::new_spanned(
                 path,
-                "examples require a closed external enum or unsigned newtype",
+                "cases require a closed external enum or unsigned newtype",
             )
         })?;
         (
             quote!(#rt::schema::Representation::JsonUnsigned),
-            "scalar examples require #[codec(via = unsigned)]",
+            "scalar cases require #[codec(via = unsigned)]",
         )
     };
     let name = &input.ident;
@@ -252,7 +252,7 @@ fn check_alias(alias: &syn::ItemType, policy: &Policy) -> Result<()> {
     if policy.examples.is_some() {
         return Err(Error::new_spanned(
             alias,
-            "declare examples on the underlying type",
+            "declare cases on the underlying type",
         ));
     }
     if policy.closed {

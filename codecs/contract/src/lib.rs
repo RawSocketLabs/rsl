@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub use codec_examples::{
-    Example, Examples, ParserExample, ParserExamples, accept, canonical, reject,
+    Case, Cases, Example, Examples, Input, ParserExample, ParserExamples, accept, canonical, reject,
 };
 
 pub use contract_macros::contract;

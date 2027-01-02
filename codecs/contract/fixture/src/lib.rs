@@ -3,7 +3,11 @@
 #![forbid(unsafe_code)]
 
 use published::contract;
-use wire::{Examples, codec};
+use wire::{
+    Cases,
+    Input::{Number, String},
+    codec,
+};
 
 /// Exercise compiler-selected implementations through a type alias.
 pub type Counter = u32;
@@ -143,17 +147,17 @@ pub struct Update {
 
 /// Stable domain identity with a checked integer conversion.
 #[contract(version = 2)]
-#[codec(via = u64, examples = USER_ID_EXAMPLES)]
+#[codec(via = u64, cases = USER_ID_CASES)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, published::schema::TryFrom)]
 #[schema(min = 1)]
 pub struct UserId(u64);
 
 /// Pin the boundary, a normal conversion and the maximum wire value.
-const USER_ID_EXAMPLES: Examples<UserId> = Examples::new()
-    .reject("0")
-    .accept("1", UserId(1))
-    .accept_canonical("7", UserId(7), "7")
-    .accept("18446744073709551615", UserId(u64::MAX));
+const USER_ID_CASES: Cases<UserId> = Cases::new()
+    .reject(Number("0"))
+    .accept(Number("1"), UserId(1))
+    .accept_canonical(Number("7"), UserId(7), "7")
+    .accept(Number("18446744073709551615"), UserId(u64::MAX));
 
 impl From<UserId> for u64 {
     fn from(value: UserId) -> Self {
@@ -236,7 +240,7 @@ pub type Label = Text<'static>;
 
 /// Both forms select the same payload, but only the keyed object is emitted.
 #[published::contract(version = 2, closed)]
-#[wire::codec(json, external, from_str, examples = TARGET_EXAMPLES)]
+#[wire::codec(json, external, from_str, cases = TARGET_CASES)]
 #[derive(Debug, PartialEq)]
 pub enum Target {
     /// Integer in whole hertz.
@@ -257,9 +261,9 @@ impl core::str::FromStr for Target {
 }
 
 /// Alternate reader inputs and their independently specified meanings.
-const TARGET_EXAMPLES: Examples<Target> = Examples::new()
-    .accept("7", Target::Static(7))
-    .accept_canonical("007", Target::Static(7), r#"{"frequency":7}"#)
-    .accept("4294967295", Target::Static(u32::MAX))
-    .reject("4294967296")
-    .reject("bad");
+const TARGET_CASES: Cases<Target> = Cases::new()
+    .accept(String("7"), Target::Static(7))
+    .accept_canonical(String("007"), Target::Static(7), r#"{"frequency":7}"#)
+    .accept(String("4294967295"), Target::Static(u32::MAX))
+    .reject(String("4294967296"))
+    .reject(String("bad"));
