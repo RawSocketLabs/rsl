@@ -189,12 +189,12 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
         }),
         args,
     )?;
-    if (external || from_str)
+    if (external || (from_str && via.is_none()))
         && !(json_format && external && via.is_none() && matches!(item.data, syn::Data::Enum(_)))
     {
         return Err(Error::new_spanned(
             &item.ident,
-            "expected #[codec(json, external)] on an enum, optionally with from_str",
+            "expected #[codec(json, external)] on an enum or #[codec(via = unsigned)] on a scalar, optionally with from_str",
         ));
     }
     if !json_format && via.is_none() {
@@ -211,7 +211,8 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
     }
     let cases = examples.or(legacy);
     if external {
-        let parser = from_str.then(|| parser_examples(&rt, &item.ident, None, cases.as_ref()));
+        let parser =
+            from_str.then(|| parser_examples(&rt, &item.ident, None, true, cases.as_ref()));
         // A derive sees variant attributes after Rust has expanded cfg_attr.
         item.attrs
             .push(syn::parse_quote!(#[derive(#rt::__ExternalJson)]));
@@ -223,30 +224,7 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
     item.attrs
         .push(syn::parse_quote!(#[derive(#rt::__JsonMapping)]));
     if let Some(via) = via {
-        if macro_support::unsigned_inner(&item)? != &via {
-            return Err(Error::new_spanned(
-                via,
-                "via must match the unsigned newtype field",
-            ));
-        }
-        item.attrs.push(syn::parse_quote!(#[__schema_json(via)]));
-        let name = &item.ident;
-        let parser = parser_examples(&rt, name, Some(&via), cases.as_ref());
-        return Ok(quote! {
-            #item
-            #parser
-            impl #rt::json::Encode for #name {
-                fn encode(&self,out:#rt::json::Encoder<'_>)->::core::result::Result<(),#rt::json::EncodeError>{
-                    let value=<#via as ::core::convert::From<Self>>::from(*self);
-                    #rt::json::Encode::encode(&value,out)
-                }
-            }
-            impl<'__codec_de> #rt::json::Decode<'__codec_de> for #name {
-                fn decode(input:#rt::json::Decoder<'__codec_de,'_>)->::core::result::Result<Self,#rt::json::DecodeError>{
-                    input.convert::<#via,Self>()
-                }
-            }
-        });
+        return scalar(item, &rt, via, from_str, cases.as_ref());
     }
     item.attrs.push(syn::parse_quote!(#[__schema_json]));
     let json = quote!(#rt::json);
@@ -254,6 +232,43 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
         return enumeration(&item, data, &rt, &json);
     }
     record(item, &json)
+}
+
+/// Keep the numeric writer and select a reader by the JSON token.
+fn scalar(
+    mut item: DeriveInput,
+    rt: &Tokens,
+    via: syn::Ident,
+    from_str: bool,
+    cases: Option<&syn::Path>,
+) -> Result<Tokens> {
+    if macro_support::unsigned_inner(&item)? != &via {
+        return Err(Error::new_spanned(
+            via,
+            "via must match the unsigned newtype field",
+        ));
+    }
+    item.attrs
+        .push(syn::parse_quote!(#[__schema_json(#from_str)]));
+    let text = string_reader(from_str);
+    let name = &item.ident;
+    let parser = parser_examples(rt, name, Some(&via), from_str, cases);
+    Ok(quote! {
+        #item
+        #parser
+        impl #rt::json::Encode for #name {
+            fn encode(&self,out:#rt::json::Encoder<'_>)->::core::result::Result<(),#rt::json::EncodeError>{
+                let value=<#via as ::core::convert::From<Self>>::from(*self);
+                #rt::json::Encode::encode(&value,out)
+            }
+        }
+        impl<'__codec_de> #rt::json::Decode<'__codec_de> for #name {
+            fn decode(input:#rt::json::Decoder<'__codec_de,'_>)->::core::result::Result<Self,#rt::json::DecodeError>{
+                #text
+                input.convert::<#via,Self>()
+            }
+        }
+    })
 }
 
 /// Generate object fields and format-specific bounds for a named record.
@@ -307,19 +322,46 @@ fn record(mut item: DeriveInput, json: &Tokens) -> Result<Tokens> {
     })
 }
 
+fn string_reader(from_str: bool) -> Option<Tokens> {
+    from_str.then(|| {
+        quote!(if input.starts_string() {
+            return input.parse();
+        })
+    })
+}
+
 /// Keep historical verification available independently of current case registration.
 fn parser_examples(
     wire: &Tokens,
     ty: &syn::Ident,
     via: Option<&syn::Ident>,
+    from_str: bool,
     cases: Option<&syn::Path>,
 ) -> Tokens {
-    let (prepare, encode, compare) = if let Some(inner) = via {
+    let reader = match (via, from_str) {
+        (Some(_), true) => quote!(#wire::CaseReader::Both),
+        (Some(_), false) => quote!(#wire::CaseReader::Number),
+        (None, _) => quote!(#wire::CaseReader::String),
+    };
+    let number = via.map(|inner| quote! {
+        #wire::Input::Number(text) => {
+            #wire::json::decode::<#inner>(text.as_bytes()).map_err(|_| "expected one unsigned JSON integer in range")?;
+            text.as_bytes()
+        }
+    });
+    let prepare = quote! {
+        let encoded;
+        let bytes = match input {
+            #number
+            #wire::Input::String(text) if #from_str => {
+                encoded = #wire::json::encode(text).map_err(|_| "could not encode example")?;
+                encoded.as_slice()
+            }
+            _ => return ::core::result::Result::Err("unsupported case input"),
+        };
+    };
+    let (encode, compare) = if let Some(inner) = via {
         (
-            quote! {
-                let bytes=input.as_bytes();
-                #wire::json::decode::<#inner>(bytes).map_err(|_| "expected one unsigned JSON integer in range")?;
-            },
             quote!(|value| #wire::json::encode(&value.0)),
             quote! {
                 let value=#wire::json::decode::<#inner>(object.as_bytes()).map_err(|_| "expected integer unreadable")?;
@@ -337,10 +379,6 @@ fn parser_examples(
             }
         };
         (
-            quote! {
-                let encoded=#wire::json::encode(input).map_err(|_| "could not encode example")?;
-                let bytes=encoded.as_slice();
-            },
             quote!(#wire::json::encode),
             quote! {
                 let value=#wire::json::decode::<#ty>(object.as_bytes()).map_err(|_| "expected object unreadable")?;
@@ -349,9 +387,8 @@ fn parser_examples(
         )
     };
     let freeze = if let Some(path) = cases {
-        let numeric = via.is_some();
         quote!(|| #wire::ParserExamples::encode_cases::<#ty, _, _>(
-            ::core::convert::AsRef::as_ref(&#path), #numeric, #encode,
+            ::core::convert::AsRef::as_ref(&#path), #reader, #encode,
         ))
     } else {
         quote!(|| ::core::result::Result::Ok(::core::default::Default::default()))
@@ -446,11 +483,7 @@ fn external_enum(item: &DeriveInput) -> Result<Tokens> {
         writes.extend(quote!(Self::#id(value)=>out.object(|o|o.field(#tag,value)),));
         reads.extend(quote!(#tag=>::core::option::Option::Some(|value| #json::Decode::decode(value).map(Self::#id)),));
     }
-    let text = from_str.then(|| {
-        quote!(if input.starts_string() {
-            return input.parse();
-        })
-    });
+    let text = string_reader(from_str);
     Ok(quote! {
         impl #json::Encode for #name {
             fn encode(&self,out:#json::Encoder<'_>)->::core::result::Result<(),#json::EncodeError>{

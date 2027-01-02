@@ -231,7 +231,7 @@ fn legacy_mapping(
             )
         })?;
         (
-            quote!(#rt::schema::Representation::JsonUnsigned),
+            quote!(#rt::schema::Representation::JsonUnsigned | #rt::schema::Representation::JsonUnsignedFromStr),
             "scalar cases require #[codec(via = unsigned)]",
         )
     };

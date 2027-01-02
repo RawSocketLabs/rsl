@@ -22,22 +22,29 @@ pub(crate) fn check(
     let mut errors = crate::examples::replay(draft, draft);
     for node in &draft.nodes {
         if node.kind.as_deref() == Some("newtype") && node.json.0.is_some() {
-            let count = node.examples.as_ref().map_or(0, Vec::len);
+            let count = node
+                .examples
+                .iter()
+                .flatten()
+                .filter(|case| case.string.is_none())
+                .count();
             notices.push(format!(
                 "{}: TryFrom {count} examples checked, remaining conversion behavior unverified",
                 crate::examples::label(draft, &node.owner)
             ));
         }
-        if node.external.is_some_and(|layout| layout.from_str) {
-            let coverage = node.examples.as_ref().map_or_else(
-                || "grammar and meaning unverified".to_owned(),
-                |cases| {
-                    format!(
-                        "{} examples checked, remaining grammar and meaning unverified",
-                        cases.len()
-                    )
-                },
-            );
+        if node.external.is_some_and(|layout| layout.from_str) || node.from_str.is_some() {
+            let count = node
+                .examples
+                .iter()
+                .flatten()
+                .filter(|case| node.external.is_some() || case.string.is_some())
+                .count();
+            let coverage = if count == 0 {
+                "grammar and meaning unverified".to_owned()
+            } else {
+                format!("{count} examples checked, remaining grammar and meaning unverified")
+            };
             notices.push(format!(
                 "{}: FromStr {coverage}",
                 crate::examples::label(draft, &node.owner)
@@ -202,6 +209,9 @@ fn compare_values(
 
 /// Compare writer layouts in both directions, accepted input forms only from old to new.
 fn check_layout(writer: &Node, reader: &Node, older: bool, pair: &str, errors: &mut Vec<String>) {
+    if older && writer.from_str.is_some() && reader.from_str.is_none() {
+        errors.push(format!("{pair}: reader removed JSON string input"));
+    }
     match (writer.external, reader.external) {
         (Some(_), None) | (None, Some(_)) => errors.push(format!(
             "{pair}: JSON enum layout changed between adjacent and external tags"
