@@ -11,7 +11,7 @@ use media_types::{Clock, Edit, Packet, Payload};
 use super::encoder::Encoder;
 use super::timeline::Slot;
 use crate::output::Output;
-use crate::splice::Audio;
+use crate::splice::Companions;
 use crate::{Container, ErrorKind, Refusal, Track};
 
 /// Container tables. Payload ranges refer to the temporary file.
@@ -103,7 +103,7 @@ impl Index {
         edits: Vec<Edit>,
         format: Format,
         encoder: &Encoder,
-        audio: Option<&mut Audio<'_>>,
+        companions: Option<&mut Companions<'_>>,
     ) -> Result<Self, ErrorKind> {
         let refused = |r: Refusal| ErrorKind::refused(Some(track.index), r);
         let (width, height) = (format.width, format.height);
@@ -112,7 +112,7 @@ impl Index {
                 let w = u16::try_from(width).map_err(|_| refused(Refusal::VideoDisplay))?;
                 let h = u16::try_from(height).map_err(|_| refused(Refusal::VideoDisplay))?;
                 let (brand, entry) = encoder.mp4_entry(w, h, format.color);
-                let id = audio.as_ref().map_or(NonZeroU32::MIN, |a| a.video_id);
+                let id = companions.as_ref().map_or(NonZeroU32::MIN, |a| a.video_id);
                 let mut new = mp4::NewTrack::new(id, clock, entry);
                 new.edits = edits;
                 new.name = track.name.clone().unwrap_or_default();
@@ -124,8 +124,8 @@ impl Index {
                     new.language = mp4::Language::Iso639(lang.clone());
                 }
                 let mut tracks = vec![mp4::TrackPreface::new(&new).map_err(|e| refused(e.into()))?];
-                if let Some(audio) = audio {
-                    audio.add_headers(&mut tracks);
+                if let Some(companions) = companions {
+                    companions.add_headers(&mut tracks);
                 }
                 let preface = mp4::Preface::new(
                     Code::ISOM,
@@ -223,15 +223,15 @@ impl Index {
 
     pub(super) fn finish(
         self,
-        audio: Option<&mut Audio<'_>>,
+        companions: Option<&mut Companions<'_>>,
         tracks: &mut Vec<u32>,
         hidden: &mut Vec<crate::Hidden>,
     ) -> Result<Output, ErrorKind> {
         match self {
             Self::Mp4 { index, .. } => {
                 let written = index.finish().map_err(|e| ErrorKind::refused(None, e))?;
-                if let Some(audio) = audio {
-                    audio.report(&written, tracks, hidden)?;
+                if let Some(companions) = companions {
+                    companions.report(&written, tracks, hidden)?;
                 }
                 Ok(written.into())
             }

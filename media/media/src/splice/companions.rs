@@ -1,4 +1,4 @@
-//! Audio tracks kept as packets alongside a newly encoded MP4 video track.
+//! Tracks kept as packets alongside a newly encoded MP4 video track.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -10,24 +10,24 @@ use media_types::{Clock, Edit, Packet, Packing, Payload};
 use super::in_fragments::Queue;
 use super::{Cut, Header, Splice, Take};
 use crate::exact::Exact;
-use crate::{Caveat, ErrorKind, Hidden, Refusal};
+use crate::{Caveat, Codec, ErrorKind, Hidden, Kind, Refusal};
 
 /// Each queue holds at most one pending packet. The video occupies track 0
 /// in the index, followed by the copied tracks in input order.
-pub(crate) struct Audio<'a> {
+pub(crate) struct Companions<'a> {
     /// Identity of the original video track, distinct from the copied ones.
     pub(crate) video_id: NonZeroU32,
 
-    /// Time the first encoded picture waits for the sound, if any.
+    /// Time the first encoded picture waits for another track, if any.
     delay: Exact,
 
-    /// Audio track headers, transferred to the index when the video setup is known.
+    /// Copied track headers, transferred to the index when the video setup is known.
     headers: Vec<TrackPreface>,
 
     /// What will play of each original track, including its edits.
     takes: Vec<Take<'a>>,
 
-    /// One iterator per input audio track.
+    /// One iterator per copied track.
     queues: Vec<Queue<Box<dyn Iterator<Item = Packet> + 'a>>>,
 
     /// Next decode times in nanoseconds, with ties broken in track order.
@@ -38,9 +38,9 @@ pub(crate) struct Audio<'a> {
 }
 
 impl<'a> Splice<'a> {
-    /// Apply exactly the edit and preroll rules of an audio-only MP4 copy.
+    /// Apply the MP4 copy rules, including audio preroll.
     /// Every requested track must contribute to the new file.
-    pub(crate) fn audio(
+    pub(crate) fn companions(
         &self,
         indices: &[u32],
         cut: Option<Cut>,
@@ -48,11 +48,16 @@ impl<'a> Splice<'a> {
         video_id: NonZeroU32,
         delay: Exact,
         mut caveats: Vec<Caveat>,
-    ) -> Result<Audio<'a>, ErrorKind> {
+    ) -> Result<Companions<'a>, ErrorKind> {
         let mut parts = Vec::with_capacity(indices.len());
         for &i in indices {
             let refused = |reason: Refusal| ErrorKind::refused(Some(i), reason);
-            for description in &self.tracks[i as usize].setups {
+            let track = &self.tracks[i as usize];
+            let subtitle = track.kind == Kind::Subtitle;
+            for description in &track.setups {
+                if subtitle && description.codec != Codec::TimedText {
+                    return Err(refused(Refusal::SubtitleCopy));
+                }
                 if description.external {
                     return Err(refused(Refusal::External));
                 }
@@ -67,9 +72,9 @@ impl<'a> Splice<'a> {
             if part.is_short
                 || !lane.missing().is_empty()
                 || lane.missing_times().next().is_some()
-                || !continuous(lane.packets())
+                || !continuous(lane.packets(), subtitle)
             {
-                return Err(refused(Refusal::AudioTiming));
+                return Err(refused(timing(track.kind)));
             }
 
             // An edit list can hide even a nonempty sample table.
@@ -80,7 +85,7 @@ impl<'a> Splice<'a> {
                         .any(|r| r.start.max(first) < r.end.min(last))
                 })
             {
-                return Err(ErrorKind::NoSound);
+                return Err(empty(track.kind));
             }
 
             // One queue maps one continuous interval to the movie clock.
@@ -95,17 +100,36 @@ impl<'a> Splice<'a> {
             parts.push(part);
         }
         let mut takes = self.takes(parts, cut.is_none(), false, &mut caveats)?;
-        if takes.len() != indices.len() || takes.iter().any(|take| take.range.is_empty()) {
-            return Err(ErrorKind::NoSound);
+        let mut kept = takes.iter().peekable();
+        for &index in indices {
+            let take = kept.next_if(|take| take.lane.described.index == index);
+            if take.is_none_or(|take| take.range.is_empty()) {
+                return Err(empty(self.tracks[index as usize].kind));
+            }
         }
         let mut headers = Vec::with_capacity(takes.len());
         for take in &mut takes {
             if cut.is_some() {
                 take.fix_end();
-                take.fit_aac(header)?;
-                take.cover_delay(&mut caveats);
+                if take.lane.described.kind == Kind::Audio {
+                    take.fit_aac(header)?;
+                    take.cover_delay(&mut caveats);
+                } else {
+                    take.clip_subtitle_end()?;
+                }
             }
             let track = take.lane.described.index;
+            if take.lane.described.kind == Kind::Subtitle
+                && let Header::Copied { stored, .. } = header
+                && take.packets().any(|packet| {
+                    packet
+                        .payload
+                        .ranges()
+                        .any(|range| !stored.contains_media(&range))
+                })
+            {
+                return Err(ErrorKind::refused(Some(track), Refusal::SubtitleTiming));
+            }
             headers.push(
                 header
                     .track(track, &take.edits)
@@ -118,7 +142,7 @@ impl<'a> Splice<'a> {
             .zip(1..)
             .filter_map(|(queue, place)| Some(Reverse((queue.next_time()?, place))))
             .collect();
-        Ok(Audio {
+        Ok(Companions {
             video_id,
             delay,
             headers,
@@ -132,14 +156,17 @@ impl<'a> Splice<'a> {
 
 /// Check the uncut track. A gap outside the kept packets could otherwise
 /// make a cut in the gap look like a continuation of the previous packet.
-fn continuous(packets: impl Iterator<Item = Packet>) -> bool {
+fn continuous(packets: impl Iterator<Item = Packet>, subtitle: bool) -> bool {
     let mut next = None;
     for packet in packets {
         let (Some(pts), Some(dts), Some(duration)) = (packet.pts, packet.dts, packet.duration)
         else {
             return false;
         };
-        if duration == 0 || next.is_some_and(|times| times != (pts, dts)) {
+        if (duration == 0 && !subtitle)
+            || (subtitle && pts != dts)
+            || next.is_some_and(|times| times != (pts, dts))
+        {
             return false;
         }
         next = pts
@@ -152,7 +179,25 @@ fn continuous(packets: impl Iterator<Item = Packet>) -> bool {
     true
 }
 
-impl Audio<'_> {
+/// Report an empty requested track using its own kind.
+fn empty(kind: Kind) -> ErrorKind {
+    if kind == Kind::Audio {
+        ErrorKind::NoSound
+    } else {
+        ErrorKind::NoTrackOf(kind)
+    }
+}
+
+/// Report timing that the destination cannot preserve.
+fn timing(kind: Kind) -> Refusal {
+    if kind == Kind::Audio {
+        Refusal::AudioTiming
+    } else {
+        Refusal::SubtitleTiming
+    }
+}
+
+impl Companions<'_> {
     pub(crate) fn add_headers(&mut self, tracks: &mut Vec<TrackPreface>) {
         tracks.append(&mut self.headers);
     }
@@ -179,7 +224,7 @@ impl Audio<'_> {
             }
             self.next.pop();
             let queue = &mut self.queues[place as usize - 1];
-            let mut packet = queue.packets.next().ok_or(ErrorKind::NoSound)?;
+            let mut packet = queue.packets.next().ok_or(ErrorKind::Changed)?;
             packet.payload = copy(&packet.payload)?;
             index
                 .add(place, &packet)
@@ -198,12 +243,15 @@ impl Audio<'_> {
         hidden: &mut Vec<Hidden>,
     ) -> Result<(), ErrorKind> {
         if let Some(gap) = written.gaps.first() {
-            let index = gap
+            let track = gap
                 .track
                 .checked_sub(1)
                 .and_then(|i| self.takes.get(i as usize))
-                .map(|take| take.lane.described.index);
-            return Err(ErrorKind::refused(index, Refusal::AudioTiming));
+                .map(|take| take.lane.described);
+            return Err(ErrorKind::refused(
+                track.map(|track| track.index),
+                track.map_or(Refusal::VideoTiming, |track| timing(track.kind)),
+            ));
         }
         Splice::note_losses(&self.takes, written, &mut self.caveats);
         tracks.extend(self.takes.iter().map(|take| take.lane.described.index));

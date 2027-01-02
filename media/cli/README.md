@@ -110,13 +110,14 @@ serial number each time it is written.
 | `extract` | `tracks`, `elementary`, `fragments`, optional subtitle `time` | Same as a cut. Elementary streams have `track`, `pid`, PES `packets`, `bytes` and `ends_at_input`. Text files have `track`, `format`, `cues`, `bytes`, `first` and `end` |
 | `hls` | `time`, `tracks`, `segment_duration`, `mpeg_ts` | `media_name`, a copy plan under `media`, `playlist` text, the `initialization` byte range and each segment's `bytes` and cumulative `end` under `segments` |
 | `dash` | `tracks`, `segment_duration` | `manifest` XML. Video has `media`, `bandwidth`, `presentation_time_offset`, `initialization` and `segments`. Sound has the same fields under `audio`, plus `first_timestamp` and `playback_span` |
-| `video` | `time`, `track`, `codec`, `copy_audio`, optional `width`, `quantizer`, `key_interval`, `fragments` | Same fields as a cut, with the encoded video in `result` |
+| `video` | `time`, `track`, `codec`, `copy_audio`, optional `copy_subtitles`, optional `width`, `quantizer`, `key_interval`, `fragments` | Same fields as a cut, with the encoded video in `result` |
 | `audio` | `time`, `track`, Opus `bitrate` in bits per second | Output `track`, `bytes` (unknown for FLAC, so `null`), `range` and `caveats` |
 | `thumbnail` | `track`, `at`, `keyframe`, `width`, `height`, JPEG `quality` | `format`, actual `width`, `height`, `bytes`, `caveats` and `shown`, either `"image"` or a video `track` with actual `at` and the requested time `instead_of` if a different picture was chosen |
 
 A track selection is `"all"`, `"audio"`, `"video"`, `"subtitles"` or a list such
-as `{"numbers":[0,2]}`. For video encoding `copy_audio` is `null` for silent output,
-`"all"` for all soundtracks or a list of track numbers. A single `track` is
+as `{"numbers":[0,2]}`. For video encoding `copy_audio` is `null` when omitted,
+`"all"` for all audio tracks or a list of track numbers. When present,
+`copy_subtitles` selects all subtitle tracks or lists their numbers. A single `track` is
 `null` when automatic. `result` follows the [inspection format](#the-same-for-programs)
 with `path` set to `null`. Use `request.destination` for the name.
 
@@ -1322,7 +1323,7 @@ small.mp4  MP4  0:02.002  12.3 kB  49 kb/s
   0  video  H.264  80x46, 29.97 fps     0:02.002
   1  audio  AAC    48000 Hz, 1 channel  0:02.000  eng
 encodes track 0 and copies track 1 of talk.mp4
-not copied: sbgp, sgpd
+not copied: ©nam, sbgp, sgpd
 ```
 
 Remove `--plan` to write the file. For a silent WebM, AV1 can use the
@@ -1368,10 +1369,10 @@ av1.mp4  MP4  0:02.002  22.2 kB  89 kb/s
   0  video  AV1  160x90, 29.97 fps    0:02.002
   1  audio  AAC  48000 Hz, 1 channel  0:02.000  eng
 encodes track 0 and copies track 1 of talk.mp4
-not copied: sbgp, sgpd
+not copied: ©nam, sbgp, sgpd
 ```
 
-The last line lists sample group boxes omitted from this file. The audio packets
+The last line lists the omitted title tag and sample group boxes. The audio packets
 are copied intact. Use `--track` to choose one video and repeat `--audio-track`
 to choose the sound tracks. Copying sound needs MP4 without fragments.
 
@@ -1437,6 +1438,12 @@ Copying audio requires an MP4 without fragments. For a pipe, add `--as mp4`. Pla
 sound with the encoded pictures in a temporary file. If a selected audio track is absent from the
 cut or its timing cannot be preserved, the command stops before writing. Each audio track must
 be continuous and play once at normal speed in the selection. It may start late.
+
+Use `--subtitle copy` with either video encoder to keep self-contained `tx3g` timed text
+from MP4 or MOV in an unfragmented MP4. Add `--audio copy` to keep sound too. Repeat
+`--subtitle-track NUMBER` to select specific tracks. Each selected subtitle track
+must play continuously at normal speed in the cut, with clear samples for gaps between
+cues. Planning rejects tracks or cuts whose timing cannot be preserved.
 
 For a silent video that plays on devices without VP9 or AV1, use `--video-only h264`.
 

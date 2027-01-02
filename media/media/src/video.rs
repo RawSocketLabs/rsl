@@ -23,10 +23,10 @@ use self::timeline::Timeline;
 use crate::input::Input;
 use crate::origin::Spool;
 use crate::plan::Prepared;
-use crate::remux::Remuxed;
+use crate::remux::{Remuxed, movie_losses};
 use crate::scan::Scan;
 use crate::splice::lane::Lane;
-use crate::splice::{Audio, FromMatroska, Header, Splice};
+use crate::splice::{Companions, FromMatroska, Header, Splice};
 use crate::thumbnail::View;
 use crate::{
     Action, Codec, Container, Error, ErrorKind, Kind, Plan, Refusal, Selection, Source, Stored,
@@ -123,6 +123,15 @@ impl<'a> H264<'a> {
         self
     }
 
+    /// Copy selected self-contained MP4 timed text (tx3g) tracks alongside
+    /// the new video in an unfragmented MP4. The tracks share the video cut.
+    ///
+    /// Planning fails if a selected subtitle track cannot be copied with its timing.
+    pub const fn copy_subtitles(mut self) -> Self {
+        self.0.copy_subtitles = true;
+        self
+    }
+
     /// Prepare an MP4 or Matroska file. Nothing is written to
     /// the destination before [`Plan::run`].
     ///
@@ -214,6 +223,15 @@ impl<'a> Av1<'a> {
         self
     }
 
+    /// Copy selected self-contained MP4 timed text (tx3g) tracks alongside
+    /// the new video in an unfragmented MP4. The tracks share the video cut.
+    ///
+    /// Planning fails if a selected subtitle track cannot be copied with its timing.
+    pub const fn copy_subtitles(mut self) -> Self {
+        self.0.copy_subtitles = true;
+        self
+    }
+
     /// Prepare an MP4, Matroska or `WebM` file. [`Plan::run`] writes the result.
     ///
     /// # Errors
@@ -264,6 +282,9 @@ struct Video<'a> {
 
     /// Keep selected audio packets alongside the new video.
     copy_audio: bool,
+
+    /// Keep selected timed text packets alongside the new video.
+    copy_subtitles: bool,
 }
 
 /// New samples in presentation order. Only a successful encode reaches the index.
@@ -271,8 +292,8 @@ struct Encoded<'a> {
     /// Display order and timing of the selected pictures.
     timeline: Timeline,
 
-    /// Audio to interleave with the newly encoded pictures.
-    audio: Option<Audio<'a>>,
+    /// Copied tracks to interleave with the newly encoded pictures.
+    companions: Option<Companions<'a>>,
 
     /// Source of the track name and language.
     track: &'a Track,
@@ -314,6 +335,7 @@ impl<'a> Video<'a> {
             width: None,
             interval: 60,
             copy_audio: false,
+            copy_subtitles: false,
         }
     }
 
@@ -338,13 +360,50 @@ impl<'a> Video<'a> {
             1 => {}
             _ => return Err(ErrorKind::SeveralVideos(wanted)),
         }
-        if self.copy_audio {
-            wanted.extend(of_kind(Kind::Audio));
-            if wanted.len() == 1 {
-                return Err(ErrorKind::NoSound);
+        if self.copy_audio && of_kind(Kind::Audio).next().is_none() {
+            return Err(ErrorKind::NoSound);
+        }
+        if self.copy_subtitles && of_kind(Kind::Subtitle).next().is_none() {
+            return Err(ErrorKind::NoTrackOf(Kind::Subtitle));
+        }
+        wanted.extend(
+            selected
+                .into_iter()
+                .filter(|&i| match source.tracks()[i as usize].kind {
+                    Kind::Audio => self.copy_audio,
+                    Kind::Subtitle => self.copy_subtitles,
+                    _ => false,
+                }),
+        );
+        Ok(wanted)
+    }
+
+    /// Check selected subtitle references before the general source damage check.
+    fn check_input(&self, source: &Source, track: u32, copied: &[u32]) -> Result<(), ErrorKind> {
+        if self.copy_subtitles
+            && let Stored::Mp4(stored) = source.stored()
+        {
+            for &i in copied
+                .iter()
+                .filter(|&&i| source.tracks()[i as usize].kind == Kind::Subtitle)
+            {
+                stored.clear_sample_count(i)?;
+                for entry in &stored.tracks[i as usize].entries {
+                    if entry.codec == Code(*b"tx3g") && !entry.self_contained {
+                        let reason = if entry.external {
+                            Refusal::External
+                        } else {
+                            Refusal::SubtitleReference
+                        };
+                        return Err(ErrorKind::refused(Some(i), reason));
+                    }
+                }
             }
         }
-        Ok(wanted)
+        if source.is_damaged() {
+            return Err(ErrorKind::refused(Some(track), Refusal::DamagedVideo));
+        }
+        Ok(())
     }
 
     fn prepare(&self, source: &Source, to: Container) -> Result<Plan<Container>, ErrorKind> {
@@ -355,17 +414,21 @@ impl<'a> Video<'a> {
         if self.copy_audio && !matches!(to, Container::Mp4 { fragments: None }) {
             return Err(ErrorKind::AudioContainer);
         }
+        if self.copy_subtitles
+            && (!matches!(to, Container::Mp4 { fragments: None })
+                || !matches!(source.stored(), Stored::Mp4(_)))
+        {
+            return Err(ErrorKind::SubtitleCopyContainer);
+        }
         let wanted = self.tracks(source)?;
         let track = wanted[0];
-        let sounds = &wanted[1..];
+        let copied = &wanted[1..];
         let index = track as usize;
         let refused = |reason: Refusal| ErrorKind::refused(Some(track), reason);
         if self.target == Target::H264 && self.qp > 51 {
             return Err(refused(media_h264::EncodeError::Quantizer.into()));
         }
-        if source.is_damaged() {
-            return Err(refused(Refusal::DamagedVideo));
-        }
+        self.check_input(source, track, copied)?;
         let origin = source.origin();
         let mut input = Input::new(origin.open()?, source.size(), Scan::CHUNK);
         let mut facts = Vec::new();
@@ -377,7 +440,7 @@ impl<'a> Video<'a> {
             Stored::Mp4(stored) => {
                 let mut splice = Splice::of_mp4(stored, source.tracks(), source.size());
                 splice.inspect_hevc(stored, &[track], &mut input, &mut facts)?;
-                if self.copy_audio {
+                if !copied.is_empty() {
                     let (file, moov) = Plan::moov(source, stored)?;
                     origin.check(&file)?;
                     bytes = moov;
@@ -390,6 +453,7 @@ impl<'a> Video<'a> {
                         id,
                     ));
                     caveats.extend(Plan::outside(source, stored));
+                    caveats.extend(movie_losses(stored, &bytes));
                 }
                 splice
             }
@@ -399,7 +463,7 @@ impl<'a> Video<'a> {
                 let read = Input::new(origin.open()?, source.size(), Scan::CHUNK);
                 let mut spans = Vec::new();
                 let from = FromMatroska { source, stored };
-                from.check_tracks(sounds)?;
+                from.check_tracks(copied)?;
                 layout = from.lay_out_with(&wanted, read, |block| {
                     Self::block(selected, block, &mut spans)
                 })?;
@@ -409,7 +473,7 @@ impl<'a> Video<'a> {
                 }
                 if self.copy_audio {
                     let id = NonZeroU32::MIN.saturating_add(track);
-                    header = Some((from.audio_header(&mut layout, sounds, &mut caveats)?, id));
+                    header = Some((from.audio_header(&mut layout, copied, &mut caveats)?, id));
                 }
                 layout.splice(source)
             }
@@ -417,17 +481,24 @@ impl<'a> Video<'a> {
         };
         let cut = splice.asked(self.selection.range)?;
         let mut timeline = Timeline::new(&splice, track, cut, to)?;
-        let audio = if let Some((header, id)) = header {
+        let companions = if let Some((header, id)) = header {
             if let Some(cut) = cut {
                 let (range, to_end) = splice.range(cut, &wanted)?;
                 timeline.range = Some(range);
                 timeline.to_end = to_end;
             }
-            Some(splice.audio(sounds, cut, &header, id, timeline.delay, caveats)?)
+            Some(splice.companions(copied, cut, &header, id, timeline.delay, caveats)?)
         } else {
             None
         };
-        self.encode(source, to, &splice.lane(index), timeline, audio, &mut input)
+        self.encode(
+            source,
+            to,
+            &splice.lane(index),
+            timeline,
+            companions,
+            &mut input,
+        )
     }
 
     fn encode<'s>(
@@ -436,7 +507,7 @@ impl<'a> Video<'a> {
         to: Container,
         lane: &Lane<'s>,
         timeline: Timeline,
-        audio: Option<Audio<'s>>,
+        companions: Option<Companions<'s>>,
         input: &mut Input<'_>,
     ) -> Result<Plan<Container>, ErrorKind> {
         let track = lane.described.index;
@@ -460,7 +531,7 @@ impl<'a> Video<'a> {
             Self::decoder(source, index, number as usize, description).map_err(refused)?;
         let mut encoded = Encoded {
             timeline,
-            audio,
+            companions,
             track: lane.described,
             to,
             view,
@@ -497,7 +568,7 @@ impl<'a> Video<'a> {
         for shown in ready.drain() {
             encoded.push(shown, self, input)?;
         }
-        encoded.sound(input, None)?;
+        encoded.copy_before(input, None)?;
         source.origin().check(input.reading())?;
         encoded.finish(source)
     }
@@ -683,11 +754,11 @@ impl Encoded<'_> {
                 },
                 format,
                 &encoder,
-                self.audio.as_mut(),
+                self.companions.as_mut(),
             )?;
             self.coding = Some((encoder, index));
         }
-        self.sound(source, Some(slot.at))?;
+        self.copy_before(source, Some(slot.at))?;
         let slot = self.timeline.stored(slot)?;
         let (encoder, index) = self.coding.as_mut().ok_or(ErrorKind::NoFrames)?;
         if self.timeline.restart(self.count) {
@@ -712,16 +783,16 @@ impl Encoded<'_> {
     }
 
     /// Keep the temporary file in playback order. Limit each read even
-    /// when an audio packet covers many samples.
-    fn sound(&mut self, input: &mut Input<'_>, at: Option<i64>) -> Result<(), ErrorKind> {
-        let Some(audio) = &mut self.audio else {
+    /// when a packet covers many samples.
+    fn copy_before(&mut self, input: &mut Input<'_>, at: Option<i64>) -> Result<(), ErrorKind> {
+        let Some(companions) = &mut self.companions else {
             return Ok(());
         };
         let Some((_, Index::Mp4 { index, .. })) = &mut self.coding else {
             return Err(ErrorKind::NoFrames);
         };
         let before = at.map(|t| (t, self.timeline.clock));
-        audio.add_before(index, before, |payload| {
+        companions.add_before(index, before, |payload| {
             let start = self.offset;
             let bytes = payload.stored_len();
             let end = start.checked_add(bytes).ok_or(ErrorKind::TimeRange)?;
@@ -797,7 +868,7 @@ impl Encoded<'_> {
         let (_, index) = self.coding.ok_or(ErrorKind::NoFrames)?;
         let mut tracks = vec![self.track.index];
         let mut hidden = self.timeline.hidden(self.track.index).into_iter().collect();
-        let output = index.finish(self.audio.as_mut(), &mut tracks, &mut hidden)?;
+        let output = index.finish(self.companions.as_mut(), &mut tracks, &mut hidden)?;
         let samples = Spool::from_file(
             self.file
                 .into_inner()
@@ -824,7 +895,7 @@ impl Encoded<'_> {
                             track: self.track.index,
                         }),
                 )
-                .chain(self.audio.into_iter().flat_map(|a| a.caveats))
+                .chain(self.companions.into_iter().flat_map(|a| a.caveats))
                 .collect(),
         };
         Plan::prepared(source, made, Prepared::Encoded(samples), self.to)

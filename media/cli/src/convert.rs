@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::time::Duration;
 
-use clap::{Args, ValueEnum};
+use clap::{ArgGroup, Args, ValueEnum};
 use media::{Caveat, Container, ErrorKind};
 
 use crate::cut::{Time, parse_time};
@@ -15,7 +15,8 @@ use crate::files::{FileKind, Files};
 /// With --video-only h264 or --video-only av1, encode one AV1, H.264, HEVC or VP9
 /// track as silent MP4 or Matroska. AV1 can also go into `WebM`.
 /// With --video av1 --audio copy or --video h264 --audio copy, keep selected
-/// audio packets in MP4. All tracks follow the same cut.
+/// audio packets in MP4. Use --subtitle copy with --video to keep MP4 timed
+/// text tracks, with or without audio. All tracks follow the same cut.
 ///
 /// Pictures must be upright, progressive SDR 4:2:0 with square pixels and no
 /// transparency. Use --width to reduce the size before encoding. H.264 needs
@@ -33,6 +34,7 @@ use crate::files::{FileKind, Files};
 /// are missing, it ends earlier. What is printed says so, and rmedia exits with 1, so that you don't delete the source
 /// by mistake.
 #[derive(Args)]
+#[command(group(ArgGroup::new("copy_tracks").multiple(true).args(["audio", "subtitle"])))]
 pub(crate) struct Convert {
     #[command(flatten)]
     files: Files,
@@ -42,11 +44,16 @@ pub(crate) struct Convert {
     kind: Option<FileKind>,
 
     /// Encode only video, leaving out sound and all other tracks
-    #[arg(long, group = "encoder", conflicts_with_all = ["audio", "audio_track"], value_name = "CODEC")]
+    #[arg(long, group = "encoder", conflicts_with_all = ["audio", "audio_track", "subtitle", "subtitle_track"], value_name = "CODEC")]
     video_only: Option<Video>,
 
-    /// Encode one video track in MP4. Pair with --audio copy to keep sound
-    #[arg(long, group = "encoder", requires = "audio", value_name = "CODEC")]
+    /// Encode one video track in MP4. Pair with --audio copy or --subtitle copy
+    #[arg(
+        long,
+        group = "encoder",
+        requires = "copy_tracks",
+        value_name = "CODEC"
+    )]
     video: Option<Video>,
 
     /// Copy audio without re-encoding it. Requires --video
@@ -56,6 +63,14 @@ pub(crate) struct Convert {
     /// Keep this audio track with --audio copy. Repeat to keep several. The default is all
     #[arg(long, requires = "audio", value_name = "NUMBER")]
     audio_track: Vec<u32>,
+
+    /// Copy self-contained MP4 timed text tracks. Requires --video
+    #[arg(long, requires = "video", value_name = "MODE")]
+    subtitle: Option<Subtitle>,
+
+    /// Keep this subtitle track with --subtitle copy. Repeat to keep several. The default is all
+    #[arg(long, requires = "subtitle", value_name = "NUMBER")]
+    subtitle_track: Vec<u32>,
 
     /// Limit video width, preserving proportions without enlarging. H.264
     /// reductions round width down to an even number and height to the nearest even number
@@ -110,6 +125,12 @@ enum Audio {
     Copy,
 }
 
+/// What happens to subtitles when encoding video.
+#[derive(Clone, Copy, ValueEnum)]
+enum Subtitle {
+    Copy,
+}
+
 /// Total packet bitrate in bits per second. A decimal k suffix is common in media tools.
 fn parse_bitrate(value: &str) -> Result<u32, &'static str> {
     let (number, multiplier) = match value.strip_suffix(['k', 'K']) {
@@ -140,6 +161,9 @@ impl Convert {
                 copy_audio: self
                     .audio
                     .map(|_| Selection::new(false, false, false, &self.audio_track)),
+                copy_subtitles: self
+                    .subtitle
+                    .map(|_| Selection::new(false, false, false, &self.subtitle_track)),
                 width: self.width,
                 quantizer: self.quantizer.unwrap_or(match codec {
                     Video::H264 => 26,
@@ -176,13 +200,20 @@ impl Convert {
             return Err(Files::wrong("--bitrate needs .opus, .ogg or --as opus"));
         }
         if let Some(video) = self.video {
+            let copied = if self.subtitle.is_some() {
+                "--subtitle copy"
+            } else {
+                "--audio copy"
+            };
             return match container {
                 Some(Container::Mp4 { .. }) => Ok(Container::Mp4 { fragments: None }),
-                None => Err(Files::wrong(
-                    "for video with sound into a pipe, add --as mp4",
-                )),
+                None => Err(Files::wrong(if self.subtitle.is_some() {
+                    "for video with subtitles into a pipe, add --as mp4"
+                } else {
+                    "for video with sound into a pipe, add --as mp4"
+                })),
                 _ => Err(Files::wrong(&format!(
-                    "--video {} --audio copy needs MP4 output",
+                    "--video {} {copied} needs MP4 output",
                     video.name()
                 ))),
             };
@@ -224,14 +255,14 @@ impl Convert {
         }
     }
 
-    /// Keep the chosen sound tracks in source order. An explicit number
+    /// Keep the chosen companion tracks in source order. An explicit number
     /// must designate the kind it was requested for.
     fn select<'a>(
         &self,
         source: &'a media::Source,
         part: media::Selection<'a>,
     ) -> Result<media::Selection<'a>, Box<dyn Error>> {
-        if self.audio.is_none() {
+        if self.audio.is_none() && self.subtitle.is_none() {
             return Ok(match self.track {
                 Some(track) => part.keep([track]),
                 None => part,
@@ -240,6 +271,13 @@ impl Convert {
         let tracks = source.tracks();
         let mut wanted = Vec::new();
         if let Some(track) = self.track {
+            if let Some(t) = tracks.get(track as usize)
+                && t.kind != media::Kind::Video
+            {
+                return Err(Files::wrong(&format!(
+                    "track {track} is not video. rmedia inspect lists the tracks"
+                )));
+            }
             wanted.push(track);
         } else {
             wanted.extend(
@@ -249,23 +287,36 @@ impl Convert {
                     .map(|t| t.index),
             );
         }
-        if self.audio_track.is_empty() {
-            wanted.extend(
-                tracks
-                    .iter()
-                    .filter(|t| t.kind == media::Kind::Audio)
-                    .map(|t| t.index),
-            );
-        } else {
-            for &track in &self.audio_track {
-                if let Some(t) = tracks.get(track as usize)
-                    && t.kind != media::Kind::Audio
-                {
-                    return Err(Files::wrong(&format!(
-                        "track {track} is not audio. rmedia inspect lists the tracks"
-                    )));
+        for (enabled, numbers, kind, label) in [
+            (
+                self.audio.is_some(),
+                &self.audio_track,
+                media::Kind::Audio,
+                "audio",
+            ),
+            (
+                self.subtitle.is_some(),
+                &self.subtitle_track,
+                media::Kind::Subtitle,
+                "subtitle",
+            ),
+        ] {
+            if !enabled {
+                continue;
+            }
+            if numbers.is_empty() {
+                wanted.extend(tracks.iter().filter(|t| t.kind == kind).map(|t| t.index));
+            } else {
+                for &track in numbers {
+                    if let Some(t) = tracks.get(track as usize)
+                        && t.kind != kind
+                    {
+                        return Err(Files::wrong(&format!(
+                            "track {track} is not {label}. rmedia inspect lists the tracks"
+                        )));
+                    }
+                    wanted.push(track);
                 }
-                wanted.push(track);
             }
         }
         Ok(part.keep(wanted))
@@ -283,6 +334,9 @@ impl Convert {
                     if self.audio.is_some() {
                         job = job.copy_audio();
                     }
+                    if self.subtitle.is_some() {
+                        job = job.copy_subtitles();
+                    }
                     if let Some(qp) = self.quantizer {
                         job = job.quantizer(qp);
                     }
@@ -298,6 +352,9 @@ impl Convert {
                     let mut job = part.av1();
                     if self.audio.is_some() {
                         job = job.copy_audio();
+                    }
+                    if self.subtitle.is_some() {
+                        job = job.copy_subtitles();
                     }
                     if let Some(index) = self.quantizer {
                         job = job.quantizer(index);

@@ -81,6 +81,10 @@ pub(crate) enum Task {
         /// Audio tracks to keep with their original encoding.
         copy_audio: Option<Selection>,
 
+        /// Subtitle tracks to keep with their original encoding.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copy_subtitles: Option<Selection>,
+
         /// Omit an absent limit to preserve existing version 1 requests.
         #[serde(skip_serializing_if = "Option::is_none")]
         width: Option<u32>,
@@ -202,7 +206,21 @@ impl Request {
                 }
                 None
             }
-            Task::Video { copy_audio, .. } => copy_audio.as_ref(),
+            Task::Video {
+                copy_audio,
+                copy_subtitles,
+                ..
+            } => {
+                for selected in [copy_audio, copy_subtitles].into_iter().flatten() {
+                    if matches!(selected, Selection::Numbers(numbers) if numbers.len() > Selection::LIMIT)
+                    {
+                        return Err(Files::wrong(
+                            "a saved plan accepts at most 4096 track numbers",
+                        ));
+                    }
+                }
+                None
+            }
             _ => None,
         };
         if matches!(selection, Some(Selection::Numbers(numbers)) if numbers.len() > Selection::LIMIT)

@@ -49,6 +49,9 @@ pub(crate) struct Strip {
     /// What `trak` ends with.
     extra: Vec<u8>,
 
+    /// What `stbl` ends with.
+    pub(crate) sample_metadata: Vec<u8>,
+
     /// Another entry, and from which run of samples on they are of that.
     other: Option<(Vec<u8>, usize)>,
 }
@@ -177,6 +180,7 @@ impl Strip {
             matrix: [0x1_0000, 0, 0, 0x1_0000],
             extra: Vec::new(),
             other: None,
+            sample_metadata: Vec::new(),
         }
     }
 
@@ -294,7 +298,10 @@ impl Strip {
         let stsd = atom(*b"stsd", &stsd);
         let dref = [words(&[0, 1]), atom(*b"url ", &words(&[1]))].concat();
         let dinf = atom(*b"dinf", &atom(*b"dref", &dref));
-        let stbl = atom(*b"stbl", &[stsd, tables].concat());
+        let stbl = atom(
+            *b"stbl",
+            &[stsd, tables, self.sample_metadata.clone()].concat(),
+        );
         let hdlr = [
             &[0; 8][..],
             &self.handler,

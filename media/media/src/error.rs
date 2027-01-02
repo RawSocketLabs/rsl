@@ -426,6 +426,12 @@ pub enum ErrorKind {
     #[error("copying sound with new video needs an MP4 file without fragments")]
     AudioContainer,
 
+    /// Timed text passthrough uses the original MP4 sample descriptions.
+    #[error(
+        "copying subtitles with new video needs an MP4 source and an MP4 destination without fragments"
+    )]
+    SubtitleCopyContainer,
+
     /// An H.264 video needs an MP4 or Matroska destination.
     #[error("H.264 video needs MP4 or Matroska output")]
     VideoContainer,
@@ -574,6 +580,18 @@ pub enum Refusal {
     /// Missing, overlapping or damaged packets cannot be copied in sync.
     #[error("the sound cannot be copied with its original timing")]
     AudioTiming,
+
+    /// The subtitle sample format has no passthrough route here.
+    #[error("copying subtitles with new video supports only MP4 timed text (tx3g)")]
+    SubtitleCopy,
+
+    /// A timed text sample entry lacks a resolved local data reference.
+    #[error("the subtitles do not have a valid self-contained data reference")]
+    SubtitleReference,
+
+    /// Missing, overlapping or damaged timed text packets cannot be copied in sync.
+    #[error("the subtitles cannot be copied with their original timing")]
+    SubtitleTiming,
 
     /// The video has per-block data that could change the decoded picture.
     #[error("video conversion cannot preserve Matroska block additions")]

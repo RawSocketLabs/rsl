@@ -28,6 +28,13 @@ pub use transport::AvcStream;
 
 use crate::survey::{Cut, Shown, Survey};
 
+/// Movie-level metadata omitted when encoding a new MP4 header.
+pub(crate) fn movie_losses(stored: &crate::Mp4, moov: &[u8]) -> impl Iterator<Item = Caveat> {
+    let mut losses = losses::Losses::new(stored, moov);
+    losses.movie(stored, false);
+    losses.notes.finish().into_iter().filter_map(Note::lost)
+}
+
 /// Largest Tags to go through for what they say of each track.
 const LARGEST_TAGS: u64 = 4 << 20;
 

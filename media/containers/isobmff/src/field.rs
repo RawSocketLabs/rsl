@@ -112,6 +112,10 @@ impl<'a> Field<'a> {
     pub(crate) fn signals_encryption(&self) -> bool {
         match self.code() {
             Code::SENC => true,
+            // PIFF 1.1 §5.3.2 names this Sample Encryption Box by its user type.
+            Code::UUID => self
+                .bytes
+                .starts_with(b"\xa2\x39\x4f\x52\x5a\x9b\x4f\x14\xa2\x44\x6c\x42\x7c\x64\x8d\xf4"),
             Code::SGPD | Code::SBGP => self.bytes.get(4..8) == Some(b"seig"),
             _ => false,
         }

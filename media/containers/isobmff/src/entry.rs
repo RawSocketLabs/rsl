@@ -31,6 +31,9 @@ pub struct Entry {
     /// Whether its samples are in another file. They are then left out.
     pub external: bool,
 
+    /// Whether the data reference explicitly locates samples in this file.
+    pub self_contained: bool,
+
     /// Where the entry is.
     pub atom: Atom,
 
@@ -222,13 +225,16 @@ impl Entry {
             audio: None,
             packing: Packing::Whole,
             external: false,
+            self_contained: false,
             atom: field.atom.clone(),
             atoms: Vec::new(),
             bytes: field.bytes.to_vec(),
             shape: Shape::default(),
         };
-        let external = references.is_external(field);
-        entry.external = notes.checked(external).unwrap_or(false);
+        if let Some((external, self_contained)) = notes.checked(references.resolve(field)) {
+            entry.external = external;
+            entry.self_contained = self_contained;
+        }
         let atoms_at = match media {
             Media::Picture => entry.picture(field),
             Media::Sound { extended } => entry.sound(field, extended),
@@ -556,36 +562,59 @@ fn descriptor(bytes: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
 }
 
 /// Which data references are to other files, from `dref`.
-pub(crate) struct References(Option<Vec<bool>>);
+pub(crate) struct References {
+    /// External and verified local flags for entries the reader found.
+    entries: Option<Vec<(bool, bool)>>,
+
+    /// Entry count declared by a data reference box with zero version and flags.
+    declared: usize,
+}
 
 impl References {
     /// Reads `dref`. Without one, every sample is taken to be in this file.
     pub(crate) fn read(dref: Option<&Field<'_>>, notes: &mut Notes) -> Self {
         let list = dref.and_then(|dref| notes.checked(dref.children_after(8)));
         let Some(children) = list else {
-            return Self(None);
+            return Self {
+                entries: None,
+                declared: 0,
+            };
         };
-        let mut external = Vec::new();
+        let mut entries = Vec::new();
         for child in children {
             let Some(child) = notes.checked(child) else {
                 break;
             };
-            // The lowest flag says that the data is in this file.
+            // Keep the reader's external flag independent of strict passthrough validation.
             let flags = child.bytes.get(3).ok_or(child.bad());
             let flags = notes.checked(flags).copied().unwrap_or(1);
-            notes.list(&mut external, flags % 2 == 0);
+            let local = match &child.code().0 {
+                b"url " => child.bytes == [0, 0, 0, 1],
+                b"alis" => child.bytes.starts_with(&[0, 0, 0, 1]),
+                _ => false,
+            };
+            notes.list(&mut entries, (flags % 2 == 0, local));
         }
-        Self(Some(external))
+        let declared = dref
+            .filter(|field| field.bytes.starts_with(&[0; 4]))
+            .and_then(|field| field.bytes.get(4..8)?.first_chunk())
+            .map_or(0, |count| u32::from_be_bytes(*count) as usize);
+        Self {
+            entries: Some(entries),
+            declared,
+        }
     }
 
-    /// Whether the entry in `field` puts its samples in another file.
-    fn is_external(&self, field: &Field<'_>) -> Result<bool, Error> {
-        let Some(external) = &self.0 else {
-            return Ok(false);
+    /// Whether the referenced entry is external or verified local in the declared table.
+    fn resolve(&self, field: &Field<'_>) -> Result<(bool, bool), Error> {
+        let Some(entries) = &self.entries else {
+            return Ok((false, false));
         };
         let index = field.after(6)?.bytes.first_chunk().ok_or(field.bad())?;
         let index = usize::from(u16::from_be_bytes(*index));
-        let found = index.checked_sub(1).and_then(|index| external.get(index));
-        found.copied().ok_or(field.bad())
+        let found = index.checked_sub(1).and_then(|index| entries.get(index));
+        found
+            .map(|&(external, local)| (external, local && index <= self.declared))
+            .ok_or(field.bad())
     }
 }
