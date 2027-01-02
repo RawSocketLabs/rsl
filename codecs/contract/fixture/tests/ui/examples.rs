@@ -18,6 +18,6 @@ enum ObjectOnly {
     Value(u32),
 }
 
-const CASES: &[(&str, Option<ObjectOnly>)] = &[];
+const CASES: &[published::Example<ObjectOnly>] = &[];
 
 fn main() {}

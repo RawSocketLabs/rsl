@@ -305,7 +305,7 @@ enum Count {
     Value(u32),
 }
 
-const EMPTY_CASES: &[(&str, Option<Count>)] = &[];
+const EMPTY_CASES: &[published::Example<Count>] = &[];
 
 impl core::str::FromStr for Count {
     type Err = core::num::ParseIntError;

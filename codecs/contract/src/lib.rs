@@ -38,8 +38,30 @@ pub struct Descriptor {
     pub covered: &'static [schema::Representation],
 }
 
-/// A string input and the expected JSON object, or rejection.
-pub type ParserExample = (&'static str, Option<String>);
+/// A parser input paired with its expected meaning or rejection.
+///
+/// ```
+/// use contract::{Example, accept, reject};
+///
+/// const CASES: &[Example<u8>] = &[accept("007", 7), reject("256")];
+/// assert_eq!(CASES, &[("007", Some(7)), ("256", None)]);
+/// ```
+pub type Example<T> = (&'static str, Option<T>);
+
+/// Require the parser to accept these string contents as `expected`.
+#[must_use]
+pub const fn accept<T>(input: &'static str, expected: T) -> Example<T> {
+    (input, Some(expected))
+}
+
+/// Require the parser to reject these string contents with a conversion error.
+#[must_use]
+pub const fn reject<T>(input: &'static str) -> Example<T> {
+    (input, None)
+}
+
+/// A frozen example with the accepted value encoded as a JSON object.
+pub type ParserExample = Example<String>;
 
 /// Erased operations for a concrete parser. Only the examples enter history.
 pub struct ParserExamples {
@@ -54,7 +76,7 @@ impl ParserExamples {
     /// Glue for generated descriptors, keeping the codec in the publisher.
     #[doc(hidden)]
     pub fn encode<T, E>(
-        cases: &[(&'static str, Option<T>)],
+        cases: &[Example<T>],
         encode: impl Fn(&T) -> Result<Vec<u8>, E>,
     ) -> Result<Vec<ParserExample>, &'static str> {
         cases

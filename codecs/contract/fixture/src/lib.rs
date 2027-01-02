@@ -2,7 +2,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use published::contract;
+use published::{Example, accept, contract, reject};
 use wire::codec;
 
 /// Exercise compiler-selected implementations through a type alias.
@@ -250,11 +250,10 @@ impl core::str::FromStr for Target {
 }
 
 /// Alternate reader inputs and their independently specified meanings.
-/// A missing value requires rejection by the handwritten parser.
-const TARGET_EXAMPLES: &[(&str, Option<Target>)] = &[
-    ("7", Some(Target::Static(7))),
-    ("007", Some(Target::Static(7))),
-    ("4294967295", Some(Target::Static(u32::MAX))),
-    ("4294967296", None),
-    ("bad", None),
+const TARGET_EXAMPLES: &[Example<Target>] = &[
+    accept("7", Target::Static(7)),
+    accept("007", Target::Static(7)),
+    accept("4294967295", Target::Static(u32::MAX)),
+    reject("4294967296"),
+    reject("bad"),
 ];

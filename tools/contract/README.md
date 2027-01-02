@@ -156,6 +156,8 @@ enum's descriptor in the publisher catalog as usual. The CLI discovers
 its examples for both root and nested uses, regardless of catalog order.
 
 ```rust
+use contract::{Example, accept, contract, reject};
+
 #[contract(version = 1, closed, examples = TARGET_EXAMPLES)]
 #[codec(json, external, from_str)]
 #[derive(PartialEq)]
@@ -167,9 +169,9 @@ pub enum Target {
 }
 
 // The handwritten FromStr implementation is unchanged.
-const TARGET_EXAMPLES: &[(&str, Option<Target>)] = &[
-    ("007", Some(Target::Static(7))),
-    ("4294967296", None),
+const TARGET_EXAMPLES: &[Example<Target>] = &[
+    accept("007", Target::Static(7)),
+    reject("4294967296"),
 ];
 ```
 
