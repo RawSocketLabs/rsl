@@ -239,12 +239,6 @@ impl Coding {
     /// The most ticks that `packets` last with which a stream starts. `None` if that is not known.
     pub(crate) fn most_ticks(&self, packets: u64) -> Option<u64> {
         match self {
-            // Only two blocks together make sound: a quarter of each.
-            Self::Vorbis(Some(head)) => Some(
-                packets
-                    .saturating_sub(1)
-                    .saturating_mul(u64::from(head.block / 2)),
-            ),
             Self::Flac(Some(info)) => Some(packets.saturating_mul(info.max_block.into())),
             _ => None,
         }

@@ -1946,6 +1946,25 @@ fn an_ogg_file_as_json() {
 }
 
 #[test]
+fn vorbis_without_setup_reports_unknown_duration() {
+    // Identification page, then an EOS page with two audio packets at granule 100.
+    let bytes = b"\x4f\x67\x67\x53\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\
+        \x00\x00\x00\x00\x00\x00\x7f\x78\x57\x50\x01\x1e\x01\x76\x6f\x72\
+        \x62\x69\x73\x00\x00\x00\x00\x01\x44\xac\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x00\x00\x00\x00\x00\x00\xb8\x01\
+        \x4f\x67\x67\x53\x00\x04\x64\x00\x00\x00\x00\x00\x00\x00\x01\x00\
+        \x00\x00\x01\x00\x00\x00\xdb\xc1\x3f\xa0\x02\x01\x01\x00\x00";
+    let folder = folder(&[]);
+    let path = folder.path().join("missing-setup.ogg");
+    fs::write(&path, bytes).expect("written");
+    let json = report(path.to_str().expect("text"));
+    assert_eq!(json["tracks"][0]["setups"][0]["codec"], "Vorbis");
+    assert_eq!(json["length"], Value::Null);
+    assert_eq!(json["tracks"][0]["length"], Value::Null);
+    assert_eq!(json["notes"][0]["note"], "damaged");
+}
+
+#[test]
 fn a_wav_file_as_json() {
     let folder = folder(&["talk.flac"]);
     run_in(&folder, &["convert", "talk.flac", "talk.wav"]);

@@ -436,8 +436,9 @@ impl Opening {
         } else {
             self.lengths.is_after_loss |= is_after_loss;
         }
-        if is_after_loss {
-            self.vorbis = None;
+        if is_after_loss && !self.is_done && self.vorbis.take().is_some() {
+            self.is_done = true;
+            notes.ogg(page.range.start, OggFault::Position);
         }
         for packet in &page.packets {
             if self.packets == 0 {
@@ -453,12 +454,23 @@ impl Opening {
             self.is_done = true;
             notes.ogg(self.stream.stream.at, OggFault::Header);
         }
-        if self.sounds > 0
-            && !self.is_done
-            && let Some(position) = page.position
-        {
-            self.is_done = true;
-            self.stream.start = self.start(position, page, notes);
+        if !self.is_done {
+            if page.is_last
+                && matches!(self.stream.coding, Coding::Vorbis(Some(_)))
+                && self.vorbis.is_none()
+            {
+                self.is_done = true;
+                notes.ogg(page.range.start, OggFault::VorbisSetup);
+            } else if self.sounds > 0
+                && let Some(position) = page.position
+            {
+                // A priming packet alone contributes no samples and cannot establish
+                // an offset. Keep looking after its zero granule unless it ends the stream.
+                if !matches!(self.vorbis, Some((_, _, 0))) || position != 0 || page.is_last {
+                    self.is_done = true;
+                    self.stream.start = self.start(position, page, notes);
+                }
+            }
         }
         Ok(())
     }
@@ -494,7 +506,7 @@ impl Opening {
         let start = input.start_of(packet, Self::START)?;
         let at = packet.ranges().next().map_or(0, |piece| piece.start);
         let coding = &self.stream.coding;
-        if self.sounds == 0 && coding.is_header(self.packets, &start) {
+        if self.sounds == 0 && self.vorbis.is_none() && coding.is_header(self.packets, &start) {
             if let Coding::Vorbis(Some(head)) = coding
                 && start.starts_with(b"\x05vorbis")
             {
@@ -504,6 +516,7 @@ impl Opening {
                     self.vorbis = Modes::read(&setup, head.channels).map(|modes| (modes, 0, 0));
                 }
                 if self.vorbis.is_none() {
+                    self.is_done = true;
                     notes.ogg(at, OggFault::VorbisSetup);
                 }
             }
@@ -512,16 +525,19 @@ impl Opening {
             }
             return Ok(());
         }
-        if let Coding::Vorbis(Some(head)) = coding
-            && let Some((modes, previous, samples)) = &mut self.vorbis
-        {
+        if let Coding::Vorbis(Some(head)) = coding {
+            let Some((modes, previous, samples)) = &mut self.vorbis else {
+                self.is_done = true;
+                notes.ogg(at, OggFault::VorbisSetup);
+                return Ok(());
+            };
             if let Some(block) = modes.block(&start, head.short, head.block) {
                 if *previous != 0 {
                     *samples = samples.saturating_add(u64::from((*previous + block) / 4));
                 }
                 *previous = block;
             } else {
-                self.vorbis = None;
+                self.is_done = true;
                 notes.ogg(at, OggFault::VorbisBlock);
             }
         }
@@ -553,13 +569,24 @@ impl Opening {
                 notes.ogg(page.range.start, OggFault::Position);
             }
             start
-        } else if let Some((_, _, samples)) = &self.vorbis {
+        } else if matches!(coding, Coding::Vorbis(_)) {
+            let (_, _, samples) = self.vorbis.as_ref()?;
+            if *samples == 0 {
+                if position != 0 {
+                    notes.ogg(page.range.start, OggFault::Position);
+                }
+                return (position == 0).then_some(0);
+            }
             // Appendix A.2. A negative offset on the first audio page trims the
             // front. When that page also ends the stream, treat it as end trim.
             let start = i64::try_from(position)
-                .ok()?
-                .checked_sub(i64::try_from(*samples).ok()?)?;
-            Some(if page.is_last { start.max(0) } else { start })
+                .ok()
+                .zip(i64::try_from(*samples).ok())
+                .and_then(|(end, samples)| end.checked_sub(samples));
+            if start.is_none() {
+                notes.ogg(page.range.start, OggFault::Position);
+            }
+            start.map(|start| if page.is_last { start.max(0) } else { start })
         } else {
             (position <= coding.most_ticks(self.sounds)?).then_some(0)
         }
