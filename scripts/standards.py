@@ -48,8 +48,8 @@ def load(path):
             raise Problem(f"{path}: {name}: only open documents must have a sha256")
         if not entry["url"].startswith("https://"):
             raise Problem(f"{path}: {name}: the address must be https")
-        # An address that ends in a slash is a web page, as W3C publishes its standards.
-        endings = {".txt": ".txt", "/": ".html"}
+        # W3C publishes HTML standards at directory URLs. Other publishers name the file.
+        endings = {".txt": ".txt", ".html": ".html", "/": ".html"}
         suffix = next((s for end, s in endings.items() if entry["url"].endswith(end)), ".pdf")
         documents.append({**entry, "id": name, "edition": pins[name],
                           "file": f"{name}@{pins[name]}{suffix}"})

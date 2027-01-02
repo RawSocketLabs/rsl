@@ -523,6 +523,88 @@ pub(crate) fn vorbis(rate: u32) -> Vec<u8> {
     [b"\x01vorbis", &fields[..], &[0xB8, 1]].concat()
 }
 
+/// One scalar codebook, a floor 1 with no partitions, a residue with no books,
+/// one mapping, and one mode for each block size.
+fn vorbis_setup() -> Vec<u8> {
+    let mut packet = b"\x05vorbis".to_vec();
+    let mut at = packet.len() * 8;
+    let mut put = |width, value: u32| {
+        for bit in 0..width {
+            if at.is_multiple_of(8) {
+                packet.push(0);
+            }
+            packet[at / 8] |= u8::from(value & (1 << bit) != 0) << (at % 8);
+            at += 1;
+        }
+    };
+    for (width, value) in [
+        // Codebook count, sync, dimensions, entry count, unordered dense lengths, lookup.
+        (8, 0),
+        (24, 0x56_43_42),
+        (16, 1),
+        (24, 1),
+        (1, 0),
+        (1, 0),
+        (5, 0),
+        (4, 0),
+        // One time transform and one floor 1 with no partitions.
+        (6, 0),
+        (16, 0),
+        (6, 0),
+        (16, 1),
+        (5, 0),
+        (2, 0),
+        (4, 8),
+        // One residue, covering no bins, with one classification and no stage books.
+        (6, 0),
+        (16, 0),
+        (24, 0),
+        (24, 0),
+        (24, 0),
+        (6, 0),
+        (8, 0),
+        (4, 0),
+        // One mapping, no coupling, one implicit submap, floor and residue zero.
+        (6, 0),
+        (16, 0),
+        (1, 0),
+        (1, 0),
+        (2, 0),
+        (24, 0),
+        // Two modes, differing only in block size, and the framing bit.
+        (6, 1),
+        (1, 0),
+        (16, 0),
+        (16, 0),
+        (8, 0),
+        (1, 1),
+        (16, 0),
+        (16, 0),
+        (8, 0),
+        (1, 1),
+    ] {
+        put(width, value);
+    }
+    packet
+}
+
+#[test]
+fn vorbis_packet_modes_determine_initial_offset() {
+    let identification = vorbis(44_100);
+    let setup = vorbis_setup();
+    // A short and a long block contribute (256 + 2048) / 4 = 576 samples.
+    // The third, short block would add another 576, but the end trims 76.
+    for (position, offset, length) in [(500, -76, 1000), (676, 100, 1076)] {
+        let mut pages = stream(1, &[&identification, b"\x03vorbis", &setup], 0, &[]);
+        pages[3] = page_of(1, 0, 3, position, &[&[0], &[2]]);
+        pages.push(page_of(1, LAST, 4, position + 500, &[&[0]]));
+        let source = open(&Clip(pages.concat()));
+        assert_eq!(stored(&source).streams[0].start, Some(offset));
+        assert_eq!(only(&source).length, Some(span(length, 44_100)));
+        assert_eq!(source.notes().len(), 1);
+    }
+}
+
 /// A first packet of FLAC with blocks of 4096 samples: 44,100 of 16 bits for one channel.
 pub(crate) fn flac() -> Vec<u8> {
     let sizes = [&[0x10, 0, 0x10, 0][..], &[0; 6]].concat();
@@ -574,12 +656,13 @@ pub(crate) fn stream(
 #[test]
 fn what_other_codecs_say() {
     let comment: &[u8] = b"\x03vorbis";
+    let setup = vorbis_setup();
     let cases: [(Packets, u64, Packets, _); 3] = [
         // The first packet of sound makes none.
         (
-            &[&vorbis(44_100), comment, b"\x05vorbis"],
+            &[&vorbis(44_100), comment, &setup],
             1024,
-            &[&[0], &[2]],
+            &[&[2], &[2]],
             (Codec::Vorbis, "vorbis", (44_100.0, 1, None), 1024),
         ),
         (

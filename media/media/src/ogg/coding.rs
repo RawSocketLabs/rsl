@@ -25,11 +25,14 @@ pub(crate) enum Coding {
 /// What a Vorbis stream starts with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Vorbis {
-    channels: u8,
+    pub(super) channels: u8,
     rate: u32,
 
+    /// Samples in a short block.
+    pub(super) short: u32,
+
     /// How many samples the longer of its two kinds of blocks has. Half of them overlap with the next one.
-    block: u32,
+    pub(super) block: u32,
 }
 
 /// What a stream of pictures starts with.
@@ -255,13 +258,22 @@ impl Vorbis {
             .strip_prefix(Coding::VORBIS)?
             .split_first_chunk::<9>()?;
         // Three bit rates, and two powers of two in four bits each, the smaller one first.
-        let blocks = *rest.get(12)?;
+        let &[blocks, framing] = rest.get(12..14)? else {
+            return None;
+        };
+        let (short, long) = (blocks % 16, blocks / 16);
         let head = Self {
             channels,
             rate: u32::from_le_bytes([r0, r1, r2, r3]),
-            block: 1 << (blocks / 16),
+            short: 1 << short,
+            block: 1 << long,
         };
-        let is_valid = version == [0; 4] && channels > 0 && head.rate > 0;
+        let is_valid = version == [0; 4]
+            && channels > 0
+            && head.rate > 0
+            && (6..=13).contains(&short)
+            && (short..=13).contains(&long)
+            && framing & 1 == 1;
         is_valid.then_some(head)
     }
 }

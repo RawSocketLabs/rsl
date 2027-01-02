@@ -70,6 +70,7 @@ rfc9639 = "published"
 w3c-png = "2025-06-24"
 w3c-webvtt = "2026-05-20"
 webm-vp9 = "0.7"
+xiph-vorbis-i = "2020-07-04"
 
 [document.rfc1950]
 title = "ZLIB Compressed Data Format"
@@ -425,3 +426,9 @@ title = "MPEG-DASH media presentation description and segment formats"
 access = "manual"
 url = "https://webstore.iec.ch/en/publication/114980"
 note = "Select the 2026 edition through the IEC webstore. DASH-IF and DVB publish open guidance."
+
+[document.xiph-vorbis-i]
+title = "Vorbis I specification"
+access = "open"
+url = "https://xiph.org/vorbis/doc/Vorbis_I_spec.html"
+sha256 = "f0ffafdedc352d2a42674b01255793838a7ad6a8592db37ce3ef6df4cc8beb95"
