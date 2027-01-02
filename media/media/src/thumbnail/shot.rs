@@ -210,7 +210,8 @@ impl Shot<'_> {
     /// tracks of video of which none was chosen, or the track that was chosen is none. If a time, keyframe or track was
     /// asked for and it is an image. If the time is after its end, or a
     /// [`keyframe`](Self::keyframe) was asked for and it shows none. If the video or image uses something that can't be
-    /// decoded, or the picture can't be shown in sRGB, as with HDR. If there is no such
+    /// decoded or rendered with known colors. PNG keeps PQ and HLG as 16-bit samples in the source primaries.
+    /// JPEG requires a picture that can be shown in sRGB. If there is no such
     /// [`quality`](Self::quality), or any was asked for and it is to be a PNG file. If all of it is damaged, or the source was
     /// changed since it was opened.
     pub fn plan(&self, to: impl AsRef<Path>) -> Result<Thumbnail, Error> {

@@ -1244,6 +1244,27 @@ fn only_one_command_makes_images() {
 }
 
 #[test]
+fn hdr_video_thumbnail_is_a_tagged_sixteen_bit_png() {
+    let folder = folder(&["hdr-pq.mp4"]);
+    let (_, error, code) = run_in(
+        &folder,
+        &["thumbnail", "hdr-pq.mp4", "hdr.png", "--width", "16"],
+    );
+    assert_eq!((error.as_str(), code), ("", Some(0)));
+    let png = fs::read(folder.path().join("hdr.png")).expect("PNG");
+    assert_eq!(&png[16..25], b"\0\0\0\x10\0\0\0\x0c\x10");
+    assert_eq!(&png[33..45], b"\0\0\0\x04cICP\x09\x10\0\x01");
+
+    let (_, error, code) = run_in(&folder, &["thumbnail", "hdr-pq.mp4", "hdr.jpg"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        error.contains("a picture can't be changed from or to HDR"),
+        "{error}"
+    );
+    assert!(!folder.path().join("hdr.jpg").exists());
+}
+
+#[test]
 fn a_picture_goes_through_pipes() {
     let folder = folder(&["talk.mp4"]);
     let (said, ..) = run_in(&folder, &["thumbnail", "talk.mp4", "new.png"]);

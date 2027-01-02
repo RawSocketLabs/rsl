@@ -768,8 +768,24 @@ fn colors_are_read_as_they_are_stored() {
     }
 
     let source = open(Stills::GRAY.of(Strip::video(1000, [100]), &colr([9, 16, 9])));
-    let hdr = Refusal::Render(media::media_picture::Error::Hdr);
-    assert_eq!(refusal(source.thumbnail()), hdr);
+    let taken = take(source.thumbnail()).expect("an HDR PNG");
+    let output = media_png::Decoder::new(160 * 90 * 6)
+        .decode(taken.bytes())
+        .expect("a valid HDR PNG");
+    let format = output.picture.format();
+    assert_eq!(format.luma_bits, 16);
+    assert_eq!((format.color.primaries, format.color.transfer), (9, 16));
+    let error = source
+        .thumbnail()
+        .plan_as(Image::Jpeg)
+        .expect_err("HDR requires PNG");
+    assert!(matches!(
+        error.kind,
+        ErrorKind::NoPicture {
+            reason: Refusal::Render(media::media_picture::Error::Hdr),
+            ..
+        }
+    ));
 }
 
 #[test]
