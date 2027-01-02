@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn raw_units_round_trip_without_a_codec() {
+    for value in [0, 1, u64::MAX] {
+        assert_eq!(u64::from(Hertz::from(value)), value);
+        assert_eq!(u64::from(FrequencyHz::from(value)), value);
+    }
+    for value in [0, 1, u32::MAX] {
+        assert_eq!(u32::from(SampleRateSps::from(value)), value);
+    }
+}
+
+#[test]
 fn parses_frequency_suffixes_case_insensitively() {
     assert_eq!("1mhz".parse::<FrequencyHz>().unwrap().hz(), 1_000_000);
     assert_eq!("1 MHz".parse::<FrequencyHz>().unwrap().hz(), 1_000_000);
