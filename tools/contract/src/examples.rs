@@ -169,10 +169,13 @@ mod tests {
     use super::*;
     use contract_fixture::TargetContract;
     use std::collections::{BTreeMap, BTreeSet};
-    use wire::json;
+    use wire::{
+        Input::{Number, String as Text},
+        json,
+    };
 
     /// An unpublished scalar with independent logical and output expectations.
-    #[codec(via = u64, examples = IDS)]
+    #[codec(via = u64, cases = IDS)]
     #[derive(Clone, Copy, published::schema::Schema, published::schema::TryFrom)]
     #[schema(min = 1)]
     struct LocalId(u64);
@@ -183,13 +186,13 @@ mod tests {
         }
     }
 
-    const IDS: wire::Examples<LocalId> =
-        wire::Examples::new()
-            .reject("0")
-            .accept_canonical("7", LocalId(7), "7");
+    const IDS: wire::Cases<LocalId> =
+        wire::Cases::new()
+            .reject(Number("0"))
+            .accept_canonical(Number("7"), LocalId(7), "7");
 
     /// Explicit unknown policy without a publication marker.
-    #[codec(json, external, from_str, examples = CHOICES)]
+    #[codec(json, external, from_str, cases = CHOICES)]
     #[derive(PartialEq, published::schema::Schema)]
     // The optional wrapper has the same display owner and no parser.
     #[schema(closed, owner = "Option")]
@@ -206,9 +209,9 @@ mod tests {
         }
     }
 
-    const CHOICES: wire::Examples<LocalChoice> = wire::Examples::new()
-        .accept_canonical("007", LocalChoice::Count(7), r#"{"count":7}"#)
-        .reject("bad");
+    const CHOICES: wire::Cases<LocalChoice> = wire::Cases::new()
+        .accept_canonical(Text("007"), LocalChoice::Count(7), r#"{"count":7}"#)
+        .reject(Text("bad"));
 
     /// Two fields reference one scalar, with the enum behind an optional edge.
     #[codec(json)]

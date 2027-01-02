@@ -7,7 +7,7 @@ struct Record {}
 #[contract(version = 1, closed, exclude(json), examples = CASES)]
 enum Excluded {}
 
-#[contract(version = 1, closed, examples = CASES, examples = CASES)]
+#[contract(version = 1, closed, examples = CASES, cases = CASES)]
 enum Duplicate {}
 
 #[contract(version = 1, closed, examples = CASES)]

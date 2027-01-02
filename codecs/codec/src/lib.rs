@@ -2,7 +2,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-pub use codec_examples::{Example, Examples, accept, canonical, reject};
+pub use codec_examples::{Case, Cases, Example, Examples, Input, accept, canonical, reject};
 #[doc(hidden)]
 pub use codec_examples::{JsonParser, ParserExamples};
 

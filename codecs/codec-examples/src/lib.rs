@@ -1,4 +1,4 @@
-//! Shared example declarations and parser callbacks. Applications use the codec re-exports.
+//! Shared case declarations and parser callbacks. Applications use the codec re-exports.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -11,6 +11,49 @@ pub trait JsonParser {
     /// Only the frozen values enter a snapshot.
     const PARSER: ParserExamples;
 }
+
+/// JSON input before the reader converts it to a domain value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    /// One unsigned integer token, without JSON quotes.
+    Number(&'static str),
+
+    /// Decoded string contents. The codec adds JSON quotes and escaping.
+    String(&'static str),
+}
+
+/// Input used by the typed builder or the original implicit-input list.
+#[doc(hidden)]
+pub trait CaseInput: Copy {
+    /// Placeholder for unused slots.
+    const EMPTY: Self;
+
+    /// Check the reader before reducing a case to the existing snapshot format.
+    fn for_reader(self, numeric: bool) -> Result<&'static str, &'static str>;
+}
+
+impl CaseInput for Input {
+    const EMPTY: Self = Self::String("");
+
+    fn for_reader(self, numeric: bool) -> Result<&'static str, &'static str> {
+        match (self, numeric) {
+            (Self::Number(text), true) | (Self::String(text), false) => Ok(text),
+            (Self::Number(_), false) => Err("FromStr cases require Input::String"),
+            (Self::String(_), true) => Err("unsigned conversion cases require Input::Number"),
+        }
+    }
+}
+
+impl CaseInput for &'static str {
+    const EMPTY: Self = "";
+
+    fn for_reader(self, _: bool) -> Result<Self, &'static str> {
+        Ok(self)
+    }
+}
+
+/// One explicit behavioral promise.
+pub type Case<T> = Example<T, Input>;
 
 /// A promise about the reader or the bytes emitted after reading.
 ///
@@ -25,15 +68,15 @@ pub trait JsonParser {
 /// ];
 /// ```
 #[derive(Debug, PartialEq)]
-pub enum Example<T> {
+pub enum Example<T, I = &'static str> {
     /// Input and the decoded value it must produce.
-    Accept(&'static str, T),
+    Accept(I, T),
 
     /// Input that must fail conversion.
-    Reject(&'static str),
+    Reject(I),
 
     /// Input and the exact UTF-8 output of the JSON writer.
-    Canonical(&'static str, &'static str),
+    Canonical(I, &'static str),
 }
 
 /// Require the reader to accept this input as `expected`.
@@ -55,49 +98,51 @@ pub const fn canonical<T>(input: &'static str, output: &'static str) -> Example<
     Example::Canonical(input, output)
 }
 
-/// A fixed-capacity list of parser checks, ready to use in `#[codec]`.
-///
-/// For unsigned conversions, inputs are JSON integer tokens. For external
-/// enums they are unquoted string contents.
-/// Capacity counts checks. An accepted value and its canonical output use two.
-/// Exceeding capacity in a constant fails compilation.
+/// Fixed-capacity behavioral cases for `#[codec(..., cases = CASES)]`.
+/// A paired acceptance and canonical check uses two slots.
 ///
 /// ```
-/// use codec_examples::{Examples, accept, canonical};
+/// use codec_examples::{Cases, Input::{Number, String}};
 ///
-/// const CASES: Examples<u32, 2> = Examples::new()
-///     .accept_canonical("007", 7, r#"{"count":7}"#);
-/// assert_eq!(CASES.as_slice(), &[accept("007", 7), canonical("007", r#"{"count":7}"#)]);
+/// const IDS: Cases<u32, 2> = Cases::new().accept_canonical(Number("7"), 7, "7");
+/// const LABELS: Cases<u32> = Cases::new().reject(String("bad"));
+/// assert_eq!(IDS.as_slice().len(), 2);
 /// ```
 ///
 /// ```compile_fail
-/// use codec_examples::Examples;
-/// const TOO_SMALL: Examples<u32, 1> = Examples::new()
-///     .accept_canonical("007", 7, r#"{"count":7}"#);
+/// use codec_examples::{Cases, Input::Number};
+/// const TOO_SMALL: Cases<u32, 1> = Cases::new().accept_canonical(Number("7"), 7, "7");
 /// ```
+pub type Cases<T, const N: usize = 16> = CaseList<T, Input, N>;
+
+/// Original builder with the input kind inferred from the reader.
+pub type Examples<T, const N: usize = 16> = CaseList<T, &'static str, N>;
+
+/// Shared storage for explicit and legacy cases.
+#[doc(hidden)]
 #[must_use]
-pub struct Examples<T, const N: usize = 16> {
+pub struct CaseList<T, I, const N: usize> {
     /// Only the initialized prefix is exposed. Remaining slots hold empty rejections.
-    cases: [Example<T>; N],
+    cases: [Example<T, I>; N],
 
     /// Number of checks in declaration order.
     len: usize,
 }
 
-impl<T, const N: usize> Examples<T, N> {
+impl<T, I: CaseInput, const N: usize> CaseList<T, I, N> {
     /// Start an empty list without allocating or requiring `T: Copy`.
     pub const fn new() -> Self {
         Self {
-            cases: [const { reject("") }; N],
+            cases: [const { Example::Reject(I::EMPTY) }; N],
             len: 0,
         }
     }
 
-    const fn push(mut self, case: Example<T>) -> Self {
-        assert!(self.len < N, "contract example capacity exceeded");
+    const fn push(mut self, case: Example<T, I>) -> Self {
+        assert!(self.len < N, "contract case capacity exceeded");
 
-        // Rust 1.85 cannot drop a generic Example<T> in const evaluation.
-        // This slot always holds reject(""), so there is no payload to drop.
+        // Rust 1.85 cannot drop a generic Example<T, I> in const evaluation.
+        // This slot always holds Example::Reject(I::EMPTY), so there is no payload to drop.
         let empty = core::mem::replace(&mut self.cases[self.len], case);
         core::mem::forget(empty);
         self.len += 1;
@@ -108,54 +153,49 @@ impl<T, const N: usize> Examples<T, N> {
     ///
     /// # Panics
     /// Panics if the list is full.
-    pub const fn accept(self, input: &'static str, expected: T) -> Self {
-        self.push(accept(input, expected))
+    pub const fn accept(self, input: I, expected: T) -> Self {
+        self.push(Example::Accept(input, expected))
     }
 
     /// Require the parser to reject the input.
     ///
     /// # Panics
     /// Panics if the list is full.
-    pub const fn reject(self, input: &'static str) -> Self {
-        self.push(reject(input))
+    pub const fn reject(self, input: I) -> Self {
+        self.push(Example::Reject(input))
     }
 
     /// Require exact writer bytes after decoding the input.
     ///
     /// # Panics
     /// Panics if the list is full.
-    pub const fn canonical(self, input: &'static str, output: &'static str) -> Self {
-        self.push(canonical(input, output))
+    pub const fn canonical(self, input: I, output: &'static str) -> Self {
+        self.push(Example::Canonical(input, output))
     }
 
     /// Check both the decoded value and the exact bytes emitted for this input.
     ///
     /// # Panics
     /// Panics if fewer than two slots remain.
-    pub const fn accept_canonical(
-        self,
-        input: &'static str,
-        expected: T,
-        output: &'static str,
-    ) -> Self {
+    pub const fn accept_canonical(self, input: I, expected: T, output: &'static str) -> Self {
         self.accept(input, expected).canonical(input, output)
     }
 
     /// Borrow the declared checks in order.
     #[must_use]
-    pub const fn as_slice(&self) -> &[Example<T>] {
+    pub const fn as_slice(&self) -> &[Example<T, I>] {
         self.cases.split_at(self.len).0
     }
 }
 
-impl<T, const N: usize> Default for Examples<T, N> {
+impl<T, I: CaseInput, const N: usize> Default for CaseList<T, I, N> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<T, const N: usize> AsRef<[Example<T>]> for Examples<T, N> {
-    fn as_ref(&self) -> &[Example<T>] {
+impl<T, I: CaseInput, const N: usize> AsRef<[Example<T, I>]> for CaseList<T, I, N> {
+    fn as_ref(&self) -> &[Example<T, I>] {
         self.as_slice()
     }
 }
@@ -183,16 +223,29 @@ impl ParserExamples {
         cases: &[Example<T>],
         encode: impl Fn(&T) -> Result<Vec<u8>, E>,
     ) -> Result<Vec<ParserExample>, &'static str> {
+        Self::encode_cases(cases, true, encode)
+    }
+
+    /// Validate case kinds before erasing the reader-specific input type.
+    #[doc(hidden)]
+    pub fn encode_cases<T, E, I: CaseInput>(
+        cases: &[Example<T, I>],
+        numeric: bool,
+        encode: impl Fn(&T) -> Result<Vec<u8>, E>,
+    ) -> Result<Vec<ParserExample>, &'static str> {
         cases
             .iter()
             .map(|case| match case {
                 Example::Accept(input, value) => {
+                    let input = input.for_reader(numeric)?;
                     let bytes = encode(value).map_err(|_| "could not encode expectation")?;
                     let object = String::from_utf8(bytes).map_err(|_| "invalid JSON text")?;
                     Ok(accept(input, object))
                 }
-                Example::Reject(input) => Ok(reject(input)),
-                Example::Canonical(input, output) => Ok(canonical(input, output)),
+                Example::Reject(input) => Ok(reject(input.for_reader(numeric)?)),
+                Example::Canonical(input, output) => {
+                    Ok(canonical(input.for_reader(numeric)?, output))
+                }
             })
             .collect()
     }

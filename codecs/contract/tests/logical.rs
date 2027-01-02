@@ -37,3 +37,24 @@ fn const_examples_preserve_owned_values_and_hide_unused_slots() {
     );
     assert_eq!(Examples::<String, 0>::new().as_slice(), &[]);
 }
+
+#[test]
+fn typed_cases_keep_owned_values_and_distinct_tokens() {
+    use contract::{Case, Cases, Input, ParserExamples};
+
+    const CASES: Cases<String, 3> = Cases::new()
+        .accept_canonical(Input::Number("7"), String::new(), "7")
+        .canonical(Input::String("7"), "7");
+    assert_eq!(
+        CASES.as_slice(),
+        &[
+            Case::Accept(Input::Number("7"), String::new()),
+            Case::Canonical(Input::Number("7"), "7"),
+            Case::Canonical(Input::String("7"), "7"),
+        ]
+    );
+    assert_eq!(
+        ParserExamples::encode_cases(CASES.as_slice(), true, |_| Ok::<_, ()>(vec![])),
+        Err("unsigned conversion cases require Input::Number")
+    );
+}

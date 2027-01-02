@@ -33,8 +33,8 @@ help: the trait `Schema` is not implemented for `Duplicate`
              ()
              Cow<'static, str>
              Option<T>
-             String
              Vec<T>
              [T; N]
+             std::string::String
              u128
            and $N others
