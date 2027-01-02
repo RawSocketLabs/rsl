@@ -8,6 +8,23 @@ use wire::{Cases, Input};
 use crate::error::ParseUnitError;
 use crate::parser::{self, UnitSet};
 
+/// Lossless conversions for units that accept every value of their backing integer.
+macro_rules! raw_unit {
+    ($unit:ty, $raw:ty, $get:ident) => {
+        impl From<$raw> for $unit {
+            fn from(value: $raw) -> Self {
+                Self::new(value)
+            }
+        }
+
+        impl From<$unit> for $raw {
+            fn from(value: $unit) -> Self {
+                value.$get()
+            }
+        }
+    };
+}
+
 /// A generic hertz quantity.
 ///
 /// Use this for bandwidths, offsets, and other Hz values. It carries the
@@ -59,17 +76,7 @@ impl Hertz {
     }
 }
 
-impl From<u64> for Hertz {
-    fn from(value: u64) -> Self {
-        Self::new(value)
-    }
-}
-
-impl From<Hertz> for u64 {
-    fn from(value: Hertz) -> Self {
-        value.hz()
-    }
-}
+raw_unit!(Hertz, u64, hz);
 
 impl Display for Hertz {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -133,17 +140,7 @@ impl FrequencyHz {
     }
 }
 
-impl From<u64> for FrequencyHz {
-    fn from(value: u64) -> Self {
-        Self::new(value)
-    }
-}
-
-impl From<FrequencyHz> for u64 {
-    fn from(value: FrequencyHz) -> Self {
-        value.hz()
-    }
-}
+raw_unit!(FrequencyHz, u64, hz);
 
 impl Display for FrequencyHz {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -205,17 +202,7 @@ impl SampleRateSps {
     }
 }
 
-impl From<u32> for SampleRateSps {
-    fn from(value: u32) -> Self {
-        Self::new(value)
-    }
-}
-
-impl From<SampleRateSps> for u32 {
-    fn from(value: SampleRateSps) -> Self {
-        value.sps()
-    }
-}
+raw_unit!(SampleRateSps, u32, sps);
 
 impl Display for SampleRateSps {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
