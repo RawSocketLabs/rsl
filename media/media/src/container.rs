@@ -118,7 +118,8 @@ impl Container {
             | Format::MpegTs
             | Format::Ogg
             | Format::Jpeg
-            | Format::Png) => {
+            | Format::Png
+            | Format::Avif) => {
                 let kind = ErrorKind::OtherFormat(format);
                 return Err(Error::new(Action::Copy, source.origin().name(), kind));
             }

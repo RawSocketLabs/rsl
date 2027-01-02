@@ -89,7 +89,7 @@ struct Place<'a> {
 }
 
 impl Source {
-    /// Makes a picture of AV1, H.264, H.265, VP9 or Motion JPEG video, or a smaller copy of a JPEG or PNG image.
+    /// Makes a picture of AV1, H.264, H.265, VP9 or Motion JPEG video, or a smaller copy of a JPEG, PNG or AVIF still.
     /// The new picture is a PNG or JPEG file.
     ///
     /// ```
@@ -285,7 +285,8 @@ impl Shot<'_> {
             | Stored::MpegTs(_)
             | Stored::Ogg(_)
             | Stored::Jpeg(_)
-            | Stored::Png(_) => return Err(ErrorKind::NoTrackOf(Kind::Video)),
+            | Stored::Png(_)
+            | Stored::Avif(_) => return Err(ErrorKind::NoTrackOf(Kind::Video)),
         };
         let decoded = taken.decoded;
 

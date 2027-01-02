@@ -231,7 +231,7 @@
 //!
 //! [`Source::thumbnail`] says which picture that is, and how to ask for another.
 //!
-//! A JPEG or PNG file can be the source as well. The new image is then upright, as the camera noted in the old one, and
+//! A JPEG, PNG or AVIF still can be the source as well. The new image is then upright, as the camera noted in the old one, and
 //! has the colors that its color profile means. Nothing else that is noted in the old one, such as where a photo was
 //! taken, gets into the new one.
 //!
@@ -272,9 +272,11 @@
 //!   picture has one image. H.265 needs a single layer of complete frames. AV1 tile lists are unsupported.
 //!   For VP9 transparency in Matroska or `WebM`, the track must declare `AlphaMode` 1 and carry one VP9 mask
 //!   per block, with one frame per block.
-//! - Of images, only JPEG and PNG files can be opened: no HEIC, AVIF or WebP. They are read whole, so they can't have
+//! - JPEG, PNG and AVIF stills are read whole, so they can't have
 //!   more than 256 MiB. For a thumbnail, the picture may take 1 GiB if it is PNG, which is enough for 268 million pixels
 //!   with 8 bits and transparency, and a third of that if it is JPEG. Nor can a JPEG file be opened if `media-jpeg` can't decode its kind, such as one with four colors for print.
+//! - AVIF stills need one coded primary image in one local extent. Rotation and CICP color are supported.
+//!   AVIF grid, alpha, layered and sequence layouts, mirroring, clean aperture and ICC profiles are unsupported.
 //! - PNG thumbnails preserve PQ and HLG in 16 bits with the source primaries. JPEG thumbnails require SDR.
 //! - If an image or video is transparent in places, so is a PNG thumbnail of it. A JPEG one has white behind it, and no other color
 //!   can be chosen.
@@ -289,6 +291,7 @@
 #![deny(missing_docs)]
 
 mod av1;
+mod avif;
 mod codec;
 mod codec_string;
 mod coding;

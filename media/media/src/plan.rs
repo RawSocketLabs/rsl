@@ -470,7 +470,7 @@ impl Plan<Container> {
             (Stored::Matroska(stored), Container::WebM) if format == Format::WebM => {
                 Self::of_matroska(selection, stored, None, to)
             }
-            (Stored::MpegTs(_) | Stored::Jpeg(_) | Stored::Png(_), _) => {
+            (Stored::MpegTs(_) | Stored::Jpeg(_) | Stored::Png(_) | Stored::Avif(_), _) => {
                 Err(ErrorKind::OtherFormat(format))
             }
             (_, Container::Wav | Container::Flac | Container::OggOpus { .. }) => {

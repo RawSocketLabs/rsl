@@ -80,6 +80,16 @@ impl Decoded {
                 let profile = info.profile.as_deref().map(Color::of_profile);
                 Ok(Self::new(image.picture, image.is_damaged, [profile, None]))
             }
+            Stored::Avif(_) => {
+                let (picture, color) = crate::avif::decode(file, MOST)?;
+                Ok(Self {
+                    picture,
+                    color,
+                    alpha: None,
+                    is_damaged: false,
+                    is_color_unknown: false,
+                })
+            }
             Stored::Png(info) => {
                 let image = media_png::Decoder::new(MOST).decode(file)?;
                 let color = info.format.color;
