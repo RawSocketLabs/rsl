@@ -4,10 +4,13 @@ mod coding;
 pub(crate) mod lengths;
 mod stream;
 mod tags;
+mod vorbis;
 
 pub use stream::OpusStream;
 
 use std::io;
+
+use self::vorbis::Modes;
 
 use media_ogg::{End, ErrorKind as Unreadable, Event, Page, Reader, Reason, Skipped, Step, Stream};
 use media_opus::Packet;
@@ -47,8 +50,7 @@ pub struct OggStream {
     /// The granule position at which its first sound starts, going by the first page that has some. That is below zero
     /// if there is more on that page than the position of its end allows.
     ///
-    /// Only for Opus, Vorbis and FLAC. For the last two it is zero, or `None` if they start later. Opus that starts later
-    /// was cut out of something longer, or recorded from the radio, or lost its first pages: that looks the same.
+    /// Only for Opus, Vorbis and FLAC. A positive offset can occur in streams cut from longer ones.
     pub start: Option<i64>,
 
     /// Its last page that has a granule position. `None` if there is none near the end of the file, or
@@ -89,6 +91,14 @@ pub enum OggFault {
     #[error("this packet can't be decoded: {0}")]
     Packet(media_opus::Error),
 
+    /// The setup packet could not be read for Vorbis timing.
+    #[error("the Vorbis setup packet could not be read")]
+    VorbisSetup,
+
+    /// A Vorbis audio packet has an invalid mode or an incomplete window description.
+    #[error("the Vorbis audio packet has an invalid block header")]
+    VorbisBlock,
+
     /// A page can't end when it says: before zero, before all that ends on it can have played, or before the start of the
     /// stream. So it is with the last page of Opus too if nothing is left to be heard.
     #[error("the position of this page can't be right")]
@@ -107,6 +117,9 @@ struct Opening {
 
     /// How long those of Opus last.
     lengths: Lengths,
+
+    /// Setup modes and the overlap counted before the first granule position.
+    vorbis: Option<(Modes, u32, u64)>,
 
     /// Whether bytes were passed over after it had started, which can have been its own.
     has_skipped: bool,
@@ -348,7 +361,11 @@ impl OggStream {
     fn length(&self) -> Option<Span> {
         let start = self.start?;
         let end = i64::try_from(self.end?.position).ok()?;
-        let first = start.checked_add(self.coding.skip().into())?;
+        let first = if matches!(self.coding, Coding::Vorbis(_)) {
+            start.max(0)
+        } else {
+            start.checked_add(self.coding.skip().into())?
+        };
         let ticks = u64::try_from(end.checked_sub(first)?).unwrap_or(0);
         (end >= start).then_some(Span::new(ticks, self.coding.clock()?))
     }
@@ -399,6 +416,7 @@ impl Opening {
             packets: 0,
             sounds: 0,
             lengths: Lengths::after(None),
+            vorbis: None,
             has_skipped: false,
             is_done: false,
         }
@@ -418,6 +436,10 @@ impl Opening {
         } else {
             self.lengths.is_after_loss |= is_after_loss;
         }
+        if is_after_loss && !self.is_done && self.vorbis.take().is_some() {
+            self.is_done = true;
+            notes.ogg(page.range.start, OggFault::Position);
+        }
         for packet in &page.packets {
             if self.packets == 0 {
                 self.begin(packet, input, notes)?;
@@ -432,12 +454,23 @@ impl Opening {
             self.is_done = true;
             notes.ogg(self.stream.stream.at, OggFault::Header);
         }
-        if self.sounds > 0
-            && !self.is_done
-            && let Some(position) = page.position
-        {
-            self.is_done = true;
-            self.stream.start = self.start(position, page, notes);
+        if !self.is_done {
+            if page.is_last
+                && matches!(self.stream.coding, Coding::Vorbis(Some(_)))
+                && self.vorbis.is_none()
+            {
+                self.is_done = true;
+                notes.ogg(page.range.start, OggFault::VorbisSetup);
+            } else if self.sounds > 0
+                && let Some(position) = page.position
+            {
+                // A priming packet alone contributes no samples and cannot establish
+                // an offset. Keep looking after its zero granule unless it ends the stream.
+                if !matches!(self.vorbis, Some((_, _, 0))) || position != 0 || page.is_last {
+                    self.is_done = true;
+                    self.stream.start = self.start(position, page, notes);
+                }
+            }
         }
         Ok(())
     }
@@ -473,11 +506,40 @@ impl Opening {
         let start = input.start_of(packet, Self::START)?;
         let at = packet.ranges().next().map_or(0, |piece| piece.start);
         let coding = &self.stream.coding;
-        if self.sounds == 0 && coding.is_header(self.packets, &start) {
+        if self.sounds == 0 && self.vorbis.is_none() && coding.is_header(self.packets, &start) {
+            if let Coding::Vorbis(Some(head)) = coding
+                && start.starts_with(b"\x05vorbis")
+            {
+                let size = packet.stored_len();
+                if size <= Modes::MAX_BYTES {
+                    let setup = input.start_of(packet, size)?;
+                    self.vorbis = Modes::read(&setup, head.channels).map(|modes| (modes, 0, 0));
+                }
+                if self.vorbis.is_none() {
+                    self.is_done = true;
+                    notes.ogg(at, OggFault::VorbisSetup);
+                }
+            }
             if let Some(name) = coding.name_of(&start) {
                 notes.not_read(name.into(), at);
             }
             return Ok(());
+        }
+        if let Coding::Vorbis(Some(head)) = coding {
+            let Some((modes, previous, samples)) = &mut self.vorbis else {
+                self.is_done = true;
+                notes.ogg(at, OggFault::VorbisSetup);
+                return Ok(());
+            };
+            if let Some(block) = modes.block(&start, head.short, head.block) {
+                if *previous != 0 {
+                    *samples = samples.saturating_add(u64::from((*previous + block) / 4));
+                }
+                *previous = block;
+            } else {
+                self.is_done = true;
+                notes.ogg(at, OggFault::VorbisBlock);
+            }
         }
         self.sounds += 1;
         if coding.clock().is_none() {
@@ -507,6 +569,24 @@ impl Opening {
                 notes.ogg(page.range.start, OggFault::Position);
             }
             start
+        } else if matches!(coding, Coding::Vorbis(_)) {
+            let (_, _, samples) = self.vorbis.as_ref()?;
+            if *samples == 0 {
+                if position != 0 {
+                    notes.ogg(page.range.start, OggFault::Position);
+                }
+                return (position == 0).then_some(0);
+            }
+            // Appendix A.2. A negative offset on the first audio page trims the
+            // front. When that page also ends the stream, treat it as end trim.
+            let start = i64::try_from(position)
+                .ok()
+                .zip(i64::try_from(*samples).ok())
+                .and_then(|(end, samples)| end.checked_sub(samples));
+            if start.is_none() {
+                notes.ogg(page.range.start, OggFault::Position);
+            }
+            start.map(|start| if page.is_last { start.max(0) } else { start })
         } else {
             (position <= coding.most_ticks(self.sounds)?).then_some(0)
         }

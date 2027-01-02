@@ -10,6 +10,7 @@ use crate::clip::Clip;
 use crate::movie::Movie;
 use crate::ogg::{
     FIRST, GOES_ON, LAST, NEVER, flac, opus, page_of, plain, raw, stream, tags, theora, vorbis,
+    vorbis_setup,
 };
 use crate::opus_to_wav::{ROUNDING, SKIP, Sound, of_clip, pause, same, time};
 use crate::plan::Folder;
@@ -805,7 +806,7 @@ fn sound_next_to_a_track_without_a_start() {
 fn sound_that_starts_later_than_another_track() {
     let sound = Sound::load("speech");
     let late = 24_000;
-    let mut other = stream(1, &[&vorbis(8000)], 1024, &[&[0], &[0]]);
+    let mut other = stream(1, &[&vorbis(8000), &vorbis_setup()], 1024, &[&[2], &[2]]);
     let mut pages = Pages::new(&sound, 5, late).bytes();
     let mut all = vec![other.remove(0), pages.remove(0)];
     all.extend([other, pages].concat());

@@ -523,6 +523,311 @@ pub(crate) fn vorbis(rate: u32) -> Vec<u8> {
     [b"\x01vorbis", &fields[..], &[0xB8, 1]].concat()
 }
 
+/// One scalar codebook, a floor 1 with no partitions, a residue with no books,
+/// one mapping, and one mode for each block size.
+pub(crate) fn vorbis_setup() -> Vec<u8> {
+    vorbis_setup_with_floors(1)
+}
+
+/// A setup with enough floor definitions can span pages without changing its modes.
+fn vorbis_setup_with_floors(floors: u32) -> Vec<u8> {
+    vorbis_setup_with_book(floors, 1, &[(1, 0), (1, 0), (5, 0)])
+}
+
+/// Builds setup with caller-supplied codeword length fields.
+fn vorbis_setup_with_book(floors: u32, entries: u32, lengths: &[(usize, u32)]) -> Vec<u8> {
+    let mut packet = b"\x05vorbis".to_vec();
+    let mut at = packet.len() * 8;
+    let mut put = |width, value: u32| {
+        for bit in 0..width {
+            if at.is_multiple_of(8) {
+                packet.push(0);
+            }
+            packet[at / 8] |= u8::from(value & (1 << bit) != 0) << (at % 8);
+            at += 1;
+        }
+    };
+    for (width, value) in [(8, 0), (24, 0x56_43_42), (16, 1), (24, entries)] {
+        put(width, value);
+    }
+    for &(width, value) in lengths {
+        put(width, value);
+    }
+    for (width, value) in [
+        // Scalar codebook, one time transform, and the floor count.
+        (4, 0),
+        // One time transform and the floor count.
+        (6, 0),
+        (16, 0),
+        (6, floors - 1),
+    ] {
+        put(width, value);
+    }
+    for _ in 0..floors {
+        // Floor 1 with no partitions.
+        for (width, value) in [(16, 1), (5, 0), (2, 0), (4, 8)] {
+            put(width, value);
+        }
+    }
+    for (width, value) in [
+        // One residue, covering no bins, with one classification and no stage books.
+        (6, 0),
+        (16, 0),
+        (24, 0),
+        (24, 0),
+        (24, 0),
+        (6, 0),
+        (8, 0),
+        (4, 0),
+        // One mapping, no coupling, one implicit submap, floor and residue zero.
+        (6, 0),
+        (16, 0),
+        (1, 0),
+        (1, 0),
+        (2, 0),
+        (24, 0),
+        // Two modes, differing only in block size, and the framing bit.
+        (6, 1),
+        (1, 0),
+        (16, 0),
+        (16, 0),
+        (8, 0),
+        (1, 1),
+        (16, 0),
+        (16, 0),
+        (8, 0),
+        (1, 1),
+    ] {
+        put(width, value);
+    }
+    packet
+}
+
+#[test]
+fn vorbis_packet_modes_determine_initial_offset() {
+    let identification = vorbis(44_100);
+    let setup = vorbis_setup();
+    // A short and a long block contribute (256 + 2048) / 4 = 576 samples.
+    // The third, short block would add another 576, but the end trims 76.
+    for (position, offset, length) in [(500, -76, 1000), (676, 100, 1076)] {
+        let mut pages = stream(1, &[&identification, b"\x03vorbis", &setup], 0, &[]);
+        pages[3] = page_of(1, 0, 3, position, &[&[0], &[2]]);
+        pages.push(page_of(1, LAST, 4, position + 500, &[&[0]]));
+        let source = open(&Clip(pages.concat()));
+        assert_eq!(stored(&source).streams[0].start, Some(offset));
+        assert_eq!(only(&source).length, Some(span(length, 44_100)));
+        assert_eq!(source.notes().len(), 1);
+    }
+}
+
+/// Named codebook fixture with an entry count and packed length fields.
+type VorbisBook<'a> = (&'a str, u32, &'a [(usize, u32)]);
+
+#[test]
+fn vorbis_rejects_invalid_codeword_lengths() {
+    let identification = vorbis(44_100);
+    let cases: &[VorbisBook<'_>] = &[
+        (
+            "dense oversubscribed",
+            3,
+            &[(1, 0), (1, 0), (5, 0), (5, 0), (5, 0)],
+        ),
+        ("dense incomplete", 2, &[(1, 0), (1, 0), (5, 1), (5, 1)]),
+        ("empty sparse", 2, &[(1, 0), (1, 1), (1, 0), (1, 0)]),
+        (
+            "sparse long singleton",
+            2,
+            &[(1, 0), (1, 1), (1, 0), (1, 1), (5, 1)],
+        ),
+        ("ordered oversubscribed", 3, &[(1, 1), (5, 0), (2, 3)]),
+        ("ordered incomplete", 2, &[(1, 1), (5, 1), (2, 2)]),
+        ("ordered count overrun", 2, &[(1, 1), (5, 0), (2, 3)]),
+        (
+            "ordered length overrun",
+            2,
+            &[(1, 1), (5, 31), (2, 1), (1, 1)],
+        ),
+    ];
+    for &(name, entries, lengths) in cases {
+        let setup = vorbis_setup_with_book(1, entries, lengths);
+        let headers: Packets = &[&identification, b"\x03vorbis", &setup];
+        let source = open(&Clip(stream(1, headers, 500, &[&[0], &[2]]).concat()));
+        assert_eq!(only(&source).length, None, "{name}");
+        assert!(
+            source.notes().iter().any(|note| {
+                matches!(
+                    note,
+                    Note::Damaged(Fault::Ogg {
+                        kind: OggFault::VorbisSetup,
+                        ..
+                    })
+                )
+            }),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn vorbis_accepts_valid_codeword_lengths() {
+    let identification = vorbis(44_100);
+    let mut deep = vec![(1, 1), (5, 0)];
+    for remaining in (3u32..=33).rev() {
+        deep.push((remaining.bit_width() as usize, 1));
+    }
+    deep.push((2, 2));
+    let cases: &[VorbisBook<'_>] = &[
+        ("dense singleton", 1, &[(1, 0), (1, 0), (5, 0)]),
+        (
+            "dense unordered",
+            3,
+            &[(1, 0), (1, 0), (5, 1), (5, 0), (5, 1)],
+        ),
+        (
+            "sparse singleton",
+            2,
+            &[(1, 0), (1, 1), (1, 0), (1, 1), (5, 0)],
+        ),
+        (
+            "sparse complete",
+            3,
+            &[(1, 0), (1, 1), (1, 1), (5, 0), (1, 0), (1, 1), (5, 0)],
+        ),
+        ("ordered gap", 4, &[(1, 1), (5, 0), (3, 0), (3, 4)]),
+        ("ordered depth 32", 33, &deep),
+        (
+            "ordered large run",
+            1 << 23,
+            &[(1, 1), (5, 22), (24, 1 << 23)],
+        ),
+    ];
+    for &(name, entries, lengths) in cases {
+        let setup = vorbis_setup_with_book(1, entries, lengths);
+        let headers: Packets = &[&identification, b"\x03vorbis", &setup];
+        let source = open(&Clip(stream(1, headers, 500, &[&[0], &[2]]).concat()));
+        assert_eq!(only(&source).length, Some(span(500, 44_100)), "{name}");
+    }
+}
+
+#[test]
+fn vorbis_without_timing_evidence_has_unknown_length() {
+    let identification = vorbis(44_100);
+    let setup = vorbis_setup();
+    let cases: [(Packets, Packets, OggFault); 3] = [
+        (&[&identification], &[&[0], &[0]], OggFault::VorbisSetup),
+        (
+            &[&identification, b"\x03vorbis", &setup[..setup.len() - 1]],
+            &[&[0], &[0]],
+            OggFault::VorbisSetup,
+        ),
+        (
+            &[&identification, b"\x03vorbis", &setup],
+            &[&[0], &[]],
+            OggFault::VorbisBlock,
+        ),
+    ];
+    for (headers, audio, fault) in cases {
+        let source = open(&Clip(stream(1, headers, 100, audio).concat()));
+        assert_eq!(stored(&source).streams[0].start, None, "{fault:?}");
+        assert_eq!(only(&source).length, None, "{fault:?}");
+        assert!(
+            source.notes().iter().any(|note| {
+                matches!(note, Note::Damaged(Fault::Ogg { kind, .. }) if *kind == fault)
+            }),
+            "{:?}",
+            source.notes()
+        );
+    }
+}
+
+#[test]
+fn vorbis_setup_can_span_pages_but_has_a_size_limit() {
+    let identification = vorbis(44_100);
+    let setup = vorbis_setup_with_floors(64);
+    for oversized in [false, true] {
+        let mut pages = stream(1, &[&identification, b"\x03vorbis"], 0, &[]);
+        let body = if oversized {
+            let mut padded = setup.clone();
+            padded.resize(255 * 255, 0);
+            padded
+        } else {
+            setup[..255].to_vec()
+        };
+        let at: usize = pages[..2].iter().map(Vec::len).sum();
+        pages[2] = raw(1, 0, 2, NEVER, &vec![255; body.len() / 255], &body);
+        let mut number = 3;
+        if oversized {
+            for _ in 0..16 {
+                pages.push(raw(1, GOES_ON, number, NEVER, &[255; 255], &body));
+                number += 1;
+            }
+        }
+        pages.push(page_of(1, GOES_ON, number, 0, &[&setup[255..]]));
+        pages.push(page_of(1, LAST, number + 1, 500, &[&[0], &[2]]));
+        let source = open(&Clip(pages.concat()));
+        let length = (!oversized).then(|| span(500, 44_100));
+        assert_eq!(only(&source).length, length);
+        if oversized {
+            assert!(
+                source
+                    .notes()
+                    .contains(&damage((at + 27 + 255) as u64, OggFault::VorbisSetup))
+            );
+        } else {
+            assert_eq!(source.notes().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn vorbis_cannot_anchor_after_losing_an_audio_page() {
+    let identification = vorbis(44_100);
+    let setup = vorbis_setup();
+    let mut pages = stream(1, &[&identification, b"\x03vorbis", &setup], 0, &[]);
+    pages[3] = page_of(1, 0, 3, 0, &[&[0]]);
+    let at: usize = pages.iter().map(Vec::len).sum();
+    pages.push(page_of(1, LAST, 5, 500, &[&[0], &[2]]));
+    let source = open(&Clip(pages.concat()));
+    assert_eq!(stored(&source).streams[0].start, None);
+    assert_eq!(only(&source).length, None);
+    assert!(
+        source
+            .notes()
+            .contains(&damage(at as u64, OggFault::Position))
+    );
+}
+
+#[test]
+fn vorbis_priming_packet_cannot_anchor_a_positive_granule() {
+    let identification = vorbis(44_100);
+    let setup = vorbis_setup();
+    let headers: Packets = &[&identification, b"\x03vorbis", &setup];
+    for (position, packets, length) in [
+        (100, &[&[0][..]][..], None),
+        (0, &[&[0][..]][..], Some(span(0, 44_100))),
+        (500, &[&[0][..], &[2][..]][..], Some(span(500, 44_100))),
+    ] {
+        let pages = stream(1, headers, position, packets);
+        let at: usize = pages[..3].iter().map(Vec::len).sum();
+        let source = open(&Clip(pages.concat()));
+        assert_eq!(only(&source).length, length);
+        assert_eq!(stored(&source).streams[0].start, length.map(|_| 0));
+        assert_eq!(
+            source
+                .notes()
+                .contains(&damage(at as u64, OggFault::Position)),
+            length.is_none()
+        );
+    }
+
+    let mut pages = stream(1, headers, 0, &[]);
+    pages[3] = page_of(1, 0, 3, 0, &[&[0]]);
+    pages.push(page_of(1, LAST, 4, 676, &[&[2]]));
+    let source = open(&Clip(pages.concat()));
+    assert_eq!(stored(&source).streams[0].start, Some(100));
+    assert_eq!(only(&source).length, Some(span(576, 44_100)));
+}
+
 /// A first packet of FLAC with blocks of 4096 samples: 44,100 of 16 bits for one channel.
 pub(crate) fn flac() -> Vec<u8> {
     let sizes = [&[0x10, 0, 0x10, 0][..], &[0; 6]].concat();
@@ -574,12 +879,13 @@ pub(crate) fn stream(
 #[test]
 fn what_other_codecs_say() {
     let comment: &[u8] = b"\x03vorbis";
+    let setup = vorbis_setup();
     let cases: [(Packets, u64, Packets, _); 3] = [
         // The first packet of sound makes none.
         (
-            &[&vorbis(44_100), comment, b"\x05vorbis"],
+            &[&vorbis(44_100), comment, &setup],
             1024,
-            &[&[0], &[2]],
+            &[&[2], &[2]],
             (Codec::Vorbis, "vorbis", (44_100.0, 1, None), 1024),
         ),
         (
@@ -646,19 +952,15 @@ fn what_other_codecs_say() {
     }
 }
 
-/// One that is a part of a longer one: how long the packets of Vorbis last is in none of its headers' first bytes, so
-/// nobody can say when the first one starts.
 #[test]
-fn vorbis_and_flac_that_start_later() {
-    for (first, name, most) in [(vorbis(8000), "Vorbis", 1024), (flac(), "FLAC", 2 * 4096)] {
-        let sound: &[u8] = if name == "FLAC" { &[0xFF] } else { &[0] };
-        for (position, is_known) in [(most, true), (most + 1, false)] {
-            let pages = stream(1, &[&first], position, &[sound, sound]);
-            let source = open(&Clip(pages.concat()));
-            let track = only(&source);
-            assert_eq!(track.start.is_some(), is_known, "{name}");
-            assert_eq!(track.length.is_some(), is_known, "{name}");
-        }
+fn flac_that_starts_later() {
+    let most = 2 * 4096;
+    for (position, is_known) in [(most, true), (most + 1, false)] {
+        let pages = stream(1, &[&flac()], position, &[&[0xFF], &[0xFF]]);
+        let source = open(&Clip(pages.concat()));
+        let track = only(&source);
+        assert_eq!(track.start.is_some(), is_known);
+        assert_eq!(track.length.is_some(), is_known);
     }
 }
 
@@ -713,7 +1015,7 @@ fn damaged_headers_of_other_codecs() {
 /// The clocks differ, so what is between their starts is worked out in nanoseconds.
 #[test]
 fn a_stream_that_starts_later_than_one_with_another_clock() {
-    let mut one = stream(1, &[&vorbis(44_100)], 1024, &[&[0], &[0]]);
+    let mut one = stream(1, &[&vorbis(44_100), &vorbis_setup()], 1024, &[&[2], &[2]]);
     let late = 72_000 + 2 * LONG;
     let mut two = stream(2, &[&head(), &tags()], late, &[PACKET, PACKET]);
     let mut pages = vec![one.remove(0), two.remove(0)];
@@ -733,7 +1035,7 @@ fn a_stream_that_starts_later_than_one_with_another_clock() {
 #[test]
 fn several_streams() {
     // Opus that starts half a second after Vorbis does.
-    let mut one = stream(1, &[&vorbis(8000)], 1024, &[&[0], &[0]]);
+    let mut one = stream(1, &[&vorbis(8000), &vorbis_setup()], 1024, &[&[2], &[2]]);
     let late = 24_000 + 2 * LONG;
     let mut two = stream(2, &[&head(), &tags()], late, &[PACKET, PACKET]);
     let mut bone = stream(3, &[b"fishead\0\x04\0"], 0, &[b"fisbone\0"]);
