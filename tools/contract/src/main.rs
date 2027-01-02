@@ -3,6 +3,7 @@
 
 mod assign;
 mod compare;
+mod examples;
 mod history;
 mod model;
 
@@ -19,11 +20,12 @@ fn catalog() -> Result<BTreeMap<String, Snapshot>> {
     let mut roots = BTreeMap::new();
     let mut owners = BTreeMap::new();
     for d in contract_fixture::catalog() {
-        for ty in d
-            .graph
-            .types()
-            .filter(|ty| ty.kind() == published::schema::Kind::Struct)
-        {
+        for ty in d.graph.types().filter(|ty| {
+            matches!(
+                ty.kind(),
+                published::schema::Kind::Struct | published::schema::Kind::Enum(_)
+            )
+        }) {
             let definition = ty.definition();
             if owners
                 .insert(definition.owner(), definition.id())
@@ -49,8 +51,21 @@ fn catalog() -> Result<BTreeMap<String, Snapshot>> {
     Err("enable publisher for check and snapshot".into())
 }
 
+/// Exercise the published inputs before creating any history files.
+fn checked_bytes(s: &Snapshot) -> Result<Vec<u8>> {
+    if let Some(error) = examples::replay(s, s).into_iter().next() {
+        return Err(error.into());
+    }
+
+    // Escaping examples can exceed the history reader budget even when each input fits.
+    let data = s.bytes()?;
+    Snapshot::parse(&data)?;
+    Ok(data)
+}
+
 /// Create a snapshot exclusively. Policy remains an explicit review action.
 fn snapshot(s: &Snapshot) -> Result<Report> {
+    let data = checked_bytes(s)?;
     let dir = Path::new("contracts").join(&s.name);
     for path in [Path::new("contracts"), dir.as_path()] {
         if !path.try_exists()? {
@@ -61,7 +76,6 @@ fn snapshot(s: &Snapshot) -> Result<Report> {
         }
     }
     let path = dir.join(format!("v{}.json", s.version));
-    let data = s.bytes()?;
     let mut file = fs::File::create_new(&path)?;
     file.write_all(&data)?;
     Ok(Report {

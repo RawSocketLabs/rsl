@@ -148,8 +148,31 @@ when JSON is covered.
 
 Changing layouts fails compatibility in both directions. Adding string input
 is compatible. Removing it fails while any supported release promises it.
-CI reports the grammar and meaning as unverified. Keep parser examples and
-rejection tests alongside handwritten `FromStr` implementations.
+
+## Handwritten parser examples
+
+Declare examples beside the parser and register the slice with the host
+publisher in `examples::suite`. The fixture uses a concrete external enum.
+
+```rust
+pub const TARGET_EXAMPLES: &[(&str, Option<Target>)] = &[
+    ("007", Some(Target::Static(7))),
+    ("4294967296", None),
+];
+```
+
+Inputs are string contents. The snapshot stores the independently supplied
+value as an encoded JSON object or null for rejection. The checker quotes
+each input and calls the actual JSON decoder. Accepted inputs must equal
+the decoded expected object. Rejections require a conversion error, so a
+decoder limit cannot satisfy a negative case.
+
+Snapshot creation checks the current examples before writing. Compatibility
+checks replay the draft and every supported release, including examples
+removed from the draft. Update examples in a new version. A missing replay
+reader fails the check while its examples remain supported. These cases
+cover specific inputs only. CI leaves the rest of the grammar unverified.
+This host adapter supports owned, non-generic parser types with `PartialEq`.
 
 ## Adjacent tags, forwarding and input limits
 

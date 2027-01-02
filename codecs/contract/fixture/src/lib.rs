@@ -43,7 +43,7 @@ pub struct Local {
 
 /// Explicit list of typed publication roots for a host exporter.
 #[must_use]
-pub fn catalog() -> [published::Descriptor; 11] {
+pub fn catalog() -> [published::Descriptor; 12] {
     [
         EventContract::descriptor(),
         DelayContract::descriptor(),
@@ -56,6 +56,7 @@ pub fn catalog() -> [published::Descriptor; 11] {
         PayloadContract::descriptor(),
         StatusContract::descriptor(),
         LabelContract::descriptor(),
+        TargetContract::descriptor(),
     ]
 }
 
@@ -225,3 +226,35 @@ pub struct Text<'a> {
 /// The static instantiation describes every borrowed use.
 #[contract(version = 1, scratch)]
 pub type Label = Text<'static>;
+
+/// Both forms select the same payload, but only the keyed object is emitted.
+#[published::contract(version = 1, closed)]
+#[wire::codec(json, external, from_str)]
+#[derive(Debug, PartialEq)]
+pub enum Target {
+    /// Integer in whole hertz.
+    #[variant(id = 3, tag = "frequency")]
+    Static(u32),
+
+    /// Select a preset by number.
+    #[variant(id = 1, tag = "preset")]
+    Preset(u8),
+}
+
+impl core::str::FromStr for Target {
+    type Err = core::num::ParseIntError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        input.parse().map(Self::Static)
+    }
+}
+
+/// Alternate reader inputs and their independently specified meanings.
+/// A missing value requires rejection by the handwritten parser.
+pub const TARGET_EXAMPLES: &[(&str, Option<Target>)] = &[
+    ("7", Some(Target::Static(7))),
+    ("007", Some(Target::Static(7))),
+    ("4294967295", Some(Target::Static(u32::MAX))),
+    ("4294967296", None),
+    ("bad", None),
+];

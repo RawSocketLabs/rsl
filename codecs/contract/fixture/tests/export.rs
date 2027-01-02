@@ -1,5 +1,5 @@
 //! Compare compiled descriptors against actual reader and writer behavior.
-use contract_fixture::{Event, catalog};
+use contract_fixture::{Event, Target, TargetContract, catalog};
 use published::schema::{Kind, Representation, Schema};
 use wire::json::{self, ErrorKind};
 
@@ -274,28 +274,6 @@ fn scratch_borrows_and_escaped_input() {
     assert_eq!(&scratch, b"A&B");
     let text: Text = json::decode(br#"{"name":"abc","detail":"a\nb"}"#).unwrap();
     assert!(matches!(text.detail, std::borrow::Cow::Owned(_)));
-}
-
-/// Both forms select the same payload, but only the keyed object is emitted.
-#[published::contract(version = 1, closed)]
-#[wire::codec(json, external, from_str)]
-#[derive(Debug, PartialEq)]
-enum Target {
-    /// Integer in whole hertz.
-    #[variant(id = 3, tag = "frequency")]
-    Static(u32),
-
-    /// Select a preset by number.
-    #[variant(id = 1, tag = "preset")]
-    Preset(u8),
-}
-
-impl core::str::FromStr for Target {
-    type Err = core::num::ParseIntError;
-
-    fn from_str(input: &str) -> Result<Self, Self::Err> {
-        input.parse().map(Self::Static)
-    }
 }
 
 #[test]

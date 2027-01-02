@@ -19,12 +19,21 @@ pub(crate) fn check(
     draft: &Snapshot,
     notices: &mut Vec<String>,
 ) -> Vec<String> {
-    let mut errors = Vec::new();
+    let mut errors = crate::examples::replay(draft, draft);
     for node in &draft.nodes {
         if node.external.is_some_and(|layout| layout.from_str) {
+            let coverage = node.examples.as_ref().map_or_else(
+                || "grammar and meaning unverified".to_owned(),
+                |cases| {
+                    format!(
+                        "{} examples checked, remaining grammar and meaning unverified",
+                        cases.len()
+                    )
+                },
+            );
             notices.push(format!(
-                "{} {}: FromStr grammar and meaning unverified",
-                draft.name, node.owner
+                "{}: FromStr {coverage}",
+                crate::examples::label(draft, &node.owner)
             ));
         }
     }
@@ -43,6 +52,9 @@ pub(crate) fn check(
         previous = ids;
     }
     for old in history.values().filter(|s| supported.contains(&s.version)) {
+        if old != draft {
+            errors.extend(crate::examples::replay(old, draft));
+        }
         if old.nodes[0].json.0.is_some() && draft.nodes[0].json.0.is_none() {
             errors.push(format!(
                 "{} v{} -> v{}: JSON coverage removed",

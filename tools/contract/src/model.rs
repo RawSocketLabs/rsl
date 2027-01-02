@@ -148,6 +148,9 @@ pub(crate) struct Node {
     /// Absent for adjacent tags, non-enums and logical-only publications.
     pub external: Option<External>,
 
+    /// Frozen alternate inputs, omitted on graphs without parser examples.
+    pub examples: Option<Vec<crate::examples::Example>>,
+
     /// Additional logical kinds, absent for original graph nodes.
     pub kind: Option<String>,
 
@@ -250,6 +253,7 @@ impl Node {
             length: None,
             unknown: None,
             external: None,
+            examples: None,
             kind: None,
             minimum: None,
             arguments: vec![],
@@ -290,6 +294,10 @@ fn set_mapping(ty: Type<'_>, node: &mut Node) -> Result<()> {
             node.external = Some(External {
                 from_str: *from_str,
             });
+            #[cfg(feature = "publisher")]
+            if *from_str {
+                node.examples = crate::examples::export(ty)?;
+            }
             tags
         }
         _ => return Err(format!("{} needs a JSON mapping", ty.name()).into()),
@@ -521,6 +529,18 @@ impl Snapshot {
                     || n.unknown.as_deref() != Some("closed"))
             {
                 return Err("external tags require a closed JSON enum".into());
+            }
+            if let Some(cases) = &n.examples {
+                let mut inputs = BTreeSet::new();
+                if !n.external.is_some_and(|e| e.from_str)
+                    || cases.is_empty()
+                    || cases.iter().any(|c| {
+                        !inputs.insert(&c.input)
+                            || c.expected.0.as_ref().is_some_and(|v| !v.starts_with('{'))
+                    })
+                {
+                    return Err("invalid FromStr examples".into());
+                }
             }
             if let Some(policy) = n.unknown.as_deref() {
                 if n.owner.is_empty()
