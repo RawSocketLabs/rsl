@@ -16,4 +16,4 @@ pub use codec_macros::codec;
 
 #[doc(hidden)]
 #[cfg(feature = "derive")]
-pub use codec_macros::__JsonMapping;
+pub use codec_macros::{__ExternalJson, __JsonMapping};

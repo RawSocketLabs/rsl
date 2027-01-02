@@ -1,0 +1,18 @@
+error: duplicate JSON tag
+ --> tests/ui/external.rs:6:5
+  |
+6 | /     #[variant(tag = "Value")]
+7 | |     Other(bool),
+  | |_______________^
+
+error: external variants require one unnamed payload and no unknown fallback
+  --> tests/ui/external.rs:12:5
+   |
+12 |     Ready,
+   |     ^^^^^
+
+error: external JSON enum schemas are not yet supported
+  --> tests/ui/external.rs:17:6
+   |
+17 | enum UnsupportedSchema {
+   |      ^^^^^^^^^^^^^^^^^

@@ -29,6 +29,27 @@ pub fn derive(input: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Require a concrete enum with a supported tag layout.
+fn validate_enum(input: &DeriveInput) -> Result<()> {
+    if input
+        .attrs
+        .iter()
+        .any(|a| a.path().is_ident("__schema_json") && matches!(a.meta, syn::Meta::List(_)))
+    {
+        return Err(Error::new_spanned(
+            &input.ident,
+            "external JSON enum schemas are not yet supported",
+        ));
+    }
+    if !input.generics.params.is_empty() {
+        return Err(Error::new_spanned(
+            &input.generics,
+            "expected concrete enum",
+        ));
+    }
+    Ok(())
+}
+
 fn expand(mut input: DeriveInput) -> Result<Tokens> {
     let mut path = None;
     let mut json = false;
@@ -231,12 +252,7 @@ fn enumeration(
     owner: Option<LitStr>,
     json: bool,
 ) -> Result<Tokens> {
-    if !input.generics.params.is_empty() {
-        return Err(Error::new_spanned(
-            &input.generics,
-            "expected concrete enum",
-        ));
-    }
+    validate_enum(input)?;
     let name = &input.ident;
     let label = name.unraw().to_string();
     let owner = owner.map_or_else(|| label.clone(), |s| s.value());

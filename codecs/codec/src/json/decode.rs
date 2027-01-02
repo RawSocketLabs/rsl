@@ -216,6 +216,25 @@ impl<'de> Decoder<'de, '_> {
         })
     }
 
+    /// Parse one JSON string with its target type's [`FromStr`](core::str::FromStr).
+    /// Unescaped text is borrowed. Parsing does not consume another value slot.
+    ///
+    /// # Errors
+    /// Reports malformed strings directly and keeps the typed conversion error
+    /// at the opening quote, available through [`DecodeError::cause`].
+    pub fn parse<T: core::str::FromStr>(self) -> Result<T, DecodeError>
+    where
+        T::Err: core::error::Error + Send + Sync + 'static,
+    {
+        self.read(|reader| {
+            let offset = reader.pos;
+            reader.string(false)?.parse().map_err(|error| DecodeError {
+                offset,
+                kind: ErrorKind::Conversion(super::Cause(super::Shared::new(error))),
+            })
+        })
+    }
+
     /// Read a string, borrowing unescaped input.
     ///
     /// # Errors
@@ -294,6 +313,29 @@ impl<'de> Decoder<'de, '_> {
                 object.status?;
                 Ok(value)
             })
+        })
+    }
+
+    /// Generated external enums select one recognized member, even for null payloads.
+    #[doc(hidden)]
+    pub fn external<T>(
+        self,
+        select: impl Fn(&str) -> Option<fn(Decoder<'de, '_>) -> Result<T, DecodeError>>,
+    ) -> Result<T, DecodeError> {
+        const EXPECTED: ErrorKind = ErrorKind::Expected("exactly one recognized variant");
+        self.object(|object| {
+            let mut selected = None;
+            object.each(|key, value| {
+                let Some(decode) = select(key) else {
+                    return value.skip();
+                };
+                if selected.is_some() {
+                    return Err(value.reader.error(EXPECTED));
+                }
+                selected = Some(decode(value)?);
+                Ok(())
+            })?;
+            selected.ok_or_else(|| object.reader.error(EXPECTED))
         })
     }
 

@@ -444,6 +444,37 @@ fn type_mismatch_is_distinct_from_invalid_syntax() {
 mod generated {
     use codec::{codec, json};
 
+    /// A null payload still selects one variant.
+    #[codec(json, external)]
+    #[derive(Debug, PartialEq)]
+    enum Choice {
+        /// Default key comes from the Rust variant.
+        Number(Option<u32>),
+
+        /// Wire key independent of the variant name.
+        #[variant(tag = "flag")]
+        Flag(bool),
+    }
+
+    #[test]
+    fn external_keys_select_exactly_one_payload() {
+        let value = json::decode::<Choice>(br#"{"Number":null}"#).unwrap();
+        assert_eq!(value, Choice::Number(None));
+        assert_eq!(json::encode(&value).unwrap(), br#"{"Number":null}"#);
+        assert_eq!(
+            json::decode::<Choice>(br#"{"fl\u0061g":true}"#).unwrap(),
+            Choice::Flag(true)
+        );
+        for input in [
+            r#"{"Number":null,"flag":false}"#,
+            r#"{"flag":false,"Number":null}"#,
+            r#""flag""#,
+            r#"{"Flag":true}"#,
+        ] {
+            assert!(json::decode::<Choice>(input.as_bytes()).is_err(), "{input}");
+        }
+    }
+
     /// Same fields as the bnb compatibility fixture.
     #[codec(json)]
     struct Heartbeat {

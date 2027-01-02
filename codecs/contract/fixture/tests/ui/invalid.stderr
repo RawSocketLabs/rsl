@@ -22,7 +22,7 @@ error: unsupported or conflicting JSON option
 25 |     #[json(required, default = 3)]
    |                      ^^^^^^^
 
-error: expected json or via = unsigned
+error: expected json, external, from_str or via = unsigned
   --> tests/ui/invalid.rs:29:9
    |
 29 | #[codec(msgpack)]

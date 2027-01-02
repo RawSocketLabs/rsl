@@ -7,7 +7,10 @@ use quote::{format_ident, quote};
 use std::collections::BTreeSet;
 use syn::{DeriveInput, Error, LitInt, LitStr, Result, ext::IdentExt};
 
-/// Generate JSON read and write implementations for a named struct.
+/// Generate JSON readers and writers for records and enums.
+/// `#[codec(json, external)]` maps each single-payload variant to an object key.
+/// Exactly one declared key is required. Other members are validated and skipped.
+/// Add `from_str` to also accept strings via `FromStr` without changing output.
 #[proc_macro_attribute]
 pub fn codec(args: TokenStream, input: TokenStream) -> TokenStream {
     expand(args, input)
@@ -153,23 +156,45 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
     let mut item = declaration(input)?;
     let mut via = None;
     let mut json_format = false;
+    let mut external = false;
+    let mut from_str = false;
     syn::parse::Parser::parse(
         syn::meta::parser(|m| {
             if m.path.is_ident("json") && !json_format {
                 json_format = true;
+            } else if m.path.is_ident("external") && !external {
+                external = true;
+            } else if m.path.is_ident("from_str") && !from_str {
+                from_str = true;
             } else if m.path.is_ident("via") && via.is_none() {
                 via = Some(m.value()?.parse::<syn::Ident>()?);
             } else {
-                return Err(m.error("expected json or via = unsigned"));
+                return Err(m.error("expected json, external, from_str or via = unsigned"));
             }
             Ok(())
         }),
         args,
     )?;
+    if (external || from_str)
+        && !(json_format && external && via.is_none() && matches!(item.data, syn::Data::Enum(_)))
+    {
+        return Err(Error::new_spanned(
+            &item.ident,
+            "expected #[codec(json, external)] on an enum, optionally with from_str",
+        ));
+    }
     if !json_format && via.is_none() {
         return Err(Error::new_spanned(&item.ident, "expected a codec"));
     }
     let rt = macro_support::runtime("codec")?;
+    if external {
+        // A derive sees variant attributes after Rust has expanded cfg_attr.
+        item.attrs
+            .push(syn::parse_quote!(#[derive(#rt::__ExternalJson)]));
+        item.attrs
+            .push(syn::parse_quote!(#[__schema_json(#from_str)]));
+        return Ok(quote!(#item));
+    }
     // Register metadata even when Schema is imported under an alias or absent.
     item.attrs
         .push(syn::parse_quote!(#[derive(#rt::__JsonMapping)]));
@@ -202,6 +227,11 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
     if let syn::Data::Enum(data) = &item.data {
         return enumeration(&item, data, &rt, &json);
     }
+    record(item, &json)
+}
+
+/// Generate object fields and format-specific bounds for a named record.
+fn record(mut item: DeriveInput, json: &Tokens) -> Result<Tokens> {
     let concrete = item.generics.params.is_empty();
     let Generated {
         checks,
@@ -209,7 +239,7 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
         reads,
         writes,
         init,
-    } = fields(&mut item, &json, concrete)?;
+    } = fields(&mut item, json, concrete)?;
     let ty = &item.ident;
     let check = concrete.then(|| quote!(const _: () = <#ty as #json::Encode>::CHECK_FIELDS;));
     let mut write = item.generics.clone();
@@ -256,6 +286,76 @@ fn expand(args: TokenStream, input: TokenStream) -> Result<Tokens> {
 #[proc_macro_derive(__JsonMapping, attributes(__schema_json, variant, unknown, field))]
 pub fn mapping(_: TokenStream) -> TokenStream {
     TokenStream::new()
+}
+
+/// Expand external tags after conditional variant attributes have resolved.
+#[doc(hidden)]
+#[proc_macro_derive(__ExternalJson, attributes(__schema_json, variant, unknown, field))]
+pub fn external(input: TokenStream) -> TokenStream {
+    let item = syn::parse_macro_input!(input as DeriveInput);
+    external_enum(&item)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Generate a single-pass key dispatch for externally tagged newtype variants.
+fn external_enum(item: &DeriveInput) -> Result<Tokens> {
+    let syn::Data::Enum(data) = &item.data else {
+        return Err(Error::new_spanned(item, "expected an enum"));
+    };
+    let from_str = item
+        .attrs
+        .iter()
+        .find(|a| a.path().is_ident("__schema_json"))
+        .ok_or_else(|| Error::new_spanned(item, "use #[codec(json, external)]"))?
+        .parse_args::<syn::LitBool>()?
+        .value;
+    if !item.generics.params.is_empty() {
+        return Err(Error::new_spanned(
+            &item.generics,
+            "use a concrete enum payload type",
+        ));
+    }
+    let rt = macro_support::runtime("codec")?;
+    let json = quote!(#rt::json);
+    let name = &item.ident;
+    let mut tags = BTreeSet::new();
+    let mut writes = Tokens::new();
+    let mut reads = Tokens::new();
+    for variant in &data.variants {
+        let meta = macro_support::variant(variant)?;
+        if meta.unknown.is_some() || !matches!(variant.fields, syn::Fields::Unnamed(_)) {
+            return Err(Error::new_spanned(
+                variant,
+                "external variants require one unnamed payload and no unknown fallback",
+            ));
+        }
+        let id = &variant.ident;
+        let tag = meta.tag;
+        if !tags.insert(tag.clone()) {
+            return Err(Error::new_spanned(variant, "duplicate JSON tag"));
+        }
+        writes.extend(quote!(Self::#id(value)=>out.object(|o|o.field(#tag,value)),));
+        reads.extend(quote!(#tag=>::core::option::Option::Some(|value| #json::Decode::decode(value).map(Self::#id)),));
+    }
+    let text = from_str.then(|| {
+        quote!(if input.starts_string() {
+            return input.parse();
+        })
+    });
+    Ok(quote! {
+        impl #json::Encode for #name {
+            fn encode(&self,out:#json::Encoder<'_>)->::core::result::Result<(),#json::EncodeError>{
+                match self {#writes}
+            }
+        }
+        impl<'__codec_de> #json::Decode<'__codec_de> for #name {
+            fn decode(input:#json::Decoder<'__codec_de,'_>)->::core::result::Result<Self,#json::DecodeError>{
+                #text
+                input.external(|tag| match tag { #reads _ => ::core::option::Option::None })
+            }
+        }
+    })
 }
 
 /// Code fragments assembled in field order.
