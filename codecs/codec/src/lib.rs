@@ -18,6 +18,24 @@ pub mod json;
 #[cfg(feature = "derive")]
 pub use codec_macros::codec;
 
+/// ```
+/// use codec::Cases;
+///
+/// struct Hertz(u64);
+/// impl Hertz {
+///     const fn new(value: u64) -> Self { Self(value) }
+///
+///     #[codec::cases(Self::new)]
+///     const CASES: Cases<Self> = Cases::new()
+///         .accept(12_500, 12_500)
+///         .accept_canonical("12.5khz", 12_500, "12500")
+///         .reject("0.1hz");
+/// }
+/// assert_eq!(Hertz::CASES.as_slice().len(), 4);
+/// ```
+#[cfg(feature = "derive")]
+pub use codec_macros::cases;
+
 #[doc(hidden)]
 #[cfg(feature = "derive")]
 pub use codec_macros::{__ExternalJson, __JsonMapping};
