@@ -219,7 +219,7 @@ impl Task {
             } => {
                 args.push("extract".into());
                 bounds(args, *time);
-                tracks.arguments(args, false)?;
+                tracks.arguments(args, None)?;
                 if *elementary {
                     args.push("--elementary".into());
                 }
@@ -233,7 +233,7 @@ impl Task {
             } => {
                 args.push("hls".into());
                 bounds(args, *time);
-                tracks.arguments(args, false)?;
+                tracks.arguments(args, None)?;
                 duration(args, "--segment-duration", Some(*segment_duration));
                 if *mpeg_ts {
                     args.push("--mpeg-ts".into());
@@ -244,7 +244,7 @@ impl Task {
                 segment_duration,
             } => {
                 args.push("dash".into());
-                tracks.arguments(args, false)?;
+                tracks.arguments(args, None)?;
                 duration(args, "--segment-duration", Some(*segment_duration));
             }
             Self::Audio {
@@ -262,6 +262,7 @@ impl Task {
                 track,
                 codec,
                 copy_audio,
+                copy_subtitles,
                 width,
                 quantizer,
                 key_interval,
@@ -269,7 +270,7 @@ impl Task {
             } => {
                 args.push("convert".into());
                 bounds(args, *time);
-                codec.arguments(args, copy_audio.as_ref())?;
+                codec.arguments(args, copy_audio.as_ref(), copy_subtitles.as_ref())?;
                 number(args, "--track", *track);
                 number(args, "--width", *width);
                 number(args, "--quantizer", Some(*quantizer));
@@ -304,32 +305,43 @@ impl Video {
         self,
         args: &mut Vec<String>,
         copy_audio: Option<&Selection>,
+        copy_subtitles: Option<&Selection>,
     ) -> Result<(), Box<dyn Error>> {
-        if let Some(tracks) = copy_audio {
-            args.extend(["--video".into(), self.name().into()]);
-            args.extend(["--audio".into(), "copy".into()]);
-            tracks.arguments(args, true)?;
+        let option = if copy_audio.is_some() || copy_subtitles.is_some() {
+            "--video"
         } else {
-            args.extend(["--video-only".into(), self.name().into()]);
+            "--video-only"
+        };
+        args.extend([option.into(), self.name().into()]);
+        for (tracks, mode, number_option) in [
+            (copy_audio, "--audio", "--audio-track"),
+            (copy_subtitles, "--subtitle", "--subtitle-track"),
+        ] {
+            if let Some(tracks) = tracks {
+                args.extend([mode.into(), "copy".into()]);
+                tracks.arguments(args, Some(number_option))?;
+            }
         }
         Ok(())
     }
 }
 
 impl Selection {
-    fn arguments(&self, args: &mut Vec<String>, copy: bool) -> Result<(), Box<dyn Error>> {
+    fn arguments(&self, args: &mut Vec<String>, copy: Option<&str>) -> Result<(), Box<dyn Error>> {
         match self {
             Self::All => {}
             Self::Numbers(tracks) => {
                 if tracks.is_empty() {
                     return Err("the saved track list is empty".into());
                 }
-                let option = if copy { "--audio-track" } else { "--track" };
+                let option = copy.unwrap_or("--track");
                 for track in tracks {
                     number(args, option, Some(*track));
                 }
             }
-            _ if copy => return Err("copy_audio needs all or a list of track numbers".into()),
+            _ if copy.is_some() => {
+                return Err("copied tracks need all or a list of track numbers".into());
+            }
             Self::Audio => args.push("--audio".into()),
             Self::Video => args.push("--video".into()),
             Self::Subtitles => args.push("--subtitles".into()),

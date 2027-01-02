@@ -9,7 +9,7 @@ use media_types::{Edit, Packet, Packing, Payload, Span};
 use super::Header;
 use super::lane::Lane;
 use crate::exact::Exact;
-use crate::{Caveat, Codec, ErrorKind, Hidden, Kind};
+use crate::{Caveat, Codec, ErrorKind, Hidden, Kind, Refusal};
 
 /// What is changed about packets so that a cut does not go through any. Many players get those wrong.
 #[derive(Clone, Copy)]
@@ -114,6 +114,9 @@ pub(super) struct Take<'a> {
 
     /// When the first is on, if those after it that are on before it are left out.
     earliest: Option<i64>,
+
+    /// End tick of the last subtitle sample when cut through a cue.
+    subtitle_end: Option<i64>,
 }
 
 impl<'a> Take<'a> {
@@ -182,6 +185,7 @@ impl<'a> Take<'a> {
             fitting,
             keyless,
             earliest: None,
+            subtitle_end: None,
         }
     }
 
@@ -376,6 +380,26 @@ impl<'a> Take<'a> {
         }
     }
 
+    /// Shorten the last cue for players that ignore the end of an edit.
+    pub(super) fn clip_subtitle_end(&mut self) -> Result<(), ErrorKind> {
+        let Some(length) = self.edits.last().and_then(Edit::length) else {
+            return Ok(());
+        };
+        let clock = self.lane.clock();
+        let ticks = Exact::of_span(length).and_then(|length| length.whole_ticks_of(clock));
+        let end = self
+            .edits
+            .last()
+            .and_then(Edit::start)
+            .zip(ticks)
+            .and_then(|(start, ticks)| start.checked_add(ticks))
+            .ok_or_else(|| {
+                ErrorKind::refused(Some(self.lane.described.index), Refusal::SubtitleTiming)
+            })?;
+        self.subtitle_end = Some(end);
+        Ok(())
+    }
+
     pub(super) fn packets(&self) -> impl Iterator<Item = Packet> + use<'a> {
         let packets = self.lane.packets().enumerate().skip(self.range.start);
         let fitting = self.fitting;
@@ -391,8 +415,15 @@ impl<'a> Take<'a> {
         });
         let all = self.earliest.map(|_| self.lane.all.clone());
         let first = self.range.start;
+        let subtitle_end = self.subtitle_end;
         Self::without_earlier(packets, self.earliest, move |n| {
             all.as_ref().is_none_or(|all| all.is_visible(first + n))
+        })
+        .map(move |mut packet| {
+            if let Some((end, (at, duration))) = subtitle_end.zip(packet.dts.zip(packet.duration)) {
+                packet.duration = Some(duration.min(end.saturating_sub(at).max(0).unsigned_abs()));
+            }
+            packet
         })
     }
 

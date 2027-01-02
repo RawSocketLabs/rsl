@@ -7,7 +7,7 @@ use media::{Codec, Container, ErrorKind, Kind, Refusal, Stored};
 use media_h264::{Sets, Setup, Units};
 
 use crate::clip::{Clip, atom};
-use crate::movie::{Movie, Strip};
+use crate::movie::{Movie, Sample, Strip};
 use crate::plan::Folder;
 
 const MP4: Container = Container::Mp4 { fragments: None };
@@ -732,6 +732,128 @@ fn copied_audio_matches_a_separate_remux_including_preroll_and_edits() {
             );
         }
     }
+}
+
+/// One cue between clear samples, with a terminal zero-duration clear.
+fn timed_text(code: [u8; 4]) -> Strip {
+    let mut entry = vec![0; 38];
+    entry[7] = 1;
+    entry[31] = 1;
+    entry[33] = 16;
+    entry[34..].fill(255);
+    entry.extend(atom(*b"ftab", b"\0\x01\0\x01\x05Arial"));
+    let samples = [
+        (20, &b"\0\0"[..]),
+        (70, &b"\0\x03cue"[..]),
+        (30, &b"\0\0"[..]),
+        (0, &b"\0\0"[..]),
+    ]
+    .map(|(duration, body)| Sample {
+        duration,
+        shift: 0,
+        is_key: true,
+        body: body.to_vec(),
+    });
+    let mut strip = Strip::new(*b"text", atom(code, &entry), 1_000, samples.to_vec())
+        .with_edits(&[[10, u32::MAX, 0x1_0000], [115, 5, 0x1_0000]]);
+    strip.name = "English";
+    strip
+}
+
+#[test]
+fn video_copy_preserves_timed_text_edits_and_bytes_beside_audio() {
+    let clip = Movie::new(1000, [timed_text(*b"tx3g"), variable(), Strip::pcm(7_680)]).clip();
+    let source = media::spool(&clip.0[..]).unwrap();
+    let Stored::Mp4(original) = source.stored() else {
+        panic!()
+    };
+    let plan = source
+        .h264()
+        .copy_audio()
+        .copy_subtitles()
+        .plan_as(MP4)
+        .unwrap();
+    assert_eq!(plan.tracks(), &[1, 0, 2]);
+    let mut output = Vec::new();
+    plan.write(&mut output).unwrap();
+    let reopened = media::spool(&output[..]).unwrap();
+    let Stored::Mp4(made) = reopened.stored() else {
+        panic!()
+    };
+    assert_eq!(made.tracks[1].enabled, original.tracks[0].enabled);
+    assert_eq!(made.tracks[1].id, original.tracks[0].id);
+    assert_eq!(
+        made.tracks[1].entries[0].bytes,
+        original.tracks[0].entries[0].bytes
+    );
+    compare_edits(&made.tracks[1], &original.tracks[0]);
+    assert_eq!(
+        audio_packets(made, 1, &output),
+        audio_packets(original, 0, &clip.0)
+    );
+    // The muxer can regroup PCM bytes into differently sized chunks.
+    let pcm = |movie, bytes| {
+        audio_packets(movie, 2, bytes)
+            .into_iter()
+            .flat_map(|(_, data)| data)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pcm(made, &output), pcm(original, &clip.0));
+}
+
+#[test]
+fn a_timed_text_cut_clips_the_visible_cue_on_the_video_clock() {
+    let clip = Movie::new(1000, [variable(), timed_text(*b"tx3g")]).clip();
+    let source = media::spool(&clip.0[..]).unwrap();
+    let range = Duration::from_millis(40)..Duration::from_millis(80);
+    let plan = source
+        .range(range)
+        .av1()
+        .copy_subtitles()
+        .plan_as(MP4)
+        .unwrap();
+    let mut output = Vec::new();
+    plan.write(&mut output).unwrap();
+    let reopened = media::spool(&output[..]).unwrap();
+    let Stored::Mp4(movie) = reopened.stored() else {
+        panic!()
+    };
+    assert_eq!(
+        movie.samples[1].packets().last().unwrap().duration,
+        Some(40)
+    );
+    let subtitles = reopened
+        .keep([1])
+        .subtitles_as(media::SubtitleFormat::SubRip)
+        .unwrap();
+    let mut text = Vec::new();
+    subtitles.write(&mut text).unwrap();
+    assert_eq!(
+        String::from_utf8(text).unwrap(),
+        "1\n00:00:00,000 --> 00:00:00,040\ncue\n\n"
+    );
+}
+
+#[test]
+fn selected_subtitles_require_supported_entries_and_an_unfragmented_destination() {
+    let clip = Movie::new(1000, [variable(), timed_text(*b"wvtt")]).clip();
+    let source = media::spool(&clip.0[..]).unwrap();
+    let job = source.h264().copy_subtitles();
+    assert!(matches!(
+        job.plan_as(MP4).unwrap_err().kind,
+        ErrorKind::Refused {
+            track: Some(1),
+            reason: Refusal::SubtitleCopy,
+        }
+    ));
+    assert!(matches!(
+        job.plan_as(Container::Mp4 {
+            fragments: Some(Duration::from_secs(1))
+        })
+        .unwrap_err()
+        .kind,
+        ErrorKind::SubtitleCopyContainer
+    ));
 }
 
 #[test]
