@@ -1050,12 +1050,16 @@ fn images_in_the_container_of_mp4() {
     };
     let image = [atom(*b"meta", &[0; 4]), atom(*b"mdat", &[7; 50])].concat();
     for brand in [
-        b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1", b"avis",
+        b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1", b"avis",
     ] {
         let kind = open(brand, &image).expect_err("no video").kind;
         assert!(matches!(kind, ErrorKind::Heif), "{brand:?}: {kind:?}");
         let said = "this HEIF image format is unsupported";
         assert_eq!(kind.to_string(), said);
+    }
+    for brand in [b"heic", b"heix"] {
+        let kind = open(brand, &image).expect_err("no primary item").kind;
+        assert!(matches!(kind, ErrorKind::Heic(_)), "{brand:?}: {kind:?}");
     }
     let kind = open(b"isom", &image).expect_err("no video").kind;
     assert!(matches!(kind, ErrorKind::NoTrackList(_)), "{kind:?}");
@@ -1224,4 +1228,109 @@ fn avif_primary_can_use_idat_and_rotation() {
     assert_eq!(source.images()[0].turn, Turn::ThreeQuarters);
     let plan = take(source.thumbnail().height(16)).expect("rotated thumbnail");
     assert_eq!((plan.width(), plan.height()), (12, 16));
+}
+
+#[test]
+fn heic_primary_is_a_trackless_rotated_image() {
+    let clip = Clip::load("heic-primary-ramp.heic");
+    let photo = Photo::of(&clip.0);
+    let source = &photo.source;
+    assert_eq!(source.format(), Format::Heic);
+    assert_eq!(source.tracks(), []);
+    assert_eq!(source.length(), None);
+    let [still] = source.images() else {
+        panic!("expected one primary image");
+    };
+    assert_eq!(
+        (
+            still.codec,
+            still.width,
+            still.height,
+            still.bits,
+            still.turn
+        ),
+        (Codec::H265, 50, 34, 8, Turn::ThreeQuarters)
+    );
+    let plan = take(photo.shot()).expect("rotated primary image");
+    let (size, rotated) = pixels(plan.bytes());
+    assert_eq!(size, (34, 50));
+    assert_eq!(plan.shown(), Shown::Image);
+
+    let clip = clip.patch(b"irot\x01", b"irot\0");
+    let photo = Photo::of(&clip.0);
+    let plan = take(photo.shot()).expect("unrotated primary image");
+    let (size, original) = pixels(plan.bytes());
+    assert_eq!(size, (50, 34));
+    assert_ne!(original[0], original[49]);
+    for y in 0..50 {
+        for x in 0..34 {
+            assert_eq!(rotated[y * 34 + x], original[x * 50 + 49 - y]);
+        }
+    }
+}
+
+#[test]
+fn heic_primary_uses_container_color() {
+    let clip = Clip::load("heic-primary-ramp.heic")
+        .patch(b"nclx\0\x01\0\x0d\0\x01\0", b"nclx\0\x09\0\x12\0\x09\0");
+    let photo = Photo::of(&clip.0);
+    let plan = take(photo.shot().width(17)).expect("HLG thumbnail");
+    assert_eq!(&plan.bytes()[16..25], b"\0\0\0\x11\0\0\0\x19\x10");
+    assert_eq!(&plan.bytes()[33..45], b"\0\0\0\x04cICP\x09\x12\0\x01");
+}
+
+#[test]
+fn heic_refuses_malformed_or_unsupported_primary_items() {
+    let clip = || Clip::load("heic-primary-ramp.heic");
+    clip()
+        .patch(b"colrnclx", b"testnclx")
+        .open()
+        .expect("an unknown optional property is ignored");
+    for (before, after, reason) in [
+        (
+            &b"hvc1Ramp"[..],
+            &b"gridRamp"[..],
+            "primary item must be a visible, unprotected hvc1 image",
+        ),
+        (
+            b"\0\0\0\x32\0\0\0\x22",
+            b"\0\0\0\x38\0\0\0\x22",
+            "spatial extents do not match the HEVC picture",
+        ),
+        (
+            b"hvcC\x01",
+            b"hvcC\x02",
+            "invalid or unsupported HEVC image configuration",
+        ),
+        (
+            b"\xfd\xf8\xf8",
+            b"\xfd\xf9\xf8",
+            "invalid or unsupported HEVC image configuration",
+        ),
+        (
+            b"mdat\0",
+            b"mdat\x01",
+            "expected one independently coded output picture",
+        ),
+        (b"irot\x01", b"test\x01", "unknown essential image property"),
+        (
+            b"irot\x01",
+            b"imir\x01",
+            "unsupported image transformation, layering or auxiliary property",
+        ),
+        (
+            b"colrnclx",
+            b"colrprof",
+            "unsupported image color description",
+        ),
+    ] {
+        let error = clip()
+            .patch(before, after)
+            .open()
+            .expect_err("unsupported HEIC");
+        assert!(
+            matches!(error.kind, ErrorKind::Heic(message) if message == reason),
+            "{error}"
+        );
+    }
 }

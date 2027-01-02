@@ -99,7 +99,7 @@ pub enum ErrorKind {
 
     /// It does not start as any file does that this crate reads.
     #[error(
-        "it is not an MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC, WAV, JPEG, PNG or AVIF file"
+        "it is not an MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC, WAV, JPEG, PNG, AVIF or HEIC file"
     )]
     UnknownFormat,
 
@@ -110,6 +110,10 @@ pub enum ErrorKind {
     /// An AVIF still has malformed metadata or uses an unsupported layout.
     #[error("AVIF: {0}")]
     Avif(&'static str),
+
+    /// A HEIC still has malformed metadata or uses an unsupported layout.
+    #[error("HEIC: {0}")]
+    Heic(&'static str),
 
     /// It is an image with more bytes than are read.
     #[error("an image of {} is too large", Bytes(*bytes))]
@@ -279,7 +283,7 @@ pub enum ErrorKind {
         Format::MpegTs => "MPEG-TS supports inspection and elementary stream extraction only",
         Format::Ogg => "from Ogg, use audio conversion to make a new file",
         Format::Wav => "from WAV, only audio conversion is supported",
-        Format::Jpeg | Format::Png | Format::Avif => "from an image, only .png and .jpg can be made, as a thumbnail",
+        Format::Jpeg | Format::Png | Format::Avif | Format::Heic => "from an image, only .png and .jpg can be made, as a thumbnail",
     })]
     OtherFormat(Format),
 
@@ -740,6 +744,10 @@ pub enum Refusal {
     /// An AVIF primary item cannot be rendered.
     #[error("AVIF: {0}")]
     AvifItem(&'static str),
+
+    /// A HEIC primary item cannot be rendered.
+    #[error("HEIC: {0}")]
+    HeicItem(&'static str),
 
     /// Its H.264 can't be decoded.
     #[error(transparent)]

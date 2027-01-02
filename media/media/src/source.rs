@@ -142,6 +142,9 @@ pub enum Stored {
 
     /// The primary image of an AVIF still.
     Avif(Still),
+
+    /// A primary HEVC still item.
+    Heic(Still),
 }
 
 /// What kind of file it is.
@@ -186,6 +189,9 @@ pub enum Format {
 
     /// AVIF still image.
     Avif,
+
+    /// HEVC Image File Format still.
+    Heic,
 }
 
 impl fmt::Display for Format {
@@ -202,6 +208,7 @@ impl fmt::Display for Format {
             Self::Jpeg => "JPEG",
             Self::Png => "PNG",
             Self::Avif => "AVIF",
+            Self::Heic => "HEIC",
         })
     }
 }
@@ -250,6 +257,9 @@ impl Source {
         } else if crate::avif::signature(&input.bytes) {
             let still = crate::avif::describe(Still::file(&mut input)?)?;
             (Stored::Avif(still), Coverage::Whole)
+        } else if crate::heic::signature(&input.bytes) {
+            let still = crate::heic::describe(Still::file(&mut input)?)?;
+            (Stored::Heic(still), Coverage::Whole)
         } else if input.len < Self::SMALLEST {
             return Err(ErrorKind::UnknownFormat);
         } else {
@@ -268,12 +278,12 @@ impl Source {
             Stored::Wav(stored) => vec![stored.describe()],
             Stored::MpegTs(stored) => stored.describe(),
             Stored::Ogg(stored) => stored.describe(),
-            Stored::Jpeg(_) | Stored::Png(_) | Stored::Avif(_) => Vec::new(),
+            Stored::Jpeg(_) | Stored::Png(_) | Stored::Avif(_) | Stored::Heic(_) => Vec::new(),
         };
         let images = match &stored {
             Stored::Jpeg(stored) => vec![Still::of_jpeg(stored)],
             Stored::Png(stored) => vec![Still::of_png(stored)],
-            Stored::Avif(still) => vec![still.clone()],
+            Stored::Avif(still) | Stored::Heic(still) => vec![still.clone()],
             _ => Vec::new(),
         };
         let length = match &stored {
@@ -281,7 +291,11 @@ impl Source {
             Stored::Matroska(stored) => stored.length(),
             Stored::Ogg(_) => Ogg::length(&tracks),
             Stored::Flac(_) | Stored::Wav(_) => tracks.first().and_then(|track| track.length),
-            Stored::MpegTs(_) | Stored::Jpeg(_) | Stored::Png(_) | Stored::Avif(_) => None,
+            Stored::MpegTs(_)
+            | Stored::Jpeg(_)
+            | Stored::Png(_)
+            | Stored::Avif(_)
+            | Stored::Heic(_) => None,
         };
         Ok(Self {
             origin,
@@ -359,6 +373,7 @@ impl Source {
             Stored::Jpeg(_) => Format::Jpeg,
             Stored::Png(_) => Format::Png,
             Stored::Avif(_) => Format::Avif,
+            Stored::Heic(_) => Format::Heic,
         }
     }
 

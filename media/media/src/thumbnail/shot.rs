@@ -286,7 +286,8 @@ impl Shot<'_> {
             | Stored::Ogg(_)
             | Stored::Jpeg(_)
             | Stored::Png(_)
-            | Stored::Avif(_) => return Err(ErrorKind::NoTrackOf(Kind::Video)),
+            | Stored::Avif(_)
+            | Stored::Heic(_) => return Err(ErrorKind::NoTrackOf(Kind::Video)),
         };
         let decoded = taken.decoded;
 

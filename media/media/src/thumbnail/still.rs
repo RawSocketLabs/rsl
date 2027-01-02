@@ -80,8 +80,11 @@ impl Decoded {
                 let profile = info.profile.as_deref().map(Color::of_profile);
                 Ok(Self::new(image.picture, image.is_damaged, [profile, None]))
             }
-            Stored::Avif(_) => {
-                let (picture, color) = crate::avif::decode(file, MOST)?;
+            Stored::Avif(_) | Stored::Heic(_) => {
+                let (picture, color) = match stored {
+                    Stored::Heic(_) => crate::heic::decode(file, MOST)?,
+                    _ => crate::avif::decode(file, MOST)?,
+                };
                 Ok(Self {
                     picture,
                     color,
