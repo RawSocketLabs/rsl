@@ -12,12 +12,14 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
+wire = { workspace = true, features = ["json", "derive"], optional = true }
 thiserror = { workspace = true }
 winnow = { workspace = true }
 serde = { workspace = true, optional = true }
 
 [features]
 default = []
+codec = ["dep:wire"]
 serde = ["dep:serde"]
 
 [dev-dependencies]

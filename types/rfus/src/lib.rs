@@ -42,6 +42,23 @@
 //! bare integer values, without unit suffixes. [`FrequencyRange`] displays as
 //! `lower,upper`.
 //!
+//! # JSON codec
+//!
+//! The optional `codec` feature lets [`Hertz`], [`FrequencyHz`], and [`SampleRateSps`]
+//! read unsigned JSON integers or unit strings independently of Serde. They
+//! write integers in whole hertz or samples per second.
+//! [`FrequencyRange`] reads a range string or an object with `lower` and `upper`
+//! frequencies and writes the object in whole hertz. [`FrequencyRanges`] reads
+//! and writes a non-empty array in input order.
+//!
+//! ```
+//! # #[cfg(feature = "codec")] {
+//! use wire::json;
+//! let bandwidth = json::decode::<rfus::Hertz>(br#""12.5khz""#).unwrap();
+//! assert_eq!(json::encode(&bandwidth).unwrap(), b"12500");
+//! # }
+//! ```
+//!
 //! # Serde
 //!
 //! With the `serde` feature enabled, scalar quantities deserialize from either
@@ -65,6 +82,9 @@
 //! assert_eq!(range.canonical(), "400000000,520000000");
 //! assert!(matches!(target, ScanTarget::Ranges(_)));
 //! ```
+
+#[cfg(feature = "codec")]
+mod codec_impl;
 
 mod error;
 mod parser;

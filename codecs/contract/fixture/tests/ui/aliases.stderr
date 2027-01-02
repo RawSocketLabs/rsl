@@ -1,0 +1,5 @@
+error: place #[contract(...)] above #[codec(json)]
+ --> tests/ui/aliases.rs:7:8
+  |
+7 | struct Reversed {
+  |        ^^^^^^^^

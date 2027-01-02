@@ -1,0 +1,22 @@
+[package]
+name = "schema"
+version = "0.1.0"
+description = "Inspect logical Rust types independently of wire formats"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = ["derive"]
+derive = ["dep:schema-macros"]
+
+[dependencies]
+schema-macros = { workspace = true, optional = true }
+
+[dev-dependencies]
+trybuild.workspace = true
+
+[lints]
+workspace = true

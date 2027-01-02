@@ -1,0 +1,25 @@
+[package]
+name = "codec"
+version = "0.1.0"
+description = "Format-specific value encoders and decoders"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+std = []
+json = ["dep:base64"]
+derive = ["dep:codec-macros"]
+
+[dependencies]
+base64 = { workspace = true, features = ["alloc"], optional = true }
+codec-macros = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

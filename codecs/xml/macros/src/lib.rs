@@ -45,6 +45,7 @@ fn expand(args: Tokens, item: Tokens) -> Result<Tokens> {
     let (identity, rank, decode) = match &mut input.data {
         Data::Struct(s) => {
             let fields = fields::parse(&mut s.fields)?;
+            inspect_fields(&input.attrs, &mut s.fields, &fields);
             for f in &fields {
                 f.bounds(&x, &mut enc, &mut dec);
             }
@@ -322,5 +323,38 @@ fn encode_methods(vis: &syn::Visibility, x: &Tokens) -> Tokens {
                 #vis fn to_bytes(&self)->::core::result::Result<#x::__private::Vec<u8>,#x::EncodeError>{#x::to_vec(self)}
                 #[doc="Encode an XML string.\n\n# Errors\nPropagates XML encoding failures."]
                 #vis fn to_xml(&self)->::core::result::Result<#x::__private::String,#x::EncodeError>{#x::XmlEncode::to_xml(self)}
+    }
+}
+
+/// Pass resolved locations only to types requesting schema inspection.
+fn inspect_fields(attrs: &[syn::Attribute], shape: &mut Fields, fields: &[fields::Field]) {
+    let inspect = attrs
+        .iter()
+        .filter(|a| a.path().is_ident("derive"))
+        .any(|a| {
+            a.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
+            )
+            .is_ok_and(|paths| {
+                paths
+                    .iter()
+                    .any(|p| p.segments.last().is_some_and(|s| s.ident == "Schema"))
+            })
+        });
+    if inspect {
+        for (field, mapping) in shape.iter_mut().zip(fields) {
+            if mapping.opts.skip_read && mapping.opts.skip_write {
+                continue;
+            }
+            let location = match mapping.opts.kind {
+                Kind::Child => quote!(Child),
+                Kind::Attribute => quote!(Attribute),
+                Kind::Element => quote!(Element),
+                Kind::Text => quote!(Text),
+                Kind::Wrapped => quote!(Wrapped),
+                Kind::Flatten => quote!(Flatten),
+            };
+            field.attrs.push(parse_quote!(#[__schema_xml(#location)]));
+        }
     }
 }

@@ -431,3 +431,260 @@ mod serde_formats {
         }
     }
 }
+
+#[cfg(feature = "codec")]
+mod codec {
+    use wire::json;
+
+    use super::{
+        FrequencyHz, FrequencyRange, FrequencyRanges, Hertz, ParseUnitError, SampleRateSps,
+        ScanTarget,
+    };
+
+    #[test]
+    fn targets_write_one_key_for_compact_and_structured_input() {
+        let single = r#"{"static_frequency":450000000}"#;
+        let ranges = r#"{"ranges":[{"lower":1,"upper":2},{"lower":3,"upper":4}]}"#;
+        for (input, expected) in [
+            (r#""450m""#, single),
+            (
+                r#"{"extra":[true],"static_frequency":"450m","note":null}"#,
+                single,
+            ),
+            (r#""1-2;3-4""#, ranges),
+            (r#"{"ranges":["1-2",{"lower":3,"upper":4}]}"#, ranges),
+        ] {
+            let target = json::decode::<ScanTarget>(input.as_bytes()).unwrap();
+            let output = json::encode(&target).unwrap();
+            assert_eq!(output, expected.as_bytes());
+            assert_eq!(json::decode::<ScanTarget>(&output).unwrap(), target);
+            #[cfg(feature = "serde")]
+            {
+                assert_eq!(serde_json::from_str::<ScanTarget>(input).unwrap(), target);
+                assert_eq!(serde_json::to_vec(&target).unwrap(), output);
+            }
+        }
+    }
+
+    #[test]
+    fn targets_reject_missing_ambiguous_and_invalid_payloads() {
+        for input in [
+            "450000000",
+            "{}",
+            r#"{"extra":1}"#,
+            r#"{"ranges":null}"#,
+            r#"{"static_frequency":7,"ranges":["1-2"]}"#,
+            r#"{"ranges":["1-2"],"static_frequency":7}"#,
+            r#"{"static_frequency":null,"ranges":["1-2"]}"#,
+            r#"{"static_frequency":7,"ranges":null}"#,
+            r#"{"static_frequency":"bad","ranges":["1-2"]}"#,
+            r#"{"static_frequency":7,"static_frequency":8}"#,
+            r#"{"static_frequency":7,"extra":{"x":1,"x":2}}"#,
+        ] {
+            assert!(
+                json::decode::<ScanTarget>(input.as_bytes()).is_err(),
+                "{input}"
+            );
+        }
+        let err = json::decode::<ScanTarget>(br#"{"ranges":[]}"#).unwrap_err();
+        assert_eq!(err.offset, 10);
+        assert_eq!(
+            err.cause::<ParseUnitError>(),
+            Some(&ParseUnitError::EmptyRanges)
+        );
+    }
+
+    #[test]
+    fn mixed_ranges_write_integer_endpoints_in_input_order() {
+        let input = br#"["3m-4m",{"upper":2000000,"extra":[true],"lower":"1 MHz"}]"#;
+        let ranges = json::decode::<FrequencyRanges>(input).unwrap();
+        let output = json::encode(&ranges).unwrap();
+        assert_eq!(
+            output,
+            br#"[{"lower":3000000,"upper":4000000},{"lower":1000000,"upper":2000000}]"#
+        );
+        assert_eq!(json::decode::<FrequencyRanges>(&output).unwrap(), ranges);
+        #[cfg(feature = "serde")]
+        {
+            assert_eq!(
+                serde_json::from_slice::<FrequencyRanges>(input).unwrap(),
+                ranges
+            );
+            assert_eq!(serde_json::to_vec(&ranges).unwrap(), output);
+        }
+    }
+
+    #[test]
+    fn range_requires_a_string_or_two_named_endpoints() {
+        for input in [
+            "[1,2]",
+            "null",
+            r#""2m-1m""#,
+            r#"{"lower":1}"#,
+            r#"{"upper":2}"#,
+            r#"{"lower":null,"upper":2}"#,
+            r#"{"lower":1,"upper":1}"#,
+            r#"{"lower":1,"lower":2,"upper":3}"#,
+            r#"{"lower":1,"upper":"#,
+        ] {
+            assert!(
+                json::decode::<FrequencyRange>(input.as_bytes()).is_err(),
+                "{input}"
+            );
+            #[cfg(feature = "serde")]
+            assert!(
+                serde_json::from_str::<FrequencyRange>(input).is_err(),
+                "{input}"
+            );
+        }
+        assert!(
+            json::decode::<FrequencyRange>(br#"{"lower":1,"upper":2,"extra":{"x":1,"x":2}}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn range_constructor_errors_retain_their_token_offsets() {
+        let empty = json::decode::<FrequencyRanges>(b" []").unwrap_err();
+        assert_eq!(empty.offset, 1);
+        assert_eq!(
+            empty.cause::<ParseUnitError>(),
+            Some(&ParseUnitError::EmptyRanges)
+        );
+        let invalid =
+            json::decode::<FrequencyRanges>(br#"["1-2", {"lower":4,"upper":3}]"#).unwrap_err();
+        assert_eq!(invalid.offset, 8);
+        assert_eq!(
+            invalid.cause::<ParseUnitError>(),
+            Some(&ParseUnitError::InvalidRange { lower: 4, upper: 3 })
+        );
+    }
+
+    #[test]
+    fn frequencies_use_the_full_u64_range() {
+        for (input, hz) in [
+            ("0", 0),
+            (r#""450.5 MHz""#, 450_500_000),
+            ("4294967296", 4_294_967_296),
+            ("18446744073709551615", u64::MAX),
+        ] {
+            let value = json::decode::<FrequencyHz>(input.as_bytes()).unwrap();
+            assert_eq!(value, FrequencyHz::new(hz));
+            let output = json::encode(&value).unwrap();
+            assert_eq!(output, hz.to_string().as_bytes());
+            #[cfg(feature = "serde")]
+            {
+                assert_eq!(serde_json::from_str::<FrequencyHz>(input).unwrap(), value);
+                assert_eq!(serde_json::to_vec(&value).unwrap(), output);
+            }
+        }
+        for input in ["18446744073709551616", r#""2 MS/s""#, r#""0.1hz""#, "-1"] {
+            assert!(
+                json::decode::<FrequencyHz>(input.as_bytes()).is_err(),
+                "{input}"
+            );
+            #[cfg(feature = "serde")]
+            assert!(
+                serde_json::from_str::<FrequencyHz>(input).is_err(),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn sample_rates_check_both_input_forms_against_u32() {
+        for (input, sps) in [
+            ("0", 0),
+            (r#""2 MS/s""#, 2_000_000),
+            (r#""2 MHz""#, 2_000_000),
+            ("4294967295", u32::MAX),
+            (r#""4294967295 S/s""#, u32::MAX),
+        ] {
+            let value = json::decode::<SampleRateSps>(input.as_bytes()).unwrap();
+            assert_eq!(value, SampleRateSps::new(sps));
+            let output = json::encode(&value).unwrap();
+            assert_eq!(output, sps.to_string().as_bytes());
+            #[cfg(feature = "serde")]
+            {
+                assert_eq!(serde_json::from_str::<SampleRateSps>(input).unwrap(), value);
+                assert_eq!(serde_json::to_vec(&value).unwrap(), output);
+            }
+        }
+        for input in [
+            "4294967296",
+            r#""4294967296 S/s""#,
+            r#""2 rpm""#,
+            r#""0.1 S/s""#,
+            "-1",
+        ] {
+            assert!(
+                json::decode::<SampleRateSps>(input.as_bytes()).is_err(),
+                "{input}"
+            );
+            #[cfg(feature = "serde")]
+            assert!(
+                serde_json::from_str::<SampleRateSps>(input).is_err(),
+                "{input}"
+            );
+        }
+        let error = json::decode::<SampleRateSps>(br#""4294967296 S/s""#).unwrap_err();
+        assert!(matches!(
+            error.cause::<ParseUnitError>(),
+            Some(ParseUnitError::OutOfRange { .. })
+        ));
+    }
+
+    #[test]
+    fn hertz_reads_numbers_and_units_and_writes_whole_hertz() {
+        for (input, hz) in [
+            ("0", 0),
+            ("12500", 12_500),
+            (r#" "12.5khz" "#, 12_500),
+            (r#""12.5\u006bhz""#, 12_500),
+            ("18446744073709551615", u64::MAX),
+        ] {
+            let value = json::decode::<Hertz>(input.as_bytes()).unwrap();
+            assert_eq!(value, Hertz::new(hz));
+            let output = json::encode(&value).unwrap();
+            assert_eq!(output, hz.to_string().as_bytes());
+
+            #[cfg(feature = "serde")]
+            {
+                assert_eq!(serde_json::from_str::<Hertz>(input).unwrap(), value);
+                assert_eq!(serde_json::to_vec(&value).unwrap(), output);
+            }
+        }
+    }
+
+    #[test]
+    fn hertz_rejects_invalid_json_and_unrepresentable_quantities() {
+        for input in [
+            "",
+            "\"",
+            "-1",
+            "1.5",
+            "null",
+            "true",
+            "[]",
+            "1 2",
+            "18446744073709551616",
+            r#""1msps""#,
+            r#""0.1hz""#,
+            r#""12\q""#,
+        ] {
+            assert!(json::decode::<Hertz>(input.as_bytes()).is_err(), "{input}");
+            #[cfg(feature = "serde")]
+            assert!(serde_json::from_str::<Hertz>(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn nested_unit_error_identifies_the_original_token() {
+        let error = json::decode::<Vec<Hertz>>(br#"[1, "0.1hz"]"#).unwrap_err();
+        assert_eq!(error.offset, 4);
+        assert!(matches!(
+            error.cause::<ParseUnitError>(),
+            Some(ParseUnitError::NonInteger(_))
+        ));
+    }
+}

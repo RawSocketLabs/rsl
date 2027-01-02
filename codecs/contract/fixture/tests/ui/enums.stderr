@@ -1,0 +1,40 @@
+error: choose closed or an explicit unknown fallback
+ --> tests/ui/enums.rs:6:6
+  |
+6 | enum Implicit {
+  |      ^^^^^^^^
+
+error: published variants require #[variant(id = ...)]
+  --> tests/ui/enums.rs:14:5
+   |
+14 |     Ready,
+   |     ^^^^^
+
+error: duplicate variant ID
+  --> tests/ui/enums.rs:22:5
+   |
+22 | /     #[variant(id = 1)]
+23 | |     Waiting,
+   | |___________^
+
+error[E0277]: the trait bound `Duplicate: Schema` is not satisfied
+  --> tests/ui/enums.rs:19:6
+   |
+19 | enum Duplicate {
+   |      ^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Schema` is not implemented for `Duplicate`
+  --> tests/ui/enums.rs:19:1
+   |
+19 | enum Duplicate {
+   | ^^^^^^^^^^^^^^
+   = help: the following other types implement trait `Schema`:
+             &'static str
+             ()
+             Cow<'static, str>
+             Option<T>
+             String
+             Vec<T>
+             [T; N]
+             u128
+           and $N others

@@ -54,6 +54,31 @@ These convenience functions return primitives when the domain type is not needed
 `parse_frequency_hz`, `parse_hertz_u32`, `parse_sample_rate_sps`, `parse_frequency_range`, and
 `parse_frequency_ranges`.
 
+## JSON codec
+
+Enable `codec` to read unsigned integers or strings using each scalar’s `FromStr` parser.
+Writers always emit the integer form.
+
+| Type | String input | Integer input and output |
+| --- | --- | --- |
+| `Hertz` | `"12.5khz"` | `12500` |
+| `FrequencyHz` | `"450.5 MHz"` | `450500000` |
+| `SampleRateSps` | `"2 MS/s"` | `2000000` |
+
+Frequencies and bandwidths fit `u64`. Sample rates must fit `u32` in either form.
+
+`FrequencyRange` accepts `"1m-2m"` or `{"lower":"1 MHz","upper":2000000}` and
+writes `{"lower":1000000,"upper":2000000}`. The lower endpoint must be smaller.
+`FrequencyRanges` accepts a non-empty array of either form and preserves order.
+
+`ScanTarget` accepts compact strings such as `"450m"` and `"1m-2m;3m-4m"`.
+It also reads and writes objects with exactly one recognized key, either
+`{"static_frequency":450000000}` or `{"ranges":[{"lower":1,"upper":2}]}`.
+Unrelated fields are validated and skipped. Unlike the Serde reader, the codec
+rejects both recognized keys together, even when one is null.
+
+The workspace names the `codec` dependency `wire`, so callers use `wire::json`.
+
 ## Serde
 
 With the `serde` feature, `FrequencyHz`, `Hertz`, and `SampleRateSps` serialize as integers.

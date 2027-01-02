@@ -57,7 +57,7 @@ class ProfileTests(unittest.TestCase):
                 self.assertEqual(plan["fuzz"], [])
 
     def test_optional_clients_and_loaders_are_in_routine_coverage(self):
-        for name in ("rtltcp", "rsl-ebpf"):
+        for name in ("codec", "rtltcp", "rsl-ebpf"):
             with self.subTest(name=name):
                 parts = workspace_parts({"packages": [name], "full": False})
                 self.assertIn(["cargo", "test", "-p", name, "--all-features"], parts["extra"])

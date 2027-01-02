@@ -22,10 +22,20 @@ members = [
     "pki/x509",
     "pki/validation",
     "codecs/btf",
+    "codecs/codec",
+    "codecs/contract/fixture",
+    "tools/contract",
+    "codecs/contract",
+    "codecs/contract/macros",
+    "codecs/codec/macros",
+    "codecs/macro-support",
     "codecs/compression",
     "codecs/error-correction",
     "codecs/xml",
     "codecs/xml/macros",
+    "codecs/schema",
+    "codecs/schema/macros",
+    "codecs/schema/fixture",
     # audio and video: packets and track timing, containers, and the library over them
     "media/picture",
     "media/types",
@@ -157,6 +167,14 @@ bnb = { package = "bitsandbytes", path = "codecs/bitsandbytes/bnb", version = "0
 protocol-wire-builders = { path = "protocols/wire-builders", version = "0.1.0" }
 bnb-macros = { package = "bitsandbytes-macros", path = "codecs/bitsandbytes/bnb-macros", version = "=0.13.0" }
 xml = { path = "codecs/xml", version = "0.1.0", default-features = false }
+macro-support = { path = "codecs/macro-support", version = "0.1.0" }
+codec-macros = { path = "codecs/codec/macros", version = "=0.1.0" }
+contract-macros = { path = "codecs/contract/macros", version = "=0.1.0" }
+published = { package = "contract", path = "codecs/contract", version = "0.1.0" }
+contract-fixture = { path = "codecs/contract/fixture", version = "0.1.0" }
+wire = { package = "codec", path = "codecs/codec", version = "0.1.0" }
+logical-schema = { package = "schema", path = "codecs/schema", version = "0.1.0", default-features = false }
+schema-macros = { path = "codecs/schema/macros", version = "=0.1.0" }
 media = { path = "media/media", version = "0.1.0" }
 media-av1 = { path = "media/codecs/av1", version = "0.1.0" }
 media-flac = { path = "media/codecs/flac", version = "0.1.0" }
@@ -256,6 +274,7 @@ proc-macro-crate = "3"
 trybuild = "1.0"
 proptest = "1"
 tempfile = "3"
+toml_edit = { version = "0.25.17", default-features = false, features = ["parse"] }
 criterion = "0.8"
 # Another DEFLATE for the tests of compression to compare with.
 flate2 = "1.1"

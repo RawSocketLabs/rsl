@@ -653,6 +653,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "codec"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "codec-macros",
+ "serde_json",
+]
+
+[[package]]
+name = "codec-macros"
+version = "0.1.0"
+dependencies = [
+ "macro-support",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -728,6 +747,49 @@ name = "const-oid"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
+
+[[package]]
+name = "contract"
+version = "0.1.0"
+dependencies = [
+ "contract-macros",
+ "schema",
+]
+
+[[package]]
+name = "contract-cli"
+version = "0.1.0"
+dependencies = [
+ "codec",
+ "contract",
+ "contract-fixture",
+ "macro-support",
+ "proc-macro2",
+ "syn 3.0.9",
+ "tempfile",
+ "toml_edit",
+]
+
+[[package]]
+name = "contract-fixture"
+version = "0.1.0"
+dependencies = [
+ "bitsandbytes",
+ "codec",
+ "contract",
+ "trybuild",
+ "xml",
+]
+
+[[package]]
+name = "contract-macros"
+version = "0.1.0"
+dependencies = [
+ "macro-support",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
 
 [[package]]
 name = "convert_case"
@@ -2286,6 +2348,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "baee0bbc17ce759db233beb01648088061bf678383130602a298e6998eedb2d8"
 
 [[package]]
+name = "macro-support"
+version = "0.1.0"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3632,6 +3704,7 @@ dependencies = [
 name = "rfus"
 version = "0.1.0"
 dependencies = [
+ "codec",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3927,6 +4000,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9cb23c424d8ee841bb4d813677ca237e2a610067d594fec130f87d6093495ab5"
 dependencies = [
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "schema"
+version = "0.1.0"
+dependencies = [
+ "schema-macros",
+ "trybuild",
+]
+
+[[package]]
+name = "schema-fixture"
+version = "0.1.0"
+dependencies = [
+ "codec",
+ "schema",
+]
+
+[[package]]
+name = "schema-macros"
+version = "0.1.0"
+dependencies = [
+ "macro-support",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
 ]
 
 [[package]]

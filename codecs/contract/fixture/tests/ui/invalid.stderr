@@ -1,0 +1,29 @@
+error: place #[contract(...)] above #[codec(json)]
+ --> tests/ui/invalid.rs:5:1
+  |
+5 | #[contract(version = 1)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: published fields require #[field(id = ...)]
+  --> tests/ui/invalid.rs:13:5
+   |
+13 |     id: u32,
+   |     ^^^^^^^
+
+error: duplicate JSON key
+  --> tests/ui/invalid.rs:19:19
+   |
+19 |     #[json(name = "id")]
+   |                   ^^^^
+
+error: unsupported or conflicting JSON option
+  --> tests/ui/invalid.rs:25:22
+   |
+25 |     #[json(required, default = 3)]
+   |                      ^^^^^^^
+
+error: expected json, external, from_str or via = unsigned
+  --> tests/ui/invalid.rs:29:9
+   |
+29 | #[codec(msgpack)]
+   |         ^^^^^^^
