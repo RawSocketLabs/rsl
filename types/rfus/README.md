@@ -56,8 +56,10 @@ These convenience functions return primitives when the domain type is not needed
 
 ## JSON codec
 
-Enable `codec` to read unsigned integers or strings using each scalar’s `FromStr` parser.
-Writers always emit the integer form.
+Enable `codec` to read unsigned integers through each scalar’s `From` conversion
+and unit strings through `FromStr`. Writers always emit the integer form.
+The lossless conversions between each scalar and its backing integer are
+available with or without the codec feature.
 
 | Type | String input | Integer input and output |
 | --- | --- | --- |

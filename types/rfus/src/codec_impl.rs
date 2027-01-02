@@ -1,32 +1,7 @@
-//! JSON for RF scalars and ranges, with unit strings accepted on input.
+//! JSON for validated frequency ranges and lists of ranges.
 use wire::json::{Decode, DecodeError, Decoder, Encode, EncodeError, Encoder};
 
-use crate::{FrequencyHz, FrequencyRange, FrequencyRanges, Hertz, ParseUnitError, SampleRateSps};
-
-/// Use the constructor's integer width for numbers and the unit's own grammar for strings.
-macro_rules! scalar {
-    ($unit:ty, $raw:ty, $get:ident) => {
-        impl Encode for $unit {
-            fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {
-                self.$get().encode(out)
-            }
-        }
-
-        impl<'de> Decode<'de> for $unit {
-            fn decode(input: Decoder<'de, '_>) -> Result<Self, DecodeError> {
-                if input.starts_string() {
-                    input.parse()
-                } else {
-                    <$raw>::decode(input).map(Self::new)
-                }
-            }
-        }
-    };
-}
-
-scalar!(Hertz, u64, hz);
-scalar!(FrequencyHz, u64, hz);
-scalar!(SampleRateSps, u32, sps);
+use crate::{FrequencyHz, FrequencyRange, FrequencyRanges, ParseUnitError};
 
 impl Encode for FrequencyRange {
     fn encode(&self, out: Encoder<'_>) -> Result<(), EncodeError> {

@@ -442,6 +442,38 @@ mod codec {
     };
 
     #[test]
+    fn registered_scalar_cases_match_the_json_codecs() {
+        fn check<T: wire::JsonParser>() {
+            let parser = T::PARSER;
+            let cases = (parser.freeze)().unwrap();
+            let mut number = false;
+            let mut string = false;
+            for case in cases {
+                match case {
+                    wire::Case::Accept(input, expected) => {
+                        number |= matches!(input, wire::Input::Number(_));
+                        string |= matches!(input, wire::Input::String(_));
+                        (parser.verify)(input, Some(&expected)).unwrap();
+                    }
+                    wire::Case::Reject(input) => (parser.verify)(input, None).unwrap(),
+                    wire::Case::Canonical(input, output) => {
+                        (parser.canonical)(input, output).unwrap();
+                    }
+                }
+            }
+            assert!(
+                number && string,
+                "missing input form for {}",
+                std::any::type_name::<T>()
+            );
+        }
+
+        check::<Hertz>();
+        check::<FrequencyHz>();
+        check::<SampleRateSps>();
+    }
+
+    #[test]
     fn targets_write_one_key_for_compact_and_structured_input() {
         let single = r#"{"static_frequency":450000000}"#;
         let ranges = r#"{"ranges":[{"lower":1,"upper":2},{"lower":3,"upper":4}]}"#;
