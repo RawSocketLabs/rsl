@@ -224,7 +224,9 @@ fn parser_examples(policy: &Policy, rt: &Tokens, ty: &syn::Ident) -> Result<Toke
             [#rt::schema::Representation::JsonExternal { from_str: true, .. }]
         ), "examples require #[codec(json, external, from_str)]");
         ::core::option::Option::Some(#rt::ParserExamples {
-            freeze: || #rt::ParserExamples::encode::<#ty, _>(#path, #wire::json::encode),
+            freeze: || #rt::ParserExamples::encode::<#ty, _>(
+                ::core::convert::AsRef::as_ref(&#path), #wire::json::encode,
+            ),
             canonical: |input, output| {
                 let bytes = #wire::json::encode(input).map_err(|_| "could not encode example")?;
                 let value = #wire::json::decode::<#ty>(&bytes).map_err(|_| "expected acceptance")?;

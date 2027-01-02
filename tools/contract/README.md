@@ -151,12 +151,12 @@ is compatible. Removing it fails while any supported release promises it.
 
 ## Handwritten parser examples
 
-Point `examples` at a typed slice on the enum declaration. Include the
+Point `examples` at a constant list or a typed slice. Include the
 enum's descriptor in the publisher catalog as usual. The CLI discovers
 its examples for both root and nested uses, regardless of catalog order.
 
 ```rust
-use contract::{Example, accept, canonical, contract, reject};
+use contract::{Examples, contract};
 
 #[contract(version = 2, closed, examples = TARGET_EXAMPLES)]
 #[codec(json, external, from_str)]
@@ -169,12 +169,19 @@ pub enum Target {
 }
 
 // The handwritten FromStr implementation is unchanged.
-const TARGET_EXAMPLES: &[Example<Target>] = &[
-    accept("007", Target::Static(7)),
-    canonical("007", r#"{"frequency":7}"#),
-    reject("4294967296"),
-];
+const TARGET_EXAMPLES: Examples<Target> = Examples::new()
+    .accept("7", Target::Static(7))
+    .accept_canonical("007", Target::Static(7), r#"{"frequency":7}"#)
+    .accept("4294967295", Target::Static(u32::MAX))
+    .reject("4294967296")
+    .reject("bad");
 ```
+
+The builder is the finished list. It stores 16 checks inline by default.
+Use `Examples<Target, 32>` for a larger capacity. Exceeding capacity in a
+constant fails compilation. The paired call uses two slots and produces
+the same snapshot as separate `accept` and `canonical` calls in that order.
+Existing `&[Example<Target>]` slices still work.
 
 Inputs are string contents. The snapshot stores the independently supplied
 value as an encoded JSON object or null for rejection. The checker quotes

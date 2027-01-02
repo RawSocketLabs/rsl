@@ -81,6 +81,109 @@ pub const fn canonical<T>(input: &'static str, output: &'static str) -> Example<
     Example::Canonical(input, output)
 }
 
+/// A fixed-capacity list of parser checks, ready to use in `#[contract]`.
+///
+/// Capacity counts checks. An accepted value and its canonical output use two.
+/// Exceeding capacity in a constant fails compilation.
+///
+/// ```
+/// use contract::{Examples, accept, canonical};
+///
+/// const CASES: Examples<u32, 2> = Examples::new()
+///     .accept_canonical("007", 7, r#"{"count":7}"#);
+/// assert_eq!(CASES.as_slice(), &[accept("007", 7), canonical("007", r#"{"count":7}"#)]);
+/// ```
+///
+/// ```compile_fail
+/// use contract::Examples;
+/// const TOO_SMALL: Examples<u32, 1> = Examples::new()
+///     .accept_canonical("007", 7, r#"{"count":7}"#);
+/// ```
+#[must_use]
+pub struct Examples<T, const N: usize = 16> {
+    /// Only the initialized prefix is exposed. Remaining slots hold empty rejections.
+    cases: [Example<T>; N],
+
+    /// Number of checks in declaration order.
+    len: usize,
+}
+
+impl<T, const N: usize> Examples<T, N> {
+    /// Start an empty list without allocating or requiring `T: Copy`.
+    pub const fn new() -> Self {
+        Self {
+            cases: [const { reject("") }; N],
+            len: 0,
+        }
+    }
+
+    const fn push(mut self, case: Example<T>) -> Self {
+        assert!(self.len < N, "contract example capacity exceeded");
+
+        // Rust 1.85 cannot drop a generic Example<T> in const evaluation.
+        // This slot always holds reject(""), so there is no payload to drop.
+        let empty = core::mem::replace(&mut self.cases[self.len], case);
+        core::mem::forget(empty);
+        self.len += 1;
+        self
+    }
+
+    /// Require the decoded value to equal `expected`.
+    ///
+    /// # Panics
+    /// Panics if the list is full.
+    pub const fn accept(self, input: &'static str, expected: T) -> Self {
+        self.push(accept(input, expected))
+    }
+
+    /// Require the parser to reject the input.
+    ///
+    /// # Panics
+    /// Panics if the list is full.
+    pub const fn reject(self, input: &'static str) -> Self {
+        self.push(reject(input))
+    }
+
+    /// Require exact writer bytes after decoding the input.
+    ///
+    /// # Panics
+    /// Panics if the list is full.
+    pub const fn canonical(self, input: &'static str, output: &'static str) -> Self {
+        self.push(canonical(input, output))
+    }
+
+    /// Check both the decoded value and the exact bytes emitted for this input.
+    ///
+    /// # Panics
+    /// Panics if fewer than two slots remain.
+    pub const fn accept_canonical(
+        self,
+        input: &'static str,
+        expected: T,
+        output: &'static str,
+    ) -> Self {
+        self.accept(input, expected).canonical(input, output)
+    }
+
+    /// Borrow the declared checks in order.
+    #[must_use]
+    pub const fn as_slice(&self) -> &[Example<T>] {
+        self.cases.split_at(self.len).0
+    }
+}
+
+impl<T, const N: usize> Default for Examples<T, N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T, const N: usize> AsRef<[Example<T>]> for Examples<T, N> {
+    fn as_ref(&self) -> &[Example<T>] {
+        self.as_slice()
+    }
+}
+
 /// A frozen example with the accepted value encoded as a JSON object.
 pub type ParserExample = Example<String>;
 
