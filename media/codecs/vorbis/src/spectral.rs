@@ -32,6 +32,11 @@ pub(crate) struct Book {
 }
 
 impl Book {
+    /// Whether this book can decode residue vectors.
+    pub(crate) fn has_lookup(&self) -> bool {
+        self.lookup.is_some()
+    }
+
     pub(crate) fn new(lengths: &[u8], dimensions: usize, lookup: Option<Lookup>) -> Option<Self> {
         let mut tree = vec![Node::default()];
         // The available branches are the right siblings of previously assigned paths.

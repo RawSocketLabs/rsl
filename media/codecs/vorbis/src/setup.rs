@@ -92,6 +92,12 @@ impl Modes {
         for _ in 0..residues {
             let residue = residue(&mut bits, books)?;
             if let Some(tables) = &mut tables {
+                // §8.5: every stage book must support vector lookup.
+                for book in residue.stages.iter().flatten().flatten() {
+                    if !tables.books[*book].has_lookup() {
+                        return None;
+                    }
+                }
                 tables.residues.push(residue);
             }
         }

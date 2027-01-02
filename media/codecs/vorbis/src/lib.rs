@@ -119,12 +119,13 @@ impl Decoder {
                 Some(floor) => floors.push(floor),
                 None if bits.exhausted() => {
                     // §4.3.2: a truncated floor packet contributes silence to every channel.
-                    floors.clear();
-                    floors.resize_with(self.channels, Vec::new);
-                    break;
+                    return Some(self.silent_block(half));
                 }
                 None => return None,
             }
+        }
+        if floors.iter().all(Vec::is_empty) {
+            return Some(self.silent_block(half));
         }
         let mut used: Vec<_> = floors.iter().map(|floor| !floor.is_empty()).collect();
         for &(magnitude, angle) in &mapping.coupling {
@@ -189,6 +190,16 @@ impl Decoder {
         self.previous = next;
         Some(output)
     }
+
+    /// Emits the preceding overlap against a zero block and retains a zero tail.
+    fn silent_block(&mut self, half: usize) -> Vec<Vec<f64>> {
+        let mut output =
+            core::mem::replace(&mut self.previous, vec![vec![0.0; half]; self.channels]);
+        for channel in &mut output {
+            channel.resize(usize::midpoint(channel.len(), half), 0.0);
+        }
+        output
+    }
 }
 
 /// Uncouples the magnitude and angle channels in reverse mapping order.
@@ -208,3 +219,6 @@ fn inverse_coupling(coupling: &[(usize, usize)], spectrum: &mut [Vec<f64>]) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
