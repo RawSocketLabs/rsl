@@ -15,7 +15,7 @@ use crate::with_causes;
 /// Make a picture of a video, or a smaller copy of an image
 ///
 /// Takes a picture of AV1, H.264, H.265 (HEVC), VP9 or Motion JPEG video in MP4, QuickTime, Matroska or WebM files.
-/// It also reads JPEG and PNG images. The new file is PNG or JPEG, as its name says.
+/// It also reads JPEG, PNG and AVIF stills. The new file is PNG or JPEG, as its name says.
 /// PNG keeps transparency from PNG images and VP9 video in WebM or Matroska. JPEG puts white behind the picture.
 /// For PQ and HLG sources, use PNG to keep HDR in 16 bits.
 /// The picture is turned and cropped as players show it, its pixels are square, and it is

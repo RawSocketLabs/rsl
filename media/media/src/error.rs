@@ -99,13 +99,17 @@ pub enum ErrorKind {
 
     /// It does not start as any file does that this crate reads.
     #[error(
-        "it is not an MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC, WAV, JPEG or PNG file"
+        "it is not an MP4, QuickTime, Matroska, WebM, MPEG-TS, Ogg, FLAC, WAV, JPEG, PNG or AVIF file"
     )]
     UnknownFormat,
 
     /// It is an image as phones and some web pages have them, in the container that MP4 has too.
-    #[error("it is an image in HEIF, as HEIC and AVIF files are, and those can't be read yet")]
+    #[error("this HEIF image format is unsupported")]
     Heif,
+
+    /// An AVIF still has malformed metadata or uses an unsupported layout.
+    #[error("AVIF: {0}")]
+    Avif(&'static str),
 
     /// It is an image with more bytes than are read.
     #[error("an image of {} is too large", Bytes(*bytes))]
@@ -275,7 +279,7 @@ pub enum ErrorKind {
         Format::MpegTs => "MPEG-TS supports inspection and elementary stream extraction only",
         Format::Ogg => "from Ogg, use audio conversion to make a new file",
         Format::Wav => "from WAV, only audio conversion is supported",
-        Format::Jpeg | Format::Png => "from an image, only .png and .jpg can be made, as a thumbnail",
+        Format::Jpeg | Format::Png | Format::Avif => "from an image, only .png and .jpg can be made, as a thumbnail",
     })]
     OtherFormat(Format),
 
@@ -732,6 +736,10 @@ pub enum Refusal {
     /// Its AV1 can't be decoded.
     #[error(transparent)]
     Av1(#[from] media_av1::Error),
+
+    /// An AVIF primary item cannot be rendered.
+    #[error("AVIF: {0}")]
+    AvifItem(&'static str),
 
     /// Its H.264 can't be decoded.
     #[error(transparent)]

@@ -139,6 +139,9 @@ pub enum Stored {
 
     /// A PNG file.
     Png(media_png::Info),
+
+    /// The primary image of an AVIF still.
+    Avif(Still),
 }
 
 /// What kind of file it is.
@@ -180,6 +183,9 @@ pub enum Format {
 
     /// PNG.
     Png,
+
+    /// AVIF still image.
+    Avif,
 }
 
 impl fmt::Display for Format {
@@ -195,6 +201,7 @@ impl fmt::Display for Format {
             Self::Ogg => "Ogg",
             Self::Jpeg => "JPEG",
             Self::Png => "PNG",
+            Self::Avif => "AVIF",
         })
     }
 }
@@ -240,6 +247,9 @@ impl Source {
         } else if Still::is_png(&input.bytes) {
             let (stored, coverage) = Still::read_png(&mut input, &mut notes)?;
             (Stored::Png(stored), coverage)
+        } else if crate::avif::signature(&input.bytes) {
+            let still = crate::avif::describe(Still::file(&mut input)?)?;
+            (Stored::Avif(still), Coverage::Whole)
         } else if input.len < Self::SMALLEST {
             return Err(ErrorKind::UnknownFormat);
         } else {
@@ -258,11 +268,12 @@ impl Source {
             Stored::Wav(stored) => vec![stored.describe()],
             Stored::MpegTs(stored) => stored.describe(),
             Stored::Ogg(stored) => stored.describe(),
-            Stored::Jpeg(_) | Stored::Png(_) => Vec::new(),
+            Stored::Jpeg(_) | Stored::Png(_) | Stored::Avif(_) => Vec::new(),
         };
         let images = match &stored {
             Stored::Jpeg(stored) => vec![Still::of_jpeg(stored)],
             Stored::Png(stored) => vec![Still::of_png(stored)],
+            Stored::Avif(still) => vec![still.clone()],
             _ => Vec::new(),
         };
         let length = match &stored {
@@ -270,7 +281,7 @@ impl Source {
             Stored::Matroska(stored) => stored.length(),
             Stored::Ogg(_) => Ogg::length(&tracks),
             Stored::Flac(_) | Stored::Wav(_) => tracks.first().and_then(|track| track.length),
-            Stored::MpegTs(_) | Stored::Jpeg(_) | Stored::Png(_) => None,
+            Stored::MpegTs(_) | Stored::Jpeg(_) | Stored::Png(_) | Stored::Avif(_) => None,
         };
         Ok(Self {
             origin,
@@ -347,6 +358,7 @@ impl Source {
             Stored::Ogg(_) => Format::Ogg,
             Stored::Jpeg(_) => Format::Jpeg,
             Stored::Png(_) => Format::Png,
+            Stored::Avif(_) => Format::Avif,
         }
     }
 

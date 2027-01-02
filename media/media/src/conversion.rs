@@ -297,7 +297,7 @@ impl Conversion<Container> {
             Stored::Wav(stored) => Self::of_wav(selection, stored, to),
             Stored::MpegTs(_) => Err(ErrorKind::OtherFormat(source.format())),
             Stored::Ogg(stored) => Self::of_ogg(selection, stored, to),
-            Stored::Jpeg(_) | Stored::Png(_) => Err(ErrorKind::NoSound),
+            Stored::Jpeg(_) | Stored::Png(_) | Stored::Avif(_) => Err(ErrorKind::NoSound),
         };
         conversion.map_err(|kind| Error::new(Action::Convert, source.origin().name(), kind))
     }

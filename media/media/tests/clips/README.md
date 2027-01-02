@@ -64,3 +64,9 @@ The encryption key is a made-up one that protects nothing.
 primaries and PQ transfer. It exercises HDR thumbnail selection and PNG signaling. Generated with
 FFmpeg using `nullsrc=size=32x24,format=yuv420p10le,geq=lum=128+20*X:cb=512:cr=512`,
 `-frames:v 1 -an -c:v libaom-av1 -threads 1 -cpu-used 8 -crf 0 -bsf:v av1_metadata=color_primaries=9:transfer_characteristics=16:matrix_coefficients=9:color_range=tv`.
+
+`avif-primary-red.avif` is a synthetic 32×24 still with one local AV1 item. It is made with
+`ffmpeg -f lavfi -i color=c=red:s=32x24:r=1 -frames:v 1 -c:v libaom-av1 -still-picture 1 -pix_fmt yuv420p -color_range pc -colorspace bt709 -color_primaries bt709 -color_trc iec61966-2-1 avif-primary-red.avif`.
+
+`avif-primary-pq.avif` is a synthetic 40×30, 10-bit BT.2020/PQ still. It is made with
+`ffmpeg -f lavfi -i 'color=c=0x80a0c0:s=40x30:r=1,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc' -frames:v 1 -c:v libaom-av1 -still-picture 1 -color_range tv avif-primary-pq.avif`.

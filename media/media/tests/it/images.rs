@@ -1050,12 +1050,11 @@ fn images_in_the_container_of_mp4() {
     };
     let image = [atom(*b"meta", &[0; 4]), atom(*b"mdat", &[7; 50])].concat();
     for brand in [
-        b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1", b"avif", b"avis",
+        b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1", b"avis",
     ] {
         let kind = open(brand, &image).expect_err("no video").kind;
         assert!(matches!(kind, ErrorKind::Heif), "{brand:?}: {kind:?}");
-        let said =
-            "it is an image in HEIF, as HEIC and AVIF files are, and those can't be read yet";
+        let said = "this HEIF image format is unsupported";
         assert_eq!(kind.to_string(), said);
     }
     let kind = open(b"isom", &image).expect_err("no video").kind;
@@ -1068,4 +1067,161 @@ fn images_in_the_container_of_mp4() {
     assert!(matches!(kind, ErrorKind::Unreadable(_)), "{kind:?}");
     let animated = Clip::load("talk.mp4").patch(b"ftypisom", b"ftypavis");
     assert_eq!(animated.open().expect("it opens").tracks().len(), 2);
+}
+
+#[test]
+fn avif_primary_is_a_trackless_resizable_image() {
+    let clip = Clip::load("avif-primary-red.avif");
+    let photo = Photo::of(&clip.0);
+    let source = &photo.source;
+    assert_eq!(source.format(), Format::Avif);
+    assert_eq!(source.tracks(), []);
+    assert_eq!(source.length(), None);
+    let [still] = source.images() else {
+        panic!("expected one primary image");
+    };
+    assert_eq!(
+        (still.codec, still.width, still.height, still.bits),
+        (Codec::Av1, 32, 24, 8)
+    );
+    let plan = take(source.thumbnail().width(16)).expect("resized primary image");
+    let (size, samples) = pixels(plan.bytes());
+    assert_eq!(size, (16, 12));
+    assert_eq!(plan.shown(), Shown::Image);
+    assert!(
+        samples
+            .into_iter()
+            .all(|[r, g, b]| r > 200 && g < 50 && b < 50)
+    );
+}
+
+#[test]
+fn avif_primary_uses_its_container_color_description() {
+    let clip = Clip::load("avif-primary-pq.avif");
+    let photo = Photo::of(&clip.0);
+    assert_eq!(photo.source.images()[0].bits, 10);
+    let plan = take(photo.shot().width(20)).expect("PQ thumbnail");
+    assert_eq!(&plan.bytes()[16..25], b"\0\0\0\x14\0\0\0\x0f\x10");
+    assert_eq!(&plan.bytes()[33..45], b"\0\0\0\x04cICP\x09\x10\0\x01");
+
+    let decoded = media_png::Decoder::new(4096)
+        .decode(plan.bytes())
+        .expect("valid PNG");
+    let Picture::Sixteen(frame) = decoded.picture else {
+        panic!("PQ must have 16 bits");
+    };
+    // libdav1d decodes the constant limited-range BT.2020 YCbCr as (595, 589, 447).
+    // zscale converts those samples to full-range RGB16, matching the BT.2020 matrix.
+    assert_eq!(
+        [0, 1, 2].map(|plane| frame.plane(plane).row(0)[0]),
+        [32714, 41515, 50321]
+    );
+
+    // With the same coded pixels, an associated nclx transfer takes precedence over the sequence.
+    let clip = clip.patch(b"nclx\0\x09\0\x10\0\x09\0", b"nclx\0\x09\0\x12\0\x09\0");
+    let photo = Photo::of(&clip.0);
+    let plan = take(photo.shot().width(20)).expect("HLG thumbnail");
+    assert_eq!(&plan.bytes()[33..45], b"\0\0\0\x04cICP\x09\x12\0\x01");
+}
+
+#[test]
+fn avif_refuses_bad_or_unsupported_primary_layouts() {
+    let clip = || Clip::load("avif-primary-red.avif");
+    clip()
+        .patch(b"colrnclx", b"otherclx")
+        .open()
+        .expect("unknown optional property");
+    clip()
+        .patch(b"\x04\x01\x02\x83\x04", b"\x04\x01\x02\x83\x84")
+        .open()
+        .expect("recognized essential color property");
+    for (before, after, message) in [
+        (
+            &b"av01Color"[..],
+            &b"gridColor"[..],
+            "primary item must be a visible, unprotected AV1 image",
+        ),
+        (
+            &b"\0\0\0\x20\0\0\0\x18"[..],
+            &b"\0\0\0\x21\0\0\0\x18"[..],
+            "spatial extents do not match the coded frame",
+        ),
+        (
+            b"\0\0\x01\x21\0\0\0\x20",
+            b"\0\0\x01\x20\0\0\0\x20",
+            "item extent is outside its data box",
+        ),
+        (
+            b"colrnclx",
+            b"colrprof",
+            "unsupported image color description",
+        ),
+    ] {
+        let error = clip()
+            .patch(before, after)
+            .open()
+            .expect_err("unsupported AVIF");
+        assert!(
+            matches!(error.kind, ErrorKind::Avif(reason) if reason == message),
+            "{error}"
+        );
+    }
+    let essential = clip()
+        .patch(b"colrnclx", b"otherclx")
+        .patch(b"\x04\x01\x02\x83\x04", b"\x04\x01\x02\x83\x84");
+    assert!(matches!(
+        essential
+            .open()
+            .expect_err("unknown essential property")
+            .kind,
+        ErrorKind::Avif("unknown essential image property")
+    ));
+}
+
+#[test]
+fn avif_primary_can_use_idat_and_rotation() {
+    let mut clip = Clip::load("avif-primary-red.avif");
+    let mdat = clip
+        .0
+        .windows(4)
+        .position(|code| code == b"mdat")
+        .expect("media data");
+    let image = clip.0.split_off(mdat + 4);
+    clip.0.truncate(mdat - 4);
+
+    // Make AVIF a compatible brand, put an unrelated item first, and store the coded primary in idat.
+    let clip = clip
+        .patch(b"ftypavif", b"ftypmif1")
+        .rewrite(&[b"meta"], |body| {
+            let children = Clip(body.split_off(4))
+                .rewrite(&[b"iinf"], |info| {
+                    info[5] = 2;
+                    let unrelated = atom(*b"infe", b"\x02\0\0\0\0\x02\0\0ExifExif\0");
+                    info.splice(6..6, unrelated);
+                })
+                .rewrite(&[b"iloc"], |location| {
+                    let length = u32::try_from(image.len())
+                        .expect("small extent")
+                        .to_be_bytes();
+                    *location = [
+                        b"\x01\0\0\0\x44\0\0\x01\0\x01\0\x01\0\0\0\x01\0\0\0\0",
+                        &length[..],
+                    ]
+                    .concat();
+                })
+                .rewrite(&[b"iprp", b"ipco"], |properties| {
+                    properties.extend(atom(*b"irot", &[1]));
+                })
+                .rewrite(&[b"iprp", b"ipma"], |associations| {
+                    associations[10] = 5;
+                    associations.push(0x85);
+                });
+            body.extend(children.0);
+            body.extend(atom(*b"idat", &image));
+        });
+    let photo = Photo::of(&clip.0);
+    let source = &photo.source;
+    assert_eq!(source.images()[0].turn, Turn::ThreeQuarters);
+    let plan = take(source.thumbnail().height(16)).expect("rotated thumbnail");
+    assert_eq!((plan.width(), plan.height()), (12, 16));
 }
