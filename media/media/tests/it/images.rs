@@ -1286,6 +1286,10 @@ fn heic_refuses_malformed_or_unsupported_primary_items() {
         .patch(b"colrnclx", b"testnclx")
         .open()
         .expect("an unknown optional property is ignored");
+    clip()
+        .patch(b"\xf8\xf8\0\0\x0f\x03", b"\xf8\xf8\0\0\x07\x03")
+        .open()
+        .expect("an unspecified temporal layer count is allowed");
     for (before, after, reason) in [
         (
             &b"hvc1Ramp"[..],
@@ -1305,6 +1309,11 @@ fn heic_refuses_malformed_or_unsupported_primary_items() {
         (
             b"\xfd\xf8\xf8",
             b"\xfd\xf9\xf8",
+            "invalid or unsupported HEVC image configuration",
+        ),
+        (
+            b"\xf8\xf8\0\0\x0f\x03",
+            b"\xf8\xf8\0\0\x3f\x03",
             "invalid or unsupported HEVC image configuration",
         ),
         (

@@ -1138,8 +1138,9 @@ more than about two milliseconds.
 - Copy a FLAC or WAV file into one of another kind.
 - Keep tags and cover pictures in what `convert` makes.
 - Make a JPEG thumbnail of HDR video, or make a picture of AV1 tile lists, interlaced Motion JPEG or the kind QuickTime calls `mjpb`.
-- Make a JPEG thumbnail of an HDR image, or make a smaller image of a HEIC, WebP or GIF file. JPEG files with four colors, as for print,
-  can't be read at all, and neither can images of more than 256 MiB.
+- Make a JPEG thumbnail of an HDR image, or resize WebP or GIF files. HEIC resizing requires a single independently coded
+  `hvc1` primary image in one local extent. Grids, auxiliary images, layers and image sequences are unsupported.
+  JPEG files with four colors, as for print, can't be read at all, and neither can images of more than 256 MiB.
 - Encrypted tracks, tracks whose frames are in other files, and old QuickTime sound that comes in groups of
   samples, such as IMA 4:1, can't be copied.
 

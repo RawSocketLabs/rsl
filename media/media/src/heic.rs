@@ -96,7 +96,12 @@ fn read(file: &[u8]) -> Result<(Still, Primary<'_>, Sets, SizeLen), &'static str
     let luma_bits = sequence.luma_bits;
     let chroma_bits = sequence.chroma_bits;
     let depths = [luma_bits, chroma_bits, chroma_bits];
-    if config.profile != sequence.profile
+
+    // ISO/IEC 14496-15:2024 §8.3.2.1.3 permits zero (unknown).
+    // A stated count cannot exceed the active SPS limit.
+    let temporal_layers = (header[21] >> 3) & 7;
+    if usize::from(temporal_layers) > sequence.ordering.len()
+        || config.profile != sequence.profile
         || header[16] & 3 != chroma
         || (header[17] & 7) + 8 != luma_bits
         || (header[18] & 7) + 8 != chroma_bits
