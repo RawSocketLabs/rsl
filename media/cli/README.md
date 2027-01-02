@@ -1866,7 +1866,7 @@ What is different:
 - A thumbnail has square pixels, and shrinking it averages light, so fine bright lines don't get darker. `ffmpeg` stores
   the shape of the pixels instead, which most programs ignore, and averages the numbers that stand for light.
 - An SDR thumbnail of an image is converted to sRGB. `ffmpeg` keeps the color profile and the numbers as they are, so the new
-  image is only right in programs that look at the profile. It also keeps 16 bits, and a thumbnail always has 8.
+  image is only right in programs that look at the profile. It also keeps 16 bits, while SDR thumbnails use 8 bits.
 - A JPEG file of an image that is transparent in places has white behind it, and `on white` says so. `ffmpeg` shows the
   colors that are stored there, whatever they are, as if all were opaque.
 - The quality of a JPEG file goes from 1 to 100, as in most programs, and more is better. With `-q:v` of `ffmpeg` it goes

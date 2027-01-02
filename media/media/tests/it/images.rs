@@ -653,11 +653,12 @@ fn colors_that_numbers_say() {
 #[test]
 fn hdr_png_retains_transfer_primaries_and_alpha() {
     for transfer in [16, 18] {
-        let pixel = [64, 128, 192, 128];
+        let visible = [64, 128, 192, 128];
+        let transparent = [255, 0, 0, 0];
         let file = png(
             (2, 2),
             (ColorType::Rgba, BitDepth::Eight),
-            &pixel.repeat(4),
+            &[visible, transparent, visible, transparent].concat(),
             |_| {},
             &[(*b"cICP", &[9, transfer, 0, 1])],
         );
@@ -680,13 +681,17 @@ fn hdr_png_retains_transfer_primaries_and_alpha() {
                 range: media_picture::Range::Full
             },
         );
-        for (plane, sample) in pixel[..3].iter().enumerate() {
-            assert!(frame.plane(plane).row(0)[0].abs_diff(u16::from(*sample) * 257) <= 2);
+        for (plane, sample) in visible[..3].iter().enumerate() {
+            assert!(
+                frame.plane(plane).row(0)[0].abs_diff(u16::from(*sample) * 257) <= 2,
+                "transfer {transfer}, plane {plane}: transparent RGB must not affect the output",
+            );
         }
         let Some(Picture::Sixteen(alpha)) = decoded.alpha else {
             panic!("HDR PNG must retain 16-bit alpha");
         };
-        assert_eq!(alpha.plane(0).row(0), [128 * 257]);
+        // Half the source area has alpha 128 on an 8-bit scale.
+        assert_eq!(alpha.plane(0).row(0), [128 * 257 / 2]);
         let refused = shot.plan_as(Image::Jpeg).expect_err("HDR requires PNG");
         assert!(matches!(
             refused.kind,
