@@ -566,7 +566,7 @@ pub(crate) struct References {
     /// External and verified local flags for entries the reader found.
     entries: Option<Vec<(bool, bool)>>,
 
-    /// Entry count declared by a version-zero data reference box.
+    /// Entry count declared by a data reference box with zero version and flags.
     declared: usize,
 }
 
@@ -596,7 +596,7 @@ impl References {
             notes.list(&mut entries, (flags % 2 == 0, local));
         }
         let declared = dref
-            .filter(|field| field.bytes.first() == Some(&0))
+            .filter(|field| field.bytes.starts_with(&[0; 4]))
             .and_then(|field| field.bytes.get(4..8)?.first_chunk())
             .map_or(0, |count| u32::from_be_bytes(*count) as usize);
         Self {

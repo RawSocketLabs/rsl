@@ -1009,6 +1009,9 @@ fn subtitle_copy_requires_a_resolved_local_reference() {
     clip.0[url + 4..url + 8].copy_from_slice(&1_u32.to_be_bytes());
 
     let dref = last_box_code(&clip, *b"dref");
+    clip.0[dref + 7] = 1;
+    assert_subtitle_refusal(&clip, &Refusal::SubtitleReference);
+    clip.0[dref + 7] = 0;
     clip.0[dref + 8..dref + 12].fill(0);
     assert_subtitle_refusal(&clip, &Refusal::SubtitleReference);
     clip.0[dref..dref + 4].copy_from_slice(b"free");
