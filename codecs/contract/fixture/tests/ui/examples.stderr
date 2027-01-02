@@ -16,6 +16,24 @@ error: duplicate examples
 10 | #[contract(version = 1, closed, examples = CASES, examples = CASES)]
    |                                                   ^^^^^^^^
 
+error: examples require via = unsigned or json, external, from_str
+  --> tests/ui/examples.rs:23:26
+   |
+23 | #[codec(json, examples = CASES)]
+   |                          ^^^^^
+
+error: duplicate examples
+  --> tests/ui/examples.rs:27:20
+   |
+27 | #[codec(via = u32, examples = CASES)]
+   |                    ^^^^^^^^
+
+error: closed requires an enum
+  --> tests/ui/examples.rs:31:10
+   |
+31 | #[schema(closed)]
+   |          ^^^^^^
+
 error[E0080]: evaluation panicked: examples require #[codec(json, external, from_str)]
   --> tests/ui/examples.rs:13:1
    |

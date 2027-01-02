@@ -14,7 +14,7 @@ use wire::{codec, json};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// Load every declaration before exporting a parent that may refer to it.
+/// Keep the compiled graph of each publication available for historical replay.
 #[cfg(feature = "publisher")]
 static PUBLISHER: std::sync::LazyLock<Vec<published::Descriptor>> =
     std::sync::LazyLock::new(|| contract_fixture::catalog().into());

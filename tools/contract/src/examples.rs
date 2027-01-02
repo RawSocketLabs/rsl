@@ -62,24 +62,15 @@ pub(crate) fn valid(node: &Node, cases: &[Example]) -> bool {
     })
 }
 
-/// Use the declaring type's examples wherever that owner occurs in the graph.
-#[cfg(feature = "publisher")]
-fn suite(owner: &str) -> Option<(&'static published::ParserExamples, std::any::TypeId)> {
-    crate::PUBLISHER.iter().find_map(|d| {
-        let examples = d.examples.as_ref()?;
-        let definition = d.graph.root().definition();
-        (definition.owner() == owner).then_some((examples, definition.id()))
-    })
-}
-
+/// Freeze only the concrete reader reached through this publication's graph.
 #[cfg(feature = "publisher")]
 pub(crate) fn export(ty: Type<'_>) -> Result<Option<Vec<Example>>> {
     use published::Example::{Accept, Canonical, Reject};
 
-    let Some((suite, declaration)) = suite(ty.definition().owner()) else {
+    let Some(suite) = ty.json_parser() else {
         return Ok(None);
     };
-    if ty.definition().id() != declaration || ty.arguments().len() != 0 {
+    if ty.arguments().len() != 0 {
         return Err("parser examples require the registered concrete declaration".into());
     }
     let cases = (suite.freeze)()?;
@@ -114,6 +105,20 @@ pub(crate) fn label(s: &Snapshot, owner: &str) -> String {
 
 /// Historical examples remain obligations even if removed from current source.
 pub(crate) fn replay(source: &Snapshot, draft: &Snapshot) -> Vec<String> {
+    replay_in(
+        source,
+        draft,
+        #[cfg(feature = "publisher")]
+        crate::PUBLISHER.iter().find(|d| d.name == draft.name),
+    )
+}
+
+/// Resolve historical owners within the current publication, never a sibling root.
+fn replay_in(
+    source: &Snapshot,
+    draft: &Snapshot,
+    #[cfg(feature = "publisher")] publication: Option<&published::Descriptor>,
+) -> Vec<String> {
     let mut errors = Vec::new();
     for node in &source.nodes {
         let Some(cases) = &node.examples else {
@@ -126,12 +131,20 @@ pub(crate) fn replay(source: &Snapshot, draft: &Snapshot) -> Vec<String> {
             kind.unwrap_or("unknown")
         );
         #[cfg(feature = "publisher")]
-        if let Some((suite, _)) = suite(&node.owner).filter(|_| {
-            draft
-                .nodes
-                .iter()
-                .any(|n| n.owner == node.owner && kind.is_some() && reader(n) == kind)
-        }) {
+        if let Some(suite) = publication
+            .and_then(|d| {
+                d.graph
+                    .types()
+                    .filter(|t| t.definition().owner() == node.owner)
+                    .find_map(Type::json_parser)
+            })
+            .filter(|_| {
+                draft
+                    .nodes
+                    .iter()
+                    .any(|n| n.owner == node.owner && kind.is_some() && reader(n) == kind)
+            })
+        {
             for case in cases {
                 let result = match (case.canonical, case.expected.0.as_deref()) {
                     (Some(true), Some(output)) => (suite.canonical)(&case.input, output),
@@ -157,6 +170,182 @@ mod tests {
     use contract_fixture::TargetContract;
     use std::collections::{BTreeMap, BTreeSet};
     use wire::json;
+
+    /// An unpublished scalar with independent logical and output expectations.
+    #[codec(via = u64, examples = IDS)]
+    #[derive(Clone, Copy, published::schema::Schema, published::schema::TryFrom)]
+    #[schema(min = 1)]
+    struct LocalId(u64);
+
+    impl From<LocalId> for u64 {
+        fn from(value: LocalId) -> Self {
+            value.0
+        }
+    }
+
+    const IDS: wire::Examples<LocalId> =
+        wire::Examples::new()
+            .reject("0")
+            .accept_canonical("7", LocalId(7), "7");
+
+    /// Explicit unknown policy without a publication marker.
+    #[codec(json, external, from_str, examples = CHOICES)]
+    #[derive(PartialEq, published::schema::Schema)]
+    // The optional wrapper has the same display owner and no parser.
+    #[schema(closed, owner = "Option")]
+    enum LocalChoice {
+        /// Whole count.
+        #[variant(id = 1, tag = "count")]
+        Count(u32),
+    }
+
+    impl std::str::FromStr for LocalChoice {
+        type Err = std::num::ParseIntError;
+        fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+            s.parse().map(Self::Count)
+        }
+    }
+
+    const CHOICES: wire::Examples<LocalChoice> = wire::Examples::new()
+        .accept_canonical("007", LocalChoice::Count(7), r#"{"count":7}"#)
+        .reject("bad");
+
+    /// Two fields reference one scalar, with the enum behind an optional edge.
+    #[codec(json)]
+    #[derive(published::schema::Schema)]
+    struct Pair {
+        /// First identifier.
+        #[field(id = 1)]
+        a: LocalId,
+
+        /// Second identifier.
+        #[field(id = 2)]
+        b: LocalId,
+
+        /// Optional choice.
+        #[field(id = 3)]
+        choice: Option<LocalChoice>,
+    }
+
+    #[published::contract(version = 1)]
+    type First = Pair;
+    #[published::contract(version = 3)]
+    type Second = Pair;
+    #[published::contract(version = 1, exclude(json))]
+    type Logical = Pair;
+
+    #[test]
+    fn unpublished_examples_follow_each_covered_parent_once() {
+        for d in [FirstContract::descriptor(), SecondContract::descriptor()] {
+            let draft = Snapshot::export(&d).unwrap();
+            let mut old = Snapshot::parse(&draft.bytes().unwrap()).unwrap();
+            let nodes: Vec<_> = old
+                .nodes
+                .iter_mut()
+                .filter(|n| n.examples.is_some())
+                .collect();
+            assert_eq!(nodes.len(), 2);
+            for node in nodes {
+                let cases = node.examples.as_mut().unwrap();
+                assert_eq!(cases.len(), 3);
+                match node.owner.as_str() {
+                    "LocalId" => cases[1].expected.0 = Some("8".into()),
+                    "Option" => cases[1].expected.0 = Some(r#"{"count": 7}"#.into()),
+                    other => panic!("unexpected owner {other}"),
+                }
+            }
+            assert_eq!(replay_in(&draft, &draft, Some(&d)), Vec::<String>::new());
+            let errors = replay_in(&old, &draft, Some(&d));
+            assert_eq!(errors.len(), 2);
+            assert!(errors.iter().any(|e| e.contains("meaning changed")));
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.contains("canonical output bytes changed"))
+            );
+        }
+        let logical = Snapshot::export(&LogicalContract::descriptor()).unwrap();
+        assert!(logical.nodes.iter().all(|n| n.examples.is_none()));
+    }
+
+    /// Current declarations deliberately lack an examples attribute.
+    #[codec(via=u64)]
+    #[derive(Clone, Copy, published::schema::Schema, published::schema::TryFrom)]
+    #[schema(owner = "LocalId", min = 1)]
+    struct LaterId(u64);
+
+    impl From<LaterId> for u64 {
+        fn from(value: LaterId) -> Self {
+            value.0
+        }
+    }
+
+    #[codec(json, external, from_str)]
+    #[derive(PartialEq, published::schema::Schema)]
+    #[schema(owner = "Option", closed)]
+    enum LaterChoice {
+        /// Same wire tag with a changed string parser.
+        #[variant(id = 1, tag = "count")]
+        Count(u32),
+    }
+
+    impl std::str::FromStr for LaterChoice {
+        type Err = std::num::ParseIntError;
+        fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+            s.parse::<u32>().map(|n| Self::Count(n.saturating_add(1)))
+        }
+    }
+
+    #[published::contract(version = 2, name = "First")]
+    #[codec(json)]
+    #[schema(owner = "Pair")]
+    struct Later {
+        /// First identifier.
+        #[field(id = 1)]
+        a: LaterId,
+
+        /// Second identifier.
+        #[field(id = 2)]
+        b: LaterId,
+
+        /// Optional choice.
+        #[field(id = 3)]
+        choice: Option<LaterChoice>,
+    }
+
+    #[test]
+    fn removal_keeps_compiled_readers_and_uses_the_current_parents_graph() {
+        let old = Snapshot::export(&FirstContract::descriptor()).unwrap();
+        let d = LaterContract::descriptor();
+        let draft = Snapshot::export(&d).unwrap();
+        assert!(draft.nodes.iter().all(|n| n.examples.is_none()));
+        let errors = replay_in(&old, &draft, Some(&d));
+        assert_eq!(errors.len(), 2);
+        assert!(errors[0].contains("Option FromStr") && errors[0].contains("meaning changed"));
+        assert!(errors[1].contains("canonical output bytes changed"));
+    }
+
+    #[test]
+    fn missing_enum_equality_cannot_satisfy_historical_acceptance() {
+        #[codec(json, external, from_str)]
+        #[derive(published::schema::Schema)]
+        #[schema(closed)]
+        enum NoEquality {
+            #[variant(id = 1, tag = "count")]
+            Count(u32),
+        }
+        impl std::str::FromStr for NoEquality {
+            type Err = std::num::ParseIntError;
+            fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+                s.parse().map(Self::Count)
+            }
+        }
+        let parser = <NoEquality as published::schema::Schema>::JSON_PARSER.unwrap();
+        assert_eq!(
+            (parser.verify)("7", Some(r#"{"count":7}"#)),
+            Err("historical enum examples require PartialEq")
+        );
+    }
 
     fn target() -> Snapshot {
         Snapshot::export(&TargetContract::descriptor()).unwrap()
@@ -240,7 +429,10 @@ mod tests {
         let mut graph = Snapshot::export(&ActorContract::descriptor()).unwrap();
         assert_eq!(graph.nodes[1].examples.as_ref().unwrap().len(), 5);
         graph.nodes[1].examples.as_mut().unwrap()[1].expected.0 = Some("2".into());
-        assert!(replay(&graph, &graph)[0].contains("Actor v1 UserId TryFrom"));
+        assert!(
+            replay_in(&graph, &graph, Some(&ActorContract::descriptor()))[0]
+                .contains("Actor v1 UserId TryFrom")
+        );
     }
 
     /// Only the nested declaration supplies examples.
@@ -260,7 +452,7 @@ mod tests {
         let mut old = draft.clone();
         old.nodes[1].examples.as_mut().unwrap()[0].expected.0 = None;
         draft.nodes[1].examples = None;
-        let errors = replay(&old, &draft);
+        let errors = replay_in(&old, &draft, Some(&EnvelopeContract::descriptor()));
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("Envelope v1 Target FromStr"));
     }

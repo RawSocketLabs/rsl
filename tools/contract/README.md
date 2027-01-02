@@ -72,10 +72,11 @@ The Payload fixture exercises numeric, hex and Base64 fields together.
 A copyable tuple struct can publish its own identity and JSON integer mapping.
 
 ```rust
-use contract::{Examples, contract};
+use codec::{Examples, codec};
+use contract::contract;
 
-#[contract(version = 2, examples = USER_ID_EXAMPLES)]
-#[codec(via = u64)]
+#[contract(version = 2)]
+#[codec(via = u64, examples = USER_ID_EXAMPLES)]
 #[derive(Clone, Copy, contract::schema::TryFrom)]
 #[schema(min = 1)]
 pub struct UserId(u64);
@@ -171,16 +172,19 @@ is compatible. Removing it fails while any supported release promises it.
 
 ## Handwritten parser examples
 
-Point `examples` at a constant list or a typed slice. Include the
-declaring type's descriptor in the publisher catalog as usual. The CLI discovers
-its examples for both root and nested uses, regardless of catalog order.
+Attach a constant list or typed slice to the codec. A child needs only
+`Schema` to contribute its examples. Each JSON publication freezes one copy
+per concrete child in its own history, even if several fields use that type.
+Logical-only publications skip the JSON checks. List only independently
+versioned contracts in the publisher catalog.
 
 ```rust
-use contract::{Examples, contract};
+use codec::{Examples, codec};
+use contract::{contract, schema::Schema};
 
-#[contract(version = 2, closed, examples = TARGET_EXAMPLES)]
-#[codec(json, external, from_str)]
-#[derive(PartialEq)]
+#[codec(json, external, from_str, examples = TARGET_EXAMPLES)]
+#[derive(PartialEq, Schema)]
+#[schema(closed)]
 pub enum Target {
     #[variant(id = 3, tag = "frequency")]
     Static(u32),
@@ -195,7 +199,20 @@ const TARGET_EXAMPLES: Examples<Target> = Examples::new()
     .accept("4294967295", Target::Static(u32::MAX))
     .reject("4294967296")
     .reject("bad");
+
+#[contract(version = 1)]
+#[codec(json)]
+pub struct Request {
+    #[field(id = 1)]
+    pub target: Target,
+}
 ```
+
+Here only `Request` needs a catalog entry. To give `Target` independent
+history too, replace its schema derive and closed annotation with
+`#[contract(version = 1, closed)]` above the codec and keep `PartialEq`.
+Existing `contract::Examples` and `#[contract(examples = CASES, ...)]` remain
+supported. Register each list in one place only.
 
 The builder is the finished list. It stores 16 checks inline by default.
 Use `Examples<Target, 32>` for a larger capacity. Exceeding capacity in a
@@ -225,9 +242,11 @@ removed from the draft. Update examples in a new version. A missing replay
 reader fails the check while its examples remain supported. These cases
 cover specific inputs only. CI leaves the rest of the grammar unverified.
 String examples require a closed, owned, non-generic enum with `PartialEq`
-and JSON coverage. An empty slice retains the reader for historical checks
-without publishing new cases. Removing the attribute also removes that
-reader, so wait until all releases with examples have retired.
+and JSON coverage. Removing the list stops adding cases to new releases.
+The compiled conversion and string readers remain available for historical
+replay. Keep equality on the enum while supported releases require it.
+For a root, `descriptor().examples` now reports replay capability. Use
+`(suite.freeze)()?.is_empty()` to tell whether it declares current cases.
 
 ## Adjacent tags, forwarding and input limits
 

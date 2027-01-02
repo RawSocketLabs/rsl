@@ -152,6 +152,14 @@ pub fn unsigned_inner(input: &DeriveInput) -> Result<&syn::Ident> {
 /// # Errors
 /// Rejects duplicate or unrecognized annotations and suffixed bounds.
 pub fn newtype_options(input: &DeriveInput) -> Result<(Option<syn::LitStr>, Option<u128>)> {
+    schema_options(input).map(|(owner, minimum, _)| (owner, minimum))
+}
+
+/// Parse the stable owner, unsigned minimum and explicit closed enum policy.
+///
+/// # Errors
+/// Rejects invalid, misplaced or duplicate schema options.
+pub fn schema_options(input: &DeriveInput) -> Result<(Option<syn::LitStr>, Option<u128>, bool)> {
     if let Data::Struct(data) = &input.data {
         for field in &data.fields {
             if let Some(attr) = field.attrs.iter().find(|a| a.path().is_ident("schema")) {
@@ -161,10 +169,19 @@ pub fn newtype_options(input: &DeriveInput) -> Result<(Option<syn::LitStr>, Opti
     }
     let mut owner = None;
     let mut minimum = None;
+    let mut closed = false;
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("schema")) {
         attr.parse_nested_meta(|m| {
             if m.path.is_ident("owner") && owner.is_none() {
                 owner = Some(m.value()?.parse()?);
+            } else if m.path.is_ident("closed") {
+                if !matches!(input.data, Data::Enum(_)) {
+                    return Err(m.error("closed requires an enum"));
+                }
+                if closed {
+                    return Err(m.error("duplicate closed policy"));
+                }
+                closed = true;
             } else if m.path.is_ident("min") && minimum.is_none() {
                 let n = m.value()?.parse::<LitInt>()?;
                 if !n.suffix().is_empty() {
@@ -184,7 +201,7 @@ pub fn newtype_options(input: &DeriveInput) -> Result<(Option<syn::LitStr>, Opti
             Ok(())
         })?;
     }
-    Ok((owner, minimum))
+    Ok((owner, minimum, closed))
 }
 
 /// Variant metadata shared by the codec and logical schema.

@@ -15,6 +15,7 @@ json = ["dep:base64"]
 derive = ["dep:codec-macros"]
 
 [dependencies]
+codec-examples.workspace = true
 base64 = { workspace = true, features = ["alloc"], optional = true }
 codec-macros = { workspace = true, optional = true }
 

@@ -23,6 +23,7 @@ members = [
     "pki/validation",
     "codecs/btf",
     "codecs/codec",
+    "codecs/codec-examples",
     "codecs/contract/fixture",
     "tools/contract",
     "codecs/contract",
@@ -151,6 +152,7 @@ protocol-wire-builders = { path = "protocols/wire-builders", version = "0.1.0" }
 bnb-macros = { package = "bitsandbytes-macros", path = "codecs/bitsandbytes/bnb-macros", version = "=0.13.0" }
 xml = { path = "codecs/xml", version = "0.1.0", default-features = false }
 macro-support = { path = "codecs/macro-support", version = "0.1.0" }
+codec-examples = { path = "codecs/codec-examples", version = "=0.1.0" }
 codec-macros = { path = "codecs/codec/macros", version = "=0.1.0" }
 contract-macros = { path = "codecs/contract/macros", version = "=0.1.0" }
 published = { package = "contract", path = "codecs/contract", version = "0.1.0" }

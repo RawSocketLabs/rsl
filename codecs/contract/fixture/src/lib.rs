@@ -2,8 +2,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use published::{Examples, contract};
-use wire::codec;
+use published::contract;
+use wire::{Examples, codec};
 
 /// Exercise compiler-selected implementations through a type alias.
 pub type Counter = u32;
@@ -142,8 +142,8 @@ pub struct Update {
 }
 
 /// Stable domain identity with a checked integer conversion.
-#[contract(version = 2, examples = USER_ID_EXAMPLES)]
-#[codec(via = u64)]
+#[contract(version = 2)]
+#[codec(via = u64, examples = USER_ID_EXAMPLES)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, published::schema::TryFrom)]
 #[schema(min = 1)]
 pub struct UserId(u64);
@@ -235,8 +235,8 @@ pub struct Text<'a> {
 pub type Label = Text<'static>;
 
 /// Both forms select the same payload, but only the keyed object is emitted.
-#[published::contract(version = 2, closed, examples = TARGET_EXAMPLES)]
-#[wire::codec(json, external, from_str)]
+#[published::contract(version = 2, closed)]
+#[wire::codec(json, external, from_str, examples = TARGET_EXAMPLES)]
 #[derive(Debug, PartialEq)]
 pub enum Target {
     /// Integer in whole hertz.

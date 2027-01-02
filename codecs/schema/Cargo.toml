@@ -13,6 +13,7 @@ default = ["derive"]
 derive = ["dep:schema-macros"]
 
 [dependencies]
+codec-examples.workspace = true
 schema-macros = { workspace = true, optional = true }
 
 [dev-dependencies]
